@@ -322,6 +322,39 @@ const MAX_PIECES: usize = 64;
 /// The module's stop helper ([`stop_helper`]): function 3, after the
 /// imports and the block.
 const F_STOP: u32 = 3;
+/// The module's leave helper ([`leave_helper`]): function 4.
+const F_LEAVE: u32 = 4;
+
+/// The body of the leave helper, `(state, ret) -> ret`: when the dispatch
+/// table holds the `rip` in the state ([`Code::dispatch_hit`]), its function
+/// and piece in `jit_chain` and [`CHAIN`] set in `ret`. One per module, so
+/// each way out of a block is a call, not the check over again.
+fn leave_helper() -> Vec<u8> {
+    let mut c = Code::new();
+    // Locals at the indices the check uses: L_ADDR (i64), L_E and L_C (i32).
+    c.uleb(3);
+    c.uleb(u64::from(L_ADDR - 2));
+    c.op(0x7f);
+    c.uleb(1);
+    c.op(0x7e);
+    c.uleb(u64::from(L_C - L_ADDR));
+    c.op(0x7f);
+    c.dispatch_hit();
+    c.op(0x04); // if (result i32)
+    c.op(0x7f);
+    c.get(L_STATE);
+    c.get(L_E);
+    c.load64(16);
+    c.store64(STATE_CHAIN);
+    c.get(1);
+    c.const32(CHAIN);
+    c.op(0x72); // i32.or
+    c.op(0x05); // else
+    c.get(1);
+    c.op(0x0b); // end
+    c.op(0x0b); // end of the function
+    c.b
+}
 
 /// A pending flag computation as the stop helper takes it: 0 none, 1 a logic
 /// instruction, 2 an addition, 3 a subtraction, with the operand size (1, 2,
@@ -1052,6 +1085,20 @@ impl Code {
             self.const64(a);
             self.store64(STATE_RIP);
         }
+        // The module's leave helper ([`leave_helper`]) looks in the table.
+        self.get(L_STATE);
+        self.get(L_N);
+        self.const32(3);
+        self.op(0x74); // i32.shl
+        self.get(L_REX);
+        self.op(0x72); // i32.or
+        self.op(0x10); // call
+        self.uleb(u64::from(F_LEAVE));
+        self.exit();
+    }
+    /// Push (an i32) whether the dispatch table holds the `rip` in the state,
+    /// with its slot's address left in `L_E`: see [`Code::leave`].
+    fn dispatch_hit(&mut self) {
         self.get(L_STATE);
         self.load64(STATE_RIP);
         self.set(L_ADDR);
@@ -1190,40 +1237,6 @@ impl Code {
         self.const32(1);
         self.op(0x71);
         self.op(0x71);
-        self.op(0x04); // if
-        self.op(0x40);
-        self.get(L_STATE);
-        self.get(L_E);
-        self.load64(16);
-        self.store64(STATE_CHAIN);
-        self.get(L_N);
-        self.const32(3);
-        self.op(0x74);
-        self.get(L_REX);
-        self.op(0x72); // i32.or
-        self.const32(CHAIN);
-        self.op(0x72);
-        self.exit();
-        self.op(0x0b); // end
-        self.ret(0, None);
-    }
-    /// Return what the function ran: `(L_N + done) << 3`, with the note of
-    /// the last instruction that ran (`rex`, or `L_REX` when it is not known
-    /// here) in the low three bits.
-    fn ret(&mut self, done: u32, rex: Option<u32>) {
-        self.get(L_N);
-        if done > 0 {
-            self.const32(done);
-            self.op(0x6a); // i32.add
-        }
-        self.const32(3);
-        self.op(0x74); // i32.shl
-        match rex {
-            Some(b) => self.const32(b),
-            None => self.get(L_REX),
-        }
-        self.op(0x72); // i32.or
-        self.exit();
     }
     /// Whether the jtlb holds the page of `L_ADDR` for an access of `size`
     /// bytes inside it (an i32), with the set's address left in `L_E`. `tag`
@@ -2510,12 +2523,14 @@ pub(super) fn compile(records: &[Fast]) -> Option<Block> {
 
 /// A module's types: the block, `rd`, `wr`, and the stop helper.
 const TYPES: &[u8] = &[
-    4, // four
+    5, // five
     0x60, 4, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f, // (i32, i32, i32, i32) -> i32
     0x60, 3, 0x7f, 0x7e, 0x7f, 1, 0x7f, // (i32, i64, i32) -> i32
     0x60, 4, 0x7f, 0x7e, 0x7e, 0x7f, 1, 0x7f, // (i32, i64, i64, i32) -> i32
     // The stop helper: (i32, i64, i32, i32, i64, i64, i64) -> i32
     0x60, 7, 0x7f, 0x7e, 0x7f, 0x7f, 0x7e, 0x7e, 0x7e, 1, 0x7f,
+    // The leave helper: (i32, i32) -> i32
+    0x60, 2, 0x7f, 0x7f, 1, 0x7f,
 ];
 
 /// A module's imports: env.memory (at least no pages), env.rd, env.wr. (Not
@@ -2724,18 +2739,19 @@ pub(super) fn compile_region(pieces: &[Piece]) -> Option<Block> {
     section(&mut m, 2, &imports());
     // Functions: the block (type 0, function 2, after the two imports) and
     // the stop helper (type 3, function 3).
-    section(&mut m, 3, &[2, 0, 3]);
+    section(&mut m, 3, &[3, 0, 3, 4]);
     let mut exports = Code::with(vec![1]);
     exports.uleb(5);
     exports.b.extend_from_slice(b"block");
     exports.b.extend_from_slice(&[0x00, 0x02]);
     section(&mut m, 7, &exports.b);
-    let mut code = Code::with(vec![2]);
+    let mut code = Code::with(vec![3]);
     code.uleb(body.b.len() as u64);
     code.b.extend_from_slice(&body.b);
-    let helper = stop_helper();
-    code.uleb(helper.len() as u64);
-    code.b.extend_from_slice(&helper);
+    for helper in [stop_helper(), leave_helper()] {
+        code.uleb(helper.len() as u64);
+        code.b.extend_from_slice(&helper);
+    }
     section(&mut m, 10, &code.b);
 
     let lo = pieces.iter().map(Piece::start).min()?;
@@ -3393,10 +3409,11 @@ impl Cpu {
         section(&mut m, 1, TYPES);
         section(&mut m, 2, &imports());
         // Functions: one that is never called (so the stop helper is function
-        // 3, where every body calls it), the stop helper, then the blocks.
+        // 3 and the leave helper 4, where every body calls them), the
+        // helpers, then the blocks.
         let mut funcs = Code::new();
-        funcs.uleb(u64::from(n) + 2);
-        funcs.b.extend_from_slice(&[0, 3]);
+        funcs.uleb(u64::from(n) + 3);
+        funcs.b.extend_from_slice(&[0, 3, 4]);
         funcs.b.extend(core::iter::repeat_n(0u8, n as usize));
         section(&mut m, 3, &funcs.b);
         let mut exports = Code::new();
@@ -3406,15 +3423,16 @@ impl Cpu {
             exports.uleb(name.len() as u64);
             exports.b.extend_from_slice(name.as_bytes());
             exports.b.push(0x00);
-            exports.uleb(u64::from(i) + 4);
+            exports.uleb(u64::from(i) + 5);
         }
         section(&mut m, 7, &exports.b);
         let mut code = Code::new();
-        code.uleb(u64::from(n) + 2);
+        code.uleb(u64::from(n) + 3);
         code.b.extend_from_slice(&[3, 0x00, 0x00, 0x0b]); // no locals; unreachable; end
-        let helper = stop_helper();
-        code.uleb(helper.len() as u64);
-        code.b.extend_from_slice(&helper);
+        for helper in [stop_helper(), leave_helper()] {
+            code.uleb(helper.len() as u64);
+            code.b.extend_from_slice(&helper);
+        }
         for page in &pages {
             code.uleb(page.body.len() as u64);
             code.b.extend_from_slice(&page.body);
