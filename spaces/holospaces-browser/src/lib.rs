@@ -2256,12 +2256,17 @@ export function hx64_install_block(bytes, memory, table, rd, wr, at) {
     return 0;
   }
 }
-// Whether this engine takes WebAssembly tail calls (Chrome 112+, Firefox 121+,
-// Safari 18.2+): then compiled blocks go on into one another by
-// `return_call_indirect` through the table. `globalThis.hx64NoTailCalls` turns
-// them off, to measure against.
+// Whether compiled blocks go on into one another by tail calls
+// (`return_call_indirect` through the table): only when the page asks
+// (`globalThis.hx64TailCalls`) and the engine takes them (Chrome 112+, Firefox
+// 121+, Safari 18.2+). Not by default: each block's instance then imports the
+// table, and V8 12.4 (Node 22) makes every instance that imports a table cost
+// time and memory in proportion to the table and to the instances already
+// importing it (0.5-2 ms and a copy each, out of memory at 12k instances), which
+// outweighs what the tail calls save. Engines that share a table's dispatch
+// between instances may not; measure there before asking for them.
 export function hx64_tail_calls() {
-  if (globalThis.hx64NoTailCalls) return false;
+  if (!globalThis.hx64TailCalls) return false;
   try {
     // (type () -> i32) (table 1 funcref) f0: return_call_indirect 0 0 ; f1: i32.const 7
     return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127,
