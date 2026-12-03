@@ -73,7 +73,11 @@ pub const CHAIN: u32 = 0x8000_0000;
 /// address (u64), the epoch and its TLB set's count (u32 each), the piece and
 /// the function's table index (u32 each), and the context it was filled in:
 /// the CPL, the address space (PCID) and that space's flush generation.
+#[cfg(not(test))]
 const DISPATCH_SLOTS: usize = 1 << 14;
+/// Few, under test: the test host copies the table in for every run.
+#[cfg(test)]
+const DISPATCH_SLOTS: usize = 1 << 6;
 /// Where the `FS` and `GS` bases are, for operands with those prefixes.
 const STATE_FS: u32 = (core::mem::offset_of!(Cpu, seg)
     + SegId::Fs as usize * core::mem::size_of::<Seg>()
@@ -174,6 +178,8 @@ pub struct BlockStats {
     pub chain_misses: [u64; 4],
     /// Of `room_short`, the times there was no room at all.
     pub room_zero: u64,
+    /// Times a block went on into another compiled page without coming back.
+    pub chains: u64,
     /// Distinct pages of guest code compiled (by address and frame).
     pub pages: u64,
     /// Times every compiled block was let go, its code budget spent.
@@ -3393,6 +3399,7 @@ impl Cpu {
         let mut raw = host.run(name, self, room, u32::from(slot.entry), 0);
         // On into the pages it went on to, as long as it goes on.
         while raw & CHAIN != 0 {
+            self.jit_stats.chains += 1;
             let (piece, function) = (self.jit_chain as u32, (self.jit_chain >> 32) as u32);
             raw = host.run(function, self, room, piece, raw & !CHAIN);
         }
@@ -3479,6 +3486,10 @@ pub mod wasmi_host {
     const STATE_AT: usize = 64;
     /// The most instructions one call of a block may run here.
     const WASMI_ROOM: u32 = 64;
+    /// Where this host keeps its copies of the dispatch table and of the TLB
+    /// sets' counts, so its blocks go on into one another as a browser's do.
+    const DISPATCH_AT: usize = (STATE_AT + BLOCK_STATE_BYTES + 63) & !63;
+    const TLBVER_AT: usize = DISPATCH_AT + DISPATCH_SLOTS * 32;
 
     /// Compiled blocks, run by `wasmi`.
     pub struct WasmiBlocks {
@@ -3500,7 +3511,8 @@ pub mod wasmi_host {
             // The state, and room past it for what blocks read through the
             // pointers this host leaves at 0 (the jtlb and the dispatch table),
             // which it never fills, so such reads stay in bounds and miss.
-            let pages = (STATE_AT + BLOCK_STATE_BYTES)
+            let pages = (TLBVER_AT + TLB_SETS * 4)
+                .max(STATE_AT + BLOCK_STATE_BYTES)
                 .max(DISPATCH_SLOTS * 32 + 64)
                 .max(TLB_SETS * 32 + 64)
                 .div_ceil(0x10000) as u32;
@@ -3615,6 +3627,36 @@ pub mod wasmi_host {
                     return 0;
                 }
             }
+            // The dispatch table and what its slots are checked against, as
+            // copies at this host's own addresses.
+            if !cpu.dispatch.is_empty() {
+                let table: Vec<u8> = cpu.dispatch.iter().flat_map(|w| w.to_le_bytes()).collect();
+                let vers: Vec<u8> = cpu.tlb_ver.iter().flat_map(|w| w.to_le_bytes()).collect();
+                for (at, bytes) in [
+                    (DISPATCH_AT, table),
+                    (TLBVER_AT, vers),
+                    (
+                        STATE_AT + STATE_DISPATCH as usize,
+                        (DISPATCH_AT as u64).to_le_bytes().to_vec(),
+                    ),
+                    (
+                        STATE_AT + STATE_TLBVER as usize,
+                        (TLBVER_AT as u64).to_le_bytes().to_vec(),
+                    ),
+                    (
+                        STATE_AT + STATE_DEPOCH as usize,
+                        cpu.dispatch_epoch.to_le_bytes().to_vec(),
+                    ),
+                    (
+                        STATE_AT + STATE_DCTX as usize,
+                        cpu.dispatch_ctx.to_le_bytes().to_vec(),
+                    ),
+                ] {
+                    if self.memory.write(&mut self.store, at, &bytes).is_err() {
+                        return 0;
+                    }
+                }
+            }
             *self.store.data_mut() = cpu as *mut Cpu;
             // `wasmi` dispatches by tail calls, which a debug build does not
             // make jumps of, so its stack grows with every instruction a call
@@ -3641,6 +3683,15 @@ pub mod wasmi_host {
                 *word = u64::from_le_bytes(bytes);
             }
             cpu.set_block_state(&words);
+            // Where a block that goes on said to go.
+            let mut chain = [0u8; 8];
+            if self
+                .memory
+                .read(&self.store, STATE_AT + STATE_CHAIN as usize, &mut chain)
+                .is_ok()
+            {
+                cpu.jit_chain = u64::from_le_bytes(chain);
+            }
             ran as u32
         }
     }
@@ -3728,7 +3779,32 @@ mod tests {
         };
         let sized = |op: u8, width: u64| if width == 0 { op & !1 } else { op };
         let imm_len = |width: u64| [1usize, 2, 4, 4][width as usize];
-        match rng.below(38) {
+        // PUSHFQ, then POP into a free register: every flag read, AF and PF too.
+        let read_flags = |rng: &mut Rng, out: &mut Vec<u8>| {
+            let to = rng.pick(&FREE);
+            out.extend([0x9c, 0x40 | to >> 3, 0x58 | (to & 7)]);
+        };
+        match rng.below(41) {
+            38 => read_flags(rng, out),
+            39 => {
+                // LAHF (AH from SF, ZF, AF, PF, CF) or SAHF (those from AH).
+                out.push(rng.pick(&[0x9f, 0x9e]));
+            }
+            40 => {
+                // A long run of arithmetic and logic, register to register at
+                // mixed sizes, then every flag read.
+                for _ in 0..8 + rng.below(16) {
+                    let (a, b) = (rng.pick(&FREE), rng.pick(&FREE));
+                    let width = rng.below(4);
+                    lead(out, b, a >> 3, width);
+                    let op = match rng.below(4) {
+                        0 => 0x85, // TEST
+                        _ => rng.pick(&ALU) << 3 | 1,
+                    };
+                    out.extend([sized(op, width), 0xc0 | (b & 7) << 3 | (a & 7)]);
+                }
+                read_flags(rng, out);
+            }
             36 | 37 => {
                 // The SSE moves and PXOR, on any XMM register: (prefix, opcode).
                 let (prefix, op) = [
@@ -4151,7 +4227,7 @@ mod tests {
     #[test]
     fn a_machine_with_compiled_blocks_is_the_machine_without_them() {
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-        let (mut compiled, mut total) = (0u64, 0u64);
+        let (mut compiled, mut total, mut chains) = (0u64, 0u64, 0u64);
         for case in 0..600 {
             let code = program(&mut rng);
             let seed = rng.next() | 1;
@@ -4183,10 +4259,15 @@ mod tests {
             }
             compiled += blocks.block_insns();
             total += blocks.insns;
+            chains += blocks.block_stats().chains;
         }
         assert!(
             compiled * 2 > total,
             "blocks ran {compiled} of {total} instructions"
+        );
+        assert!(
+            chains > 1000,
+            "blocks went on into one another {chains} times"
         );
     }
 
