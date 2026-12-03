@@ -26,10 +26,14 @@
 //! what the run loop calls quiet instructions.
 //!
 //! **Flags.** Most flag results are overwritten before anything reads them. A
-//! block keeps the operands and result of the last flag-setting instruction and
-//! works the flags out when something needs them: a conditional jump, or the
-//! block's end. A logic instruction leaves AF alone, so an arithmetic
-//! instruction followed by a logic one has its flags worked out first.
+//! block keeps the operands and result of the last flag-setting instruction,
+//! and the kind of it, in locals, from piece to piece, and works the flags out
+//! into `rflags` only when something reads or partly writes them, or the
+//! function is left (and before going on into another). A conditional jump,
+//! `SETcc` or `CMOVcc` after a known computation takes its condition straight
+//! from the operands (a comparison of them after a subtraction). A logic
+//! instruction leaves AF alone, so an arithmetic computation still pending
+//! before a logic one is worked out first.
 //!
 //! **What is covered.** `MOV`, `ADD`, `OR`, `AND`, `SUB`, `XOR`, `CMP`, `TEST`,
 //! the zero and sign extensions, `LEA`, `PUSH`, `POP`, `NOP`, `INC`, `DEC`,
@@ -288,6 +292,11 @@ const L_RET: u32 = 31;
 /// (i64) Scratch: a wide product's partial sums, a high half, a remainder.
 const L_T0: u32 = 32;
 const L_T1: u32 = 33;
+/// (i32) The pending flag computation a piece leaves the next, as
+/// [`pending_code`] codes it: flags are carried between pieces in it and in
+/// `L_FA`, `L_FB`, `L_FR`, and written out only where something reads them,
+/// or the function is left. 0 at the function's start: `rflags` is whole.
+const L_PK: u32 = 34;
 
 /// What a block reports of the last instruction it ran, as `step_fast` would
 /// leave it: bit 0 its REX prefix, bits 1-2 its segment prefix.
@@ -308,7 +317,7 @@ const F_STOP: u32 = 3;
 /// 4 or 8 bytes as 0 to 3) in bits 2 and 3.
 fn pending_code(pending: Pending) -> u32 {
     let (kind, size) = match pending {
-        Pending::None => return 0,
+        Pending::None | Pending::Dynamic => return 0,
         Pending::Logic(s) => (1, s),
         Pending::Add(s) => (2, s),
         Pending::Sub(s) => (3, s),
@@ -471,6 +480,9 @@ enum Pending {
     Logic(u8),
     Add(u8),
     Sub(u8),
+    /// Whatever the piece before left pending: its code ([`pending_code`]) is
+    /// in `L_PK` at run time, and its operands in `L_FA`, `L_FB`, `L_FR`.
+    Dynamic,
 }
 
 /// Where in a block the emitter is: what a stop here must put back.
@@ -746,6 +758,11 @@ impl Code {
     fn flags(&mut self, pending: Pending) {
         let (size, arith, sub) = match pending {
             Pending::None => return,
+            Pending::Dynamic => {
+                self.get(L_PK);
+                self.settle_if();
+                return;
+            }
             Pending::Logic(s) => (s, false, false),
             Pending::Add(s) => (s, true, false),
             Pending::Sub(s) => (s, true, true),
@@ -828,6 +845,149 @@ impl Code {
         self.store64(STATE_RFLAGS);
     }
 
+    /// With an i32 on the stack: if it is not 0, work out the run-time pending
+    /// flags (`L_PK` and its operands) into `rflags`, through the stop helper
+    /// (which stores `rip` too: here the `rip` the state already holds).
+    fn settle_if(&mut self) {
+        self.op(0x04); // if
+        self.op(0x40);
+        self.get(L_STATE);
+        self.get(L_STATE);
+        self.load64(STATE_RIP);
+        self.const32(0);
+        self.get(L_PK);
+        self.get(L_FA);
+        self.get(L_FB);
+        self.get(L_FR);
+        self.op(0x10); // call
+        self.uleb(u64::from(F_STOP));
+        self.op(0x1a); // drop
+        self.op(0x0b); // end
+    }
+    /// The code of `pending` for the stop helper: `L_PK` when only the run
+    /// time knows it.
+    fn pending_arg(&mut self, pending: Pending) {
+        match pending {
+            Pending::Dynamic => self.get(L_PK),
+            p => self.const32(pending_code(p)),
+        }
+    }
+    /// Push (an i32) whether condition `cc` holds, from the flags `pending`
+    /// would leave, without writing them out: straight from its operands. For
+    /// a subtraction the orderings are comparisons of them. Returns what is
+    /// pending after: the same where it was known, else nothing (the flags
+    /// were worked out and read from `rflags`).
+    fn cond_now(&mut self, pending: Pending, cc: u8) -> Pending {
+        let (size, kind) = match pending {
+            Pending::None => {
+                self.cond(cc);
+                return Pending::None;
+            }
+            Pending::Dynamic => {
+                self.flags(Pending::Dynamic);
+                self.cond(cc);
+                return Pending::None;
+            }
+            Pending::Logic(s) => (s, 1),
+            Pending::Add(s) => (s, 2),
+            Pending::Sub(s) => (s, 3),
+        };
+        let top = u64::from(size) * 8 - 1;
+        let zf = |c: &mut Code| {
+            c.get(L_FR);
+            c.op(0x50); // i64.eqz
+        };
+        let sf = |c: &mut Code| {
+            c.get(L_FR);
+            c.const64(top);
+            c.shr_u();
+            c.op(0xa7); // i32.wrap_i64
+        };
+        let pf = |c: &mut Code| {
+            c.get(L_FR);
+            c.const64(0xff);
+            c.and();
+            c.op(0x7b); // i64.popcnt
+            c.const64(1);
+            c.and();
+            c.op(0x50);
+        };
+        let cf = |c: &mut Code| match kind {
+            3 => {
+                c.get(L_FA);
+                c.get(L_FB);
+                c.op(0x54); // i64.lt_u
+            }
+            2 => {
+                c.get(L_FR);
+                c.get(L_FA);
+                c.op(0x54);
+            }
+            _ => c.const32(0),
+        };
+        let of = |c: &mut Code| {
+            if kind == 1 {
+                c.const32(0);
+                return;
+            }
+            c.get(L_FA);
+            c.get(L_FB);
+            c.xor();
+            if kind == 2 {
+                c.const64(u64::MAX);
+                c.xor();
+            }
+            c.get(L_FA);
+            c.get(L_FR);
+            c.xor();
+            c.and();
+            c.const64(top);
+            c.shr_u();
+            c.const64(1);
+            c.and();
+            c.op(0xa7);
+        };
+        // A subtraction's orderings, as comparisons of its operands.
+        let compare = |c: &mut Code, signed: bool, op: u8| {
+            c.get(L_FA);
+            if signed {
+                c.sext(size);
+            }
+            c.get(L_FB);
+            if signed {
+                c.sext(size);
+            }
+            c.op(op);
+        };
+        match cc >> 1 {
+            0 => of(self),
+            1 => cf(self),
+            2 => zf(self),
+            3 if kind == 3 => compare(self, false, 0x58), // i64.le_u
+            3 => {
+                cf(self);
+                zf(self);
+                self.op(0x72); // i32.or
+            }
+            4 => sf(self),
+            5 => pf(self),
+            6 if kind == 3 => compare(self, true, 0x53), // i64.lt_s
+            7 if kind == 3 => compare(self, true, 0x57), // i64.le_s
+            n => {
+                sf(self);
+                of(self);
+                self.op(0x73); // i32.xor
+                if n == 7 {
+                    zf(self);
+                    self.op(0x72);
+                }
+            }
+        }
+        if cc & 1 == 1 {
+            self.op(0x45); // i32.eqz
+        }
+        pending
+    }
     /// With the answer of `env.rd` or `env.wr` on the stack: if it refused,
     /// leave the block before this instruction.
     ///
@@ -850,7 +1010,7 @@ impl Code {
             None => self.get(L_REX),
         }
         self.op(0x72); // i32.or
-        self.const32(pending_code(here.pending));
+        self.pending_arg(here.pending);
         self.get(L_FA);
         self.get(L_FB);
         self.get(L_FR);
@@ -1129,8 +1289,18 @@ impl Code {
     /// From operands in `L_A` and `L_B`, leave an ALU result in `L_R`.
     fn alu(&mut self, sub: u8, size: u8, pending: Pending) {
         // A logic instruction leaves AF as the arithmetic one before it set it.
-        if !matches!(sub, 0 | 5 | 7) && matches!(pending, Pending::Add(_) | Pending::Sub(_)) {
-            self.flags(pending);
+        if !matches!(sub, 0 | 5 | 7) {
+            match pending {
+                Pending::Add(_) | Pending::Sub(_) => self.flags(pending),
+                Pending::Dynamic => {
+                    // Codes 2 and 3 are the arithmetic ones.
+                    self.get(L_PK);
+                    self.const32(2);
+                    self.op(0x71); // i32.and
+                    self.settle_if();
+                }
+                _ => {}
+            }
         }
         self.get(L_A);
         self.get(L_B);
@@ -1706,9 +1876,7 @@ fn emit(c: &mut Code, here: &mut Here, e: &Fast) -> bool {
             }
         }
         K_SETCC => {
-            c.flags(at.pending);
-            here.pending = Pending::None;
-            c.cond(e.sub);
+            here.pending = c.cond_now(at.pending, e.sub);
             c.op(0xad); // i64.extend_i32_u
             c.set(L_R);
             if e.mode != M_REG {
@@ -1721,11 +1889,9 @@ fn emit(c: &mut Code, here: &mut Here, e: &Fast) -> bool {
             // written: a false one still clears a 32-bit register's upper half.
             c.load_rm(e, size, at);
             c.set(L_B);
-            c.flags(at.pending);
-            here.pending = Pending::None;
             c.get(L_B);
             c.reg(e.reg, size);
-            c.cond(e.sub);
+            here.pending = c.cond_now(at.pending, e.sub);
             c.op(0x1b); // select
             c.set(L_R);
             c.set_reg(e.reg, size, L_R);
@@ -2181,7 +2347,7 @@ fn emit(c: &mut Code, here: &mut Here, e: &Fast) -> bool {
             return true;
         }
         K_JCC => {
-            // The condition reads the flags: they are worked out now.
+            // As a block's last instruction: the flags are worked out first.
             c.flags(at.pending);
             here.pending = Pending::None;
             c.get(L_STATE);
@@ -2329,13 +2495,24 @@ pub(super) fn compile_region(pieces: &[Piece]) -> Option<Block> {
         c.op(0x4b); // i32.gt_u
         c.op(0x04); // if
         c.op(0x40);
+        // Out before it, with the flags the piece before left worked out.
         c.get(L_STATE);
         c.const64(piece.start());
-        c.store64(STATE_RIP);
-        c.ret(0, None);
+        c.get(L_N);
+        c.const32(3);
+        c.op(0x74); // i32.shl
+        c.get(L_REX);
+        c.op(0x72); // i32.or
+        c.get(L_PK);
+        c.get(L_FA);
+        c.get(L_FB);
+        c.get(L_FR);
+        c.op(0x10); // call
+        c.uleb(u64::from(F_STOP));
+        c.exit();
         c.op(0x0b); // end
         let mut here = Here {
-            pending: Pending::None,
+            pending: Pending::Dynamic,
             at: piece.start(),
             done: 0,
             rex_prev: None,
@@ -2353,7 +2530,18 @@ pub(super) fn compile_region(pieces: &[Piece]) -> Option<Block> {
             here.done += 1;
             here.rex_prev = Some(note(e));
         }
-        c.flags(here.pending);
+        // What the next piece gets pending: this one's, or for a piece that
+        // ends in a Jcc with nothing known pending, nothing (the Jcc reads
+        // `rflags`, so they are worked out here).
+        let mut carry = here.pending;
+        if last.kind == K_JCC && carry == Pending::Dynamic {
+            c.flags(carry);
+            carry = Pending::None;
+        }
+        if carry != Pending::Dynamic {
+            c.const32(pending_code(carry));
+            c.set32(L_PK);
+        }
         c.get(L_N);
         c.const32(m);
         c.op(0x6a);
@@ -2369,11 +2557,15 @@ pub(super) fn compile_region(pieces: &[Piece]) -> Option<Block> {
                 c.op(0x0c); // br
                 c.uleb(to_loop + depth);
             }
-            None => c.leave(Some(a)),
+            None => {
+                // Out of the function: `rflags` whole first.
+                c.flags(carry);
+                c.leave(Some(a));
+            }
         };
         match (last.kind, piece.next.as_slice()) {
             (K_JCC, &[taken, fall]) => {
-                c.cond(last.sub);
+                c.cond_now(carry, last.sub);
                 c.op(0x04); // if
                 c.op(0x40);
                 go(&mut c, taken, 1);
@@ -2383,7 +2575,10 @@ pub(super) fn compile_region(pieces: &[Piece]) -> Option<Block> {
             }
             (_, &[to]) => go(&mut c, to, 0),
             // A CALL or RET set `rip`.
-            _ => c.leave(None),
+            _ => {
+                c.flags(carry);
+                c.leave(None);
+            }
         }
     }
     c.op(0x0b); // end of the loop
@@ -2404,7 +2599,7 @@ pub(super) fn compile_region(pieces: &[Piece]) -> Option<Block> {
 
     // The module around the one function.
     let mut body = Code::new();
-    body.uleb(5); // five runs of locals:
+    body.uleb(6); // six runs of locals:
     body.uleb(7); //   seven i64
     body.op(0x7e);
     body.uleb(4); //   four i32
@@ -2415,6 +2610,8 @@ pub(super) fn compile_region(pieces: &[Piece]) -> Option<Block> {
     body.op(0x7f);
     body.uleb(2); //   two scratch i64
     body.op(0x7e);
+    body.uleb(1); //   the pending flags' code, i32
+    body.op(0x7f);
     // The registers it uses, in.
     for n in 0..16u32 {
         if c.used & 1 << n != 0 {
