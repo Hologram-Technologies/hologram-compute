@@ -1290,6 +1290,12 @@ pub struct Cpu {
     jit_insns: u64,
     /// How often an address is reached before it is compiled.
     jit_hot: u32,
+    /// The block host takes tail calls: compiled code goes on into another
+    /// page's code by `return_call_indirect`, without coming back.
+    jit_tail: bool,
+    /// Times compiled code went on into another page by a tail call; counted
+    /// by the code itself. Not machine state.
+    jit_tails: u64,
     /// What the compiled blocks did, counted; not machine state.
     jit_stats: jit::BlockStats,
     /// `jit_stats.module_bytes` at the last flush ([`Cpu::flush_compiled`]).
@@ -1505,6 +1511,8 @@ impl Cpu {
             code_gen: 0,
             jit_insns: 0,
             jit_hot: jit::HOT,
+            jit_tail: false,
+            jit_tails: 0,
             jit_stats: jit::BlockStats::default(),
             jit_flushed_bytes: 0,
             jit_census: None,

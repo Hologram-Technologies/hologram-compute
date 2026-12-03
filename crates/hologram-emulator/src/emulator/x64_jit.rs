@@ -46,6 +46,11 @@
 //! `ADC`/`SBB`, and everything the fast path does not decode; a block ends
 //! before the first instruction it does not cover.
 //!
+//! **Going on.** A block that leaves for an address the dispatch table holds
+//! goes on into the compiled code there without the run loop: by a tail call
+//! (`return_call_indirect` through the host's table) where the host's engine
+//! takes them, else by returning [`CHAIN`] for the run loop to call it.
+//!
 //! **Who runs a block.** Something that can instantiate WebAssembly: a
 //! [`BlockHost`]. In a browser that is the page. Here, for the tests, it is a
 //! WebAssembly interpreter ([`wasmi_host`]), which is slower than the x86-64
@@ -100,12 +105,14 @@ const STATE_FS: u32 = (core::mem::offset_of!(Cpu, seg)
 const STATE_GS: u32 = (core::mem::offset_of!(Cpu, seg)
     + SegId::Gs as usize * core::mem::size_of::<Seg>()
     + core::mem::offset_of!(Seg, base)) as u32;
+/// Where compiled code counts its tail calls.
+const STATE_TAILS: u32 = core::mem::offset_of!(Cpu, jit_tails) as u32;
 /// Where the XMM registers are: register n's low half at `16 n`, its high half after it.
 const STATE_XMM: u32 = core::mem::offset_of!(Cpu, xmm) as u32;
 /// How many bytes from `state` a block may reach into.
 pub const BLOCK_STATE_BYTES: usize = core::mem::size_of::<Cpu>();
 /// How many 64-bit words of them it reads or writes.
-pub const BLOCK_STATE_WORDS: usize = 53;
+pub const BLOCK_STATE_WORDS: usize = 54;
 
 /// The most instructions, and bytes of them, in one block.
 const MAX_INSNS: usize = 32;
@@ -142,6 +149,14 @@ pub trait BlockHost {
     /// of their names, and the host may reuse them. A host whose blocks hold
     /// memory lets it go here.
     fn forget_all(&mut self) {}
+    /// Whether this host's blocks may go on into one another by tail calls
+    /// (`return_call_indirect`, through the host's function table, which each
+    /// module imports as `env.table` and in which the name [`BlockHost::install`]
+    /// gives a block is its index). By default a host cannot, and a block that
+    /// goes on returns to the run loop, which calls the next.
+    fn tail_calls(&self) -> bool {
+        false
+    }
     /// Run a block over `cpu` from its piece `entry`, allowing it `room` instructions, with
     /// `before` (what ran before it in this run, as the block returns it) as its fourth parameter: its
     /// registers, `rip` and `rflags` are the block's state, and its `env.rd` /
@@ -193,8 +208,10 @@ pub struct BlockStats {
     pub chain_misses: [u64; 4],
     /// Of `room_short`, the times there was no room at all.
     pub room_zero: u64,
-    /// Times a block went on into another compiled page without coming back.
+    /// Times a block went on into another compiled page through the run loop.
     pub chains: u64,
+    /// Times a block went on into another compiled page by a tail call.
+    pub tails: u64,
     /// Distinct pages of guest code compiled (by address and frame).
     pub pages: u64,
     /// Times every compiled block was let go, its code budget spent.
@@ -2540,7 +2557,7 @@ impl Piece {
 /// block can hold, as a region of one piece. `None` when it cannot hold the first.
 #[cfg(test)]
 pub(super) fn compile(records: &[Fast]) -> Option<Block> {
-    compile_region(&[Piece::from(records)?])
+    compile_region(&[Piece::from(records)?], false)
 }
 
 /// A module's types: the block, `rd`, `wr`, and the stop helper.
@@ -2555,15 +2572,18 @@ const TYPES: &[u8] = &[
     0x60, 2, 0x7f, 0x7f, 1, 0x7f,
 ];
 
-/// A module's imports: env.memory (at least no pages), env.rd, env.wr. (Not
-/// the table: V8 gives every instance that imports one its own copy of it.)
-fn imports() -> Vec<u8> {
-    let mut imports = Code::with(vec![3]);
-    for (name, kind) in [
+/// A module's imports: env.memory (at least no pages), env.rd, env.wr, and
+/// with `tail` the host's function table, env.table (funcref, at least none),
+/// which its blocks go on into one another through.
+fn imports(tail: bool) -> Vec<u8> {
+    let mut imports = Code::with(vec![3 + u8::from(tail)]);
+    let all: [(&str, &[u8]); 4] = [
         ("memory", &[0x02u8, 0x00, 0x00][..]),
         ("rd", &[0x00, 1]),
         ("wr", &[0x00, 2]),
-    ] {
+        ("table", &[0x01, 0x70, 0x00, 0x00]),
+    ];
+    for (name, kind) in &all[..3 + usize::from(tail)] {
         imports.uleb(3);
         imports.b.extend_from_slice(b"env");
         imports.uleb(name.len() as u64);
@@ -2580,7 +2600,11 @@ fn imports() -> Vec<u8> {
 /// the room it was given, and stops before it if not, so a call runs at most
 /// `room` instructions and stops only between instructions, as the
 /// interpreter would.
-pub(super) fn compile_region(pieces: &[Piece]) -> Option<Block> {
+///
+/// With `tail`, a function that goes on into another page's
+/// ([`CHAIN`] in its answer) does it itself, by a tail call through the
+/// imported table, so a chain of pages costs no return to the run loop.
+pub(super) fn compile_region(pieces: &[Piece], tail: bool) -> Option<Block> {
     pieces.first()?;
     let k = pieces.len();
     let index = |a: u64| pieces.iter().position(|p| p.start() == a);
@@ -2720,6 +2744,34 @@ pub(super) fn compile_region(pieces: &[Piece]) -> Option<Block> {
             c.store64(STATE_R + n * 8);
         }
     }
+    if tail {
+        // Going on: into the function and piece `jit_chain` names, with the
+        // same room and what ran so far, in place of this function's frame.
+        c.get(L_RET);
+        c.const32(CHAIN);
+        c.op(0x71); // i32.and
+        c.op(0x04); // if
+        c.op(0x40);
+        c.get(L_STATE);
+        c.get(L_STATE);
+        c.load64(STATE_TAILS);
+        c.const64(1);
+        c.add();
+        c.store64(STATE_TAILS);
+        c.get(L_STATE);
+        c.get(L_ROOM);
+        c.get(L_STATE);
+        c.load32(STATE_CHAIN);
+        c.get(L_RET);
+        c.const32(!CHAIN);
+        c.op(0x71);
+        c.get(L_STATE);
+        c.load32(STATE_CHAIN + 4);
+        c.op(0x13); // return_call_indirect
+        c.uleb(0); //   type 0, the block's
+        c.uleb(0); //   table 0
+        c.op(0x0b); // end
+    }
     c.op(0x20); // local.get
     c.uleb(u64::from(L_RET));
     c.op(0x0b); // end of the function
@@ -2758,7 +2810,7 @@ pub(super) fn compile_region(pieces: &[Piece]) -> Option<Block> {
         m.b.extend_from_slice(content);
     };
     section(&mut m, 1, TYPES);
-    section(&mut m, 2, &imports());
+    section(&mut m, 2, &imports(tail));
     // Functions: the block (type 0, function 2, after the two imports) and
     // the stop helper (type 3, function 3).
     section(&mut m, 3, &[3, 0, 3, 4]);
@@ -2818,6 +2870,7 @@ impl Cpu {
             0
         };
         self.dispatch_epoch = 1;
+        self.jit_tail = host.as_ref().is_some_and(|h| h.tail_calls());
         self.blocks = host;
         self.jit_cache = Vec::new();
         self.jit_pages = Vec::new();
@@ -2859,6 +2912,7 @@ impl Cpu {
     pub fn block_stats(&self) -> BlockStats {
         BlockStats {
             pages: self.jit_page_index.len() as u64,
+            tails: self.jit_tails,
             ..self.jit_stats
         }
     }
@@ -2951,6 +3005,7 @@ impl Cpu {
             out[21 + 2 * n] = (STATE_XMM as usize + n * 16, *x as u64);
             out[22 + 2 * n] = (STATE_XMM as usize + n * 16 + 8, (*x >> 64) as u64);
         }
+        out[53] = (STATE_TAILS as usize, self.jit_tails);
         out
     }
 
@@ -2963,6 +3018,7 @@ impl Cpu {
         for (n, x) in self.xmm.iter_mut().enumerate() {
             *x = u128::from(words[21 + 2 * n]) | u128::from(words[22 + 2 * n]) << 64;
         }
+        self.jit_tails = words[53];
     }
 
     /// Where `size` bytes at `addr` are in RAM, when reaching them changes
@@ -3295,7 +3351,7 @@ impl Cpu {
             todo.extend(q.back);
             pieces.push(q);
         }
-        compile_region(&pieces)
+        compile_region(&pieces, self.jit_tail)
     }
 
     /// The compiled page and piece for `start`, at `p` in RAM, if its page has
@@ -3429,7 +3485,7 @@ impl Cpu {
             m.b.extend_from_slice(content);
         };
         section(&mut m, 1, TYPES);
-        section(&mut m, 2, &imports());
+        section(&mut m, 2, &imports(self.jit_tail));
         // Functions: one that is never called (so the stop helper is function
         // 3 and the leave helper 4, where every body calls them), the
         // helpers, then the blocks.
@@ -3806,7 +3862,10 @@ impl Cpu {
 pub mod wasmi_host {
     use super::*;
     use alloc::collections::BTreeMap;
-    use wasmi::{Caller, Engine, Linker, Memory, MemoryType, Module, Store, TypedFunc};
+    use wasmi::{
+        Caller, Engine, Func, Linker, Memory, MemoryType, Module, Nullable, Ref, RefType, Store,
+        Table, TableType, TypedFunc,
+    };
 
     /// Where in the interpreter's memory a block's state is kept.
     const STATE_AT: usize = 64;
@@ -3825,13 +3884,25 @@ pub mod wasmi_host {
         linker: Linker<*mut Cpu>,
         memory: Memory,
         blocks: Vec<TypedFunc<(i32, i32, i32, i32), i32>>,
+        /// The same blocks, at their names: the table modules import as
+        /// `env.table` when this host takes tail calls.
+        table: Table,
+        /// Whether its blocks go on into one another by tail calls.
+        tail: bool,
         /// Modules already installed, by their bytes.
         known: BTreeMap<Vec<u8>, u32>,
     }
 
     impl WasmiBlocks {
-        /// An empty host.
+        /// An empty host, whose blocks go on into one another through the
+        /// run loop.
         pub fn new() -> Self {
+            Self::with_tail_calls(false)
+        }
+
+        /// An empty host; with `tail`, its blocks go on into one another by
+        /// tail calls through its table.
+        pub fn with_tail_calls(tail: bool) -> Self {
             let engine = Engine::default();
             let mut store: Store<*mut Cpu> = Store::new(&engine, core::ptr::null_mut());
             // The state, and room past it for what blocks read through the
@@ -3884,14 +3955,38 @@ pub mod wasmi_host {
                     },
                 )
                 .expect("defines wr");
+            let table = Table::new(
+                &mut store,
+                TableType::new(RefType::Func, 0, None),
+                Ref::from(<Nullable<Func>>::Null),
+            )
+            .expect("a table of blocks");
+            linker
+                .define("env", "table", table)
+                .expect("defines the table");
             Self {
                 engine,
                 store,
                 linker,
                 memory,
                 blocks: Vec::new(),
+                table,
+                tail,
                 known: BTreeMap::new(),
             }
+        }
+    }
+
+    impl WasmiBlocks {
+        /// Name a block: the next place, in `blocks` and in the table alike.
+        fn add(&mut self, func: Func) -> Option<u32> {
+            let block = func.typed::<(i32, i32, i32, i32), i32>(&self.store).ok()?;
+            let name = self.blocks.len() as u32;
+            self.table
+                .grow(&mut self.store, 1, Ref::from(Nullable::Val(func)))
+                .ok()?;
+            self.blocks.push(block);
+            Some(name)
         }
     }
 
@@ -3911,13 +4006,14 @@ pub mod wasmi_host {
                 .linker
                 .instantiate_and_start(&mut self.store, &parsed)
                 .ok()?;
-            let block = instance
-                .get_typed_func::<(i32, i32, i32, i32), i32>(&self.store, "block")
-                .ok()?;
-            let name = self.blocks.len() as u32;
-            self.blocks.push(block);
+            let func = instance.get_func(&self.store, "block")?;
+            let name = self.add(func)?;
             self.known.insert(module.to_vec(), name);
             Some(name)
+        }
+
+        fn tail_calls(&self) -> bool {
+            self.tail
         }
 
         fn install_many(&mut self, module: &[u8], count: u32) -> Option<u32> {
@@ -3928,13 +4024,8 @@ pub mod wasmi_host {
                 .ok()?;
             let first = self.blocks.len() as u32;
             for i in 0..count {
-                let block = instance
-                    .get_typed_func::<(i32, i32, i32, i32), i32>(
-                        &self.store,
-                        &alloc::format!("b{i}"),
-                    )
-                    .ok()?;
-                self.blocks.push(block);
+                let func = instance.get_func(&self.store, &alloc::format!("b{i}"))?;
+                self.add(func)?;
             }
             Some(first)
         }
@@ -4547,7 +4638,7 @@ mod tests {
     #[test]
     fn a_machine_with_compiled_blocks_is_the_machine_without_them() {
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-        let (mut compiled, mut total, mut chains) = (0u64, 0u64, 0u64);
+        let (mut compiled, mut total, mut chains, mut tails) = (0u64, 0u64, 0u64, 0u64);
         for case in 0..600 {
             let code = program(&mut rng);
             let seed = rng.next() | 1;
@@ -4556,11 +4647,22 @@ mod tests {
             let mut plain = machine(&code, seed, 60);
             let mut blocks = machine(&code, seed, 60);
             blocks.set_block_host(Some(Box::new(WasmiBlocks::new())));
+            let mut tailed = machine(&code, seed, 60);
+            tailed.set_block_host(Some(Box::new(WasmiBlocks::with_tail_calls(true))));
             for stretch in 0.. {
                 // Odd-sized stretches, so blocks meet the budget's end.
                 let steps = 1 + rng.below(700);
-                let (s, a, b) = (slow.run(steps), plain.run(steps), blocks.run(steps));
-                for (other, halt, by) in [(&slow, s, "step"), (&blocks, b, "blocks")] {
+                let (s, a, b, t) = (
+                    slow.run(steps),
+                    plain.run(steps),
+                    blocks.run(steps),
+                    tailed.run(steps),
+                );
+                for (other, halt, by) in [
+                    (&slow, s, "step"),
+                    (&blocks, b, "blocks"),
+                    (&tailed, t, "blocks with tail calls"),
+                ] {
                     let what = format!(
                         "{by} against the fast path: case {case}, stretch {stretch}, code {code:02x?}"
                     );
@@ -4580,6 +4682,12 @@ mod tests {
             compiled += blocks.block_insns();
             total += blocks.insns;
             chains += blocks.block_stats().chains;
+            tails += tailed.block_stats().tails;
+            assert_eq!(
+                tailed.block_stats().chains,
+                0,
+                "tail calls go on without the run loop"
+            );
         }
         assert!(
             compiled * 2 > total,
@@ -4589,6 +4697,7 @@ mod tests {
             chains > 1000,
             "blocks went on into one another {chains} times"
         );
+        assert!(tails > 1000, "and by tail calls {tails} times");
     }
 
     /// Code changed by something other than the guest's own stores (a loader,
