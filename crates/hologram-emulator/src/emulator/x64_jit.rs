@@ -65,7 +65,18 @@ const STATE_JEPOCH: u32 = core::mem::offset_of!(Cpu, jtlb_epoch) as u32;
 /// Where the dispatch table is, its epoch, and the TLB sets' counts.
 const STATE_DISPATCH: u32 = core::mem::offset_of!(Cpu, dispatch_ptr) as u32;
 const STATE_DEPOCH: u32 = core::mem::offset_of!(Cpu, dispatch_epoch) as u32;
-const STATE_TLBVER: u32 = core::mem::offset_of!(Cpu, tlb_ver_ptr) as u32;
+const STATE_TLB: u32 = core::mem::offset_of!(Cpu, tlb_ptr) as u32;
+const STATE_TLBGEN: u32 = core::mem::offset_of!(Cpu, tlb_gen) as u32;
+/// A TLB entry's size, and where its fields are.
+const TLB_ENTRY: u32 = core::mem::size_of::<TlbEntry>() as u32;
+const TLB_TAG: u32 = core::mem::offset_of!(TlbEntry, tag) as u32;
+const TLB_FRAME: u32 = core::mem::offset_of!(TlbEntry, frame) as u32;
+const TLB_USER: u32 = core::mem::offset_of!(TlbEntry, user_ok) as u32;
+const TLB_VALID: u32 = core::mem::offset_of!(TlbEntry, valid) as u32;
+const TLB_NX: u32 = core::mem::offset_of!(TlbEntry, no_exec) as u32;
+const TLB_PCID: u32 = core::mem::offset_of!(TlbEntry, pcid) as u32;
+const TLB_GEN: u32 = core::mem::offset_of!(TlbEntry, gen) as u32;
+const TLB_PGEN: u32 = core::mem::offset_of!(TlbEntry, pgen) as u32;
 /// Where the context dispatch slots are taken in is ([`Cpu::jtlb_sync`]).
 const STATE_DCTX: u32 = core::mem::offset_of!(Cpu, dispatch_ctx) as u32;
 /// Where a block that goes on leaves the function and piece to go on to.
@@ -1029,9 +1040,12 @@ impl Code {
     /// into the compiled page entered there when the dispatch table holds it
     /// (its function and piece left in `jit_chain`, and [`CHAIN`] set in what
     /// this returns, so the host runs it at once, carrying what ran), else
-    /// back to the run loop with `rip` at it. A slot is taken only while its epoch is the
-    /// table's and its page's TLB set has not changed since it was filled; a
-    /// machine whose state has no table (an even epoch) never goes on.
+    /// back to the run loop with `rip` at it. A slot is taken only while its
+    /// epoch is the table's, the context (CPL, address space and its flushes,
+    /// paging) is the one it was filled in, and with paging on the TLB entry
+    /// its page was fetched through is still in the TLB (same page, frame,
+    /// generations and PCID, and fetchable); a machine whose state has no
+    /// table (an even epoch) never goes on.
     fn leave(&mut self, to: Option<u64>) {
         if let Some(a) = to {
             self.get(L_STATE);
@@ -1069,11 +1083,29 @@ impl Code {
         self.load32(STATE_DEPOCH);
         self.op(0x46); // i32.eq
         self.op(0x71);
-        // the TLB set's count,
-        self.get(L_E);
-        self.load32(12);
+        // with paging on, the TLB entry its page was fetched through still
+        // there, as `quiet_fetch` finds it: the same page and frame, under the
+        // same generations and PCID, and fetchable;
+        let ctx = |c: &mut Code| {
+            c.get(L_E);
+            c.load64(24);
+        };
+        let byte = |c: &mut Code, off: u32| {
+            c.get(L_C);
+            c.op(0x2d); // i32.load8_u
+            c.uleb(0);
+            c.uleb(u64::from(off));
+        };
+        ctx(self);
+        self.const64(0x80);
+        self.and();
+        self.op(0x50); // i64.eqz: paging off
+        self.op(0x04); // if (result i32)
+        self.op(0x7f);
+        self.const32(1);
+        self.op(0x05); // else
         self.get(L_STATE);
-        self.load64(STATE_TLBVER);
+        self.load64(STATE_TLB);
         self.op(0xa7);
         self.get(L_ADDR);
         self.const64(12);
@@ -1081,11 +1113,69 @@ impl Code {
         self.op(0xa7);
         self.const32((TLB_SETS - 1) as u32);
         self.op(0x71);
-        self.const32(2);
-        self.op(0x74);
+        self.const32(TLB_ENTRY);
+        self.op(0x6c); // i32.mul
         self.op(0x6a);
-        self.load32(0);
+        self.set32(L_C);
+        self.get(L_C);
+        self.load64(TLB_TAG);
+        self.get(L_ADDR);
+        self.const64(!0xfff);
+        self.and();
+        self.op(0x51);
+        byte(self, TLB_VALID);
+        self.op(0x71);
+        byte(self, TLB_NX);
+        self.op(0x45); // i32.eqz
+        self.op(0x71);
+        // user-accessible, or not at CPL 3
+        byte(self, TLB_USER);
+        ctx(self);
+        self.op(0xa7);
+        self.const32(3);
+        self.op(0x71);
+        self.const32(3);
+        self.op(0x47); // i32.ne
+        self.op(0x72);
+        self.op(0x71);
+        self.get(L_C);
+        self.op(0x2f); // i32.load16_u
+        self.uleb(1);
+        self.uleb(u64::from(TLB_PCID));
+        ctx(self);
+        self.const64(8);
+        self.shr_u();
+        self.op(0xa7);
+        self.const32(0xfff);
+        self.op(0x71);
         self.op(0x46);
+        self.op(0x71);
+        self.get(L_C);
+        self.load64(TLB_GEN);
+        self.get(L_STATE);
+        self.load64(STATE_TLBGEN);
+        self.op(0x51);
+        self.op(0x71);
+        self.get(L_C);
+        self.load64(TLB_PGEN);
+        self.const64((1 << 44) - 1);
+        self.and();
+        ctx(self);
+        self.const64(20);
+        self.shr_u();
+        self.op(0x51);
+        self.op(0x71);
+        self.get(L_C);
+        self.load64(TLB_FRAME);
+        self.const64(12);
+        self.shr_u();
+        self.get(L_E);
+        self.load64(8);
+        self.const64(32);
+        self.shr_u();
+        self.op(0x51);
+        self.op(0x71);
+        self.op(0x0b); // end
         self.op(0x71);
         // the context (CPL, address space and its flushes),
         self.get(L_E);
@@ -2689,16 +2779,6 @@ impl Cpu {
         } else {
             0
         };
-        self.tlb_ver = if host.is_some() {
-            vec![0; TLB_SETS]
-        } else {
-            Vec::new()
-        };
-        self.tlb_ver_ptr = if host.is_some() {
-            self.tlb_ver.as_ptr() as u64
-        } else {
-            0
-        };
         self.dispatch_epoch = 1;
         self.blocks = host;
         self.jit_cache = Vec::new();
@@ -2953,30 +3033,27 @@ impl Cpu {
         self.jtlb[o + 1] = host.wrapping_sub(page);
     }
 
-    /// Drop the jtlb's entries for TLB set `set`, and every dispatch slot
-    /// whose page is in it (its count moves).
+    /// Drop the jtlb's entries for TLB set `set`.
     pub(super) fn jtlb_drop(&mut self, set: usize) {
         if !self.jtlb.is_empty() {
             self.jtlb[set * 4] = 0;
             self.jtlb[set * 4 + 2] = 0;
-            self.tlb_ver[set] = self.tlb_ver[set].wrapping_add(1);
         }
     }
 
     /// Put `start` in the dispatch table: the run loop has just checked
     /// everything about entering compiled page function `name` at piece
-    /// `entry` there (the fetch, the code, the room), and while the epoch and
-    /// the page's TLB set stay as they are, entering it from another page is
-    /// the same entry.
-    fn dispatch_fill(&mut self, start: u64, name: u32, entry: u32) {
+    /// `entry` there (the fetch, the code, the room), with its page in RAM at
+    /// `frame`. While the epoch and the context stay, and the TLB entry the
+    /// page was fetched through is still there, entering it from another page
+    /// is the same entry.
+    fn dispatch_fill(&mut self, start: u64, name: u32, entry: u32, frame: usize) {
         if self.dispatch.is_empty() {
             return;
         }
         let at = ((start ^ (start >> 12)) as usize & (DISPATCH_SLOTS - 1)) * 4;
-        let set = (start >> 12) as usize & (TLB_SETS - 1);
         self.dispatch[at] = start;
-        self.dispatch[at + 1] =
-            (self.dispatch_epoch & 0xffff_ffff) | u64::from(self.tlb_ver[set]) << 32;
+        self.dispatch[at + 1] = (self.dispatch_epoch & 0xffff_ffff) | (frame as u64 >> 12) << 32;
         self.dispatch[at + 2] = u64::from(entry) | u64::from(name) << 32;
         self.dispatch[at + 3] = self.dispatch_ctx;
     }
@@ -3006,6 +3083,7 @@ impl Cpu {
         if self.jtlb.is_empty() {
             return;
         }
+        self.tlb_ptr = self.tlb.as_ptr() as u64;
         let pcid = self.active_pcid();
         let key = (
             self.tlb_gen,
@@ -3023,6 +3101,7 @@ impl Cpu {
         // the PCID and its flush generation, so a switch to another address
         // space and back, or a flush of one space, leaves the others'.
         self.dispatch_ctx = u64::from(self.cpl)
+            | u64::from(self.paging()) << 7
             | (pcid as u64) << 8
             | (self.pcid_gen[pcid] & ((1 << 44) - 1)) << 20;
         let dkey = (self.tlb_gen, 0, 0, self.paging());
@@ -3592,7 +3671,7 @@ impl Cpu {
         };
         let room = room.min(u64::from(u32::MAX >> 2)) as u32;
         self.jtlb_sync();
-        self.dispatch_fill(start, name, u32::from(slot.entry));
+        self.dispatch_fill(start, name, u32::from(slot.entry), p);
         let mut raw = host.run(name, self, room, u32::from(slot.entry), 0);
         // On into the pages it went on to, as long as it goes on.
         while raw & CHAIN != 0 {
@@ -3614,12 +3693,22 @@ impl Cpu {
             } else if to.tag == r && to.page != NO_BLOCK {
                 self.jit_stats.exits_compiled += 1;
                 let d = ((r ^ (r >> 12)) as usize & (DISPATCH_SLOTS - 1)) * 4;
-                let set = (r >> 12) as usize & (TLB_SETS - 1);
+                let t = self.tlb[(r >> 12) as usize & (TLB_SETS - 1)];
+                let pcid = self.active_pcid();
                 let why = if self.dispatch.get(d) != Some(&r) {
                     0
                 } else if self.dispatch[d + 1] & 0xffff_ffff != self.dispatch_epoch & 0xffff_ffff {
                     1
-                } else if self.dispatch[d + 1] >> 32 != u64::from(self.tlb_ver[set]) {
+                } else if self.paging()
+                    && !(t.valid
+                        && t.tag == r & !0xfff
+                        && t.gen == self.tlb_gen
+                        && t.pcid as usize == pcid
+                        && t.pgen == self.pcid_gen[pcid]
+                        && t.frame >> 12 == self.dispatch[d + 1] >> 32
+                        && !t.no_exec
+                        && (self.cpl != 3 || t.user_ok))
+                {
                     2
                 } else {
                     3
@@ -3683,10 +3772,10 @@ pub mod wasmi_host {
     const STATE_AT: usize = 64;
     /// The most instructions one call of a block may run here.
     const WASMI_ROOM: u32 = 64;
-    /// Where this host keeps its copies of the dispatch table and of the TLB
-    /// sets' counts, so its blocks go on into one another as a browser's do.
+    /// Where this host keeps its copy of the dispatch table, so its blocks go
+    /// on into one another as a browser's do. (Its machines run with paging
+    /// off, so their blocks never look at the TLB.)
     const DISPATCH_AT: usize = (STATE_AT + BLOCK_STATE_BYTES + 63) & !63;
-    const TLBVER_AT: usize = DISPATCH_AT + DISPATCH_SLOTS * 32;
 
     /// Compiled blocks, run by `wasmi`.
     pub struct WasmiBlocks {
@@ -3708,7 +3797,7 @@ pub mod wasmi_host {
             // The state, and room past it for what blocks read through the
             // pointers this host leaves at 0 (the jtlb and the dispatch table),
             // which it never fills, so such reads stay in bounds and miss.
-            let pages = (TLBVER_AT + TLB_SETS * 4)
+            let pages = (DISPATCH_AT + DISPATCH_SLOTS * 32)
                 .max(STATE_AT + BLOCK_STATE_BYTES)
                 .max(DISPATCH_SLOTS * 32 + 64)
                 .max(TLB_SETS * 32 + 64)
@@ -3828,17 +3917,11 @@ pub mod wasmi_host {
             // copies at this host's own addresses.
             if !cpu.dispatch.is_empty() {
                 let table: Vec<u8> = cpu.dispatch.iter().flat_map(|w| w.to_le_bytes()).collect();
-                let vers: Vec<u8> = cpu.tlb_ver.iter().flat_map(|w| w.to_le_bytes()).collect();
                 for (at, bytes) in [
                     (DISPATCH_AT, table),
-                    (TLBVER_AT, vers),
                     (
                         STATE_AT + STATE_DISPATCH as usize,
                         (DISPATCH_AT as u64).to_le_bytes().to_vec(),
-                    ),
-                    (
-                        STATE_AT + STATE_TLBVER as usize,
-                        (TLBVER_AT as u64).to_le_bytes().to_vec(),
                     ),
                     (
                         STATE_AT + STATE_DEPOCH as usize,
