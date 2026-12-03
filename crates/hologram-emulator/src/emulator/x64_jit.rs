@@ -71,6 +71,7 @@ const STATE_JEPOCH: u32 = core::mem::offset_of!(Cpu, jtlb_epoch) as u32;
 const STATE_DISPATCH: u32 = core::mem::offset_of!(Cpu, dispatch_ptr) as u32;
 const STATE_DEPOCH: u32 = core::mem::offset_of!(Cpu, dispatch_epoch) as u32;
 const STATE_TLB: u32 = core::mem::offset_of!(Cpu, tlb_ptr) as u32;
+const STATE_TLBVER: u32 = core::mem::offset_of!(Cpu, tlb_ver_ptr) as u32;
 const STATE_TLBGEN: u32 = core::mem::offset_of!(Cpu, tlb_gen) as u32;
 /// A TLB entry's size, and where its fields are.
 const TLB_ENTRY: u32 = core::mem::size_of::<TlbEntry>() as u32;
@@ -89,10 +90,12 @@ const STATE_CHAIN: u32 = core::mem::offset_of!(Cpu, jit_chain) as u32;
 /// Set in what a block returns when it goes on into another page: the host
 /// then runs `jit_chain` at once, carrying the rest of the answer.
 pub const CHAIN: u32 = 0x8000_0000;
-/// Slots in the dispatch table; a power of two. Each is 32 bytes: the
+/// Slots in the dispatch table; a power of two. Each is 64 bytes: the
 /// address (u64), the epoch and its TLB set's count (u32 each), the piece and
 /// the function's table index (u32 each), and the context it was filled in:
-/// the CPL, the address space (PCID) and that space's flush generation.
+/// the CPL, the address space (PCID) and that space's flush generation; then
+/// (u32) the count of its page's TLB set when its page's TLB entry was last
+/// found as it was filled under.
 #[cfg(not(test))]
 const DISPATCH_SLOTS: usize = 1 << 14;
 /// Few, under test: the test host copies the table in for every run.
@@ -356,7 +359,50 @@ fn leave_helper() -> Vec<u8> {
     c.op(0x7e);
     c.uleb(u64::from(L_C - L_ADDR));
     c.op(0x7f);
+    // Local 2: the count of the page's TLB set.
+    const VER: u32 = 2;
     c.dispatch_hit();
+    c.op(0x04); // if (result i32)
+    c.op(0x7f);
+    c.get(L_STATE);
+    c.load64(STATE_TLBVER);
+    c.op(0xa7);
+    c.get(L_ADDR);
+    c.const64(12);
+    c.shr_u();
+    c.op(0xa7);
+    c.const32((TLB_SETS - 1) as u32);
+    c.op(0x71);
+    c.const32(2);
+    c.op(0x74);
+    c.op(0x6a);
+    c.load32(0);
+    c.set32(VER);
+    // The set unchanged since the entry was last found: no need to look.
+    c.get(L_E);
+    c.load32(32);
+    c.get(VER);
+    c.op(0x46); // i32.eq
+    c.op(0x04); // if (result i32)
+    c.op(0x7f);
+    c.const32(1);
+    c.op(0x05); // else: look, and remember the count it was found at
+    c.tlb_check();
+    c.op(0x04); // if (result i32)
+    c.op(0x7f);
+    c.get(L_E);
+    c.get(VER);
+    c.op(0x36); // i32.store
+    c.uleb(2);
+    c.uleb(32);
+    c.const32(1);
+    c.op(0x05);
+    c.const32(0);
+    c.op(0x0b);
+    c.op(0x0b);
+    c.op(0x05); // else: not in the table
+    c.const32(0);
+    c.op(0x0b);
     c.op(0x04); // if (result i32)
     c.op(0x7f);
     c.get(L_STATE);
@@ -1113,40 +1159,10 @@ impl Code {
         self.uleb(u64::from(F_LEAVE));
         self.exit();
     }
-    /// Push (an i32) whether the dispatch table holds the `rip` in the state,
-    /// with its slot's address left in `L_E`: see [`Code::leave`].
-    fn dispatch_hit(&mut self) {
-        self.get(L_STATE);
-        self.load64(STATE_RIP);
-        self.set(L_ADDR);
-        // The slot: dispatch + ((a ^ (a >> 12)) & (DISPATCH_SLOTS - 1)) * 32.
-        self.get(L_STATE);
-        self.load64(STATE_DISPATCH);
-        self.op(0xa7); // i32.wrap_i64
-        self.get(L_ADDR);
-        self.get(L_ADDR);
-        self.const64(12);
-        self.shr_u();
-        self.xor();
-        self.op(0xa7);
-        self.const32((DISPATCH_SLOTS - 1) as u32);
-        self.op(0x71); // i32.and
-        self.const32(5);
-        self.op(0x74); // i32.shl
-        self.op(0x6a); // i32.add
-        self.op(0x22); // local.tee
-        self.uleb(u64::from(L_E));
-        // The address,
-        self.load64(0);
-        self.get(L_ADDR);
-        self.op(0x51); // i64.eq
-                       // the epoch,
-        self.get(L_E);
-        self.load32(8);
-        self.get(L_STATE);
-        self.load32(STATE_DEPOCH);
-        self.op(0x46); // i32.eq
-        self.op(0x71);
+    /// Push (an i32) whether, with paging on, the TLB entry the page of the
+    /// slot at `L_E` (for the address in `L_ADDR`) was fetched through is
+    /// still in the TLB; uses `L_C`.
+    fn tlb_check(&mut self) {
         // with paging on, the TLB entry its page was fetched through still
         // there, as `quiet_fetch` finds it: the same page and frame, under the
         // same generations and PCID, and fetchable;
@@ -1240,6 +1256,43 @@ impl Code {
         self.op(0x51);
         self.op(0x71);
         self.op(0x0b); // end
+    }
+    /// Push (an i32) whether the dispatch table's slot for the `rip` in the
+    /// state holds it, in this epoch and context, with the slot's address
+    /// left in `L_E`; whether its page's TLB entry is still there is
+    /// [`Code::tlb_check`]'s, which the leave helper makes only when the
+    /// page's TLB set has changed since the entry was last found.
+    fn dispatch_hit(&mut self) {
+        self.get(L_STATE);
+        self.load64(STATE_RIP);
+        self.set(L_ADDR);
+        // The slot: dispatch + ((a ^ (a >> 12)) & (DISPATCH_SLOTS - 1)) * 64.
+        self.get(L_STATE);
+        self.load64(STATE_DISPATCH);
+        self.op(0xa7); // i32.wrap_i64
+        self.get(L_ADDR);
+        self.get(L_ADDR);
+        self.const64(12);
+        self.shr_u();
+        self.xor();
+        self.op(0xa7);
+        self.const32((DISPATCH_SLOTS - 1) as u32);
+        self.op(0x71); // i32.and
+        self.const32(6);
+        self.op(0x74); // i32.shl
+        self.op(0x6a); // i32.add
+        self.op(0x22); // local.tee
+        self.uleb(u64::from(L_E));
+        // The address,
+        self.load64(0);
+        self.get(L_ADDR);
+        self.op(0x51); // i64.eq
+                       // the epoch,
+        self.get(L_E);
+        self.load32(8);
+        self.get(L_STATE);
+        self.load32(STATE_DEPOCH);
+        self.op(0x46); // i32.eq
         self.op(0x71);
         // the context (CPL, address space and its flushes),
         self.get(L_E);
@@ -2860,12 +2913,22 @@ impl Cpu {
         };
         self.jtlb_key = (u64::MAX, 0, 0, 0, 0);
         self.dispatch = if host.is_some() {
-            vec![0; DISPATCH_SLOTS * 4]
+            vec![0; DISPATCH_SLOTS * 8]
         } else {
             Vec::new()
         };
         self.dispatch_ptr = if host.is_some() {
             self.dispatch.as_ptr() as u64
+        } else {
+            0
+        };
+        self.tlb_ver = if host.is_some() {
+            vec![0; TLB_SETS]
+        } else {
+            Vec::new()
+        };
+        self.tlb_ver_ptr = if host.is_some() {
+            self.tlb_ver.as_ptr() as u64
         } else {
             0
         };
@@ -3127,11 +3190,13 @@ impl Cpu {
         self.jtlb[o + 1] = host.wrapping_sub(page);
     }
 
-    /// Drop the jtlb's entries for TLB set `set`.
+    /// Drop the jtlb's entries for TLB set `set`, and move the set's count,
+    /// so a dispatch slot whose page is in it checks its TLB entry again.
     pub(super) fn jtlb_drop(&mut self, set: usize) {
         if !self.jtlb.is_empty() {
             self.jtlb[set * 4] = 0;
             self.jtlb[set * 4 + 2] = 0;
+            self.tlb_ver[set] = self.tlb_ver[set].wrapping_add(1);
         }
     }
 
@@ -3145,11 +3210,13 @@ impl Cpu {
         if self.dispatch.is_empty() {
             return;
         }
-        let at = ((start ^ (start >> 12)) as usize & (DISPATCH_SLOTS - 1)) * 4;
+        let at = ((start ^ (start >> 12)) as usize & (DISPATCH_SLOTS - 1)) * 8;
         self.dispatch[at] = start;
         self.dispatch[at + 1] = (self.dispatch_epoch & 0xffff_ffff) | (frame as u64 >> 12) << 32;
         self.dispatch[at + 2] = u64::from(entry) | u64::from(name) << 32;
         self.dispatch[at + 3] = self.dispatch_ctx;
+        // Its page's TLB entry is the one just fetched through.
+        self.dispatch[at + 4] = u64::from(self.tlb_ver[(start >> 12) as usize & (TLB_SETS - 1)]);
     }
 
     /// Drop every dispatch slot: the epoch moves (kept odd; the table is
@@ -3788,7 +3855,7 @@ impl Cpu {
                 self.jit_stats.exits_same_page += 1;
             } else if to.tag == r && to.page != NO_BLOCK {
                 self.jit_stats.exits_compiled += 1;
-                let d = ((r ^ (r >> 12)) as usize & (DISPATCH_SLOTS - 1)) * 4;
+                let d = ((r ^ (r >> 12)) as usize & (DISPATCH_SLOTS - 1)) * 8;
                 let t = self.tlb[(r >> 12) as usize & (TLB_SETS - 1)];
                 let pcid = self.active_pcid();
                 let why = if self.dispatch.get(d) != Some(&r) {
@@ -3875,6 +3942,9 @@ pub mod wasmi_host {
     /// on into one another as a browser's do. (Its machines run with paging
     /// off, so their blocks never look at the TLB.)
     const DISPATCH_AT: usize = (STATE_AT + BLOCK_STATE_BYTES + 63) & !63;
+    /// And of the TLB sets' counts, and (with paging on) of the TLB.
+    const TLBVER_AT: usize = DISPATCH_AT + DISPATCH_SLOTS * 64;
+    const TLB_AT: usize = (TLBVER_AT + TLB_SETS * 4 + 63) & !63;
 
     /// Compiled blocks, run by `wasmi`.
     pub struct WasmiBlocks {
@@ -3908,9 +3978,9 @@ pub mod wasmi_host {
             // The state, and room past it for what blocks read through the
             // pointers this host leaves at 0 (the jtlb and the dispatch table),
             // which it never fills, so such reads stay in bounds and miss.
-            let pages = (DISPATCH_AT + DISPATCH_SLOTS * 32)
+            let pages = (TLB_AT + TLB_SETS * TLB_ENTRY as usize)
                 .max(STATE_AT + BLOCK_STATE_BYTES)
-                .max(DISPATCH_SLOTS * 32 + 64)
+                .max(DISPATCH_SLOTS * 64 + 64)
                 .max(TLB_SETS * 32 + 64)
                 .div_ceil(0x10000) as u32;
             let memory = Memory::new(&mut store, MemoryType::new(pages, None))
@@ -3975,6 +4045,26 @@ pub mod wasmi_host {
                 known: BTreeMap::new(),
             }
         }
+    }
+
+    /// The TLB as compiled code reads it, field by field at their places.
+    fn tlb_bytes(cpu: &Cpu) -> Vec<u8> {
+        let mut out = alloc::vec![0u8; TLB_SETS * TLB_ENTRY as usize];
+        for (n, t) in cpu.tlb.iter().enumerate() {
+            let e = &mut out[n * TLB_ENTRY as usize..];
+            let mut put = |off: u32, bytes: &[u8]| {
+                e[off as usize..off as usize + bytes.len()].copy_from_slice(bytes);
+            };
+            put(TLB_TAG, &t.tag.to_le_bytes());
+            put(TLB_FRAME, &t.frame.to_le_bytes());
+            put(TLB_USER, &[u8::from(t.user_ok)]);
+            put(TLB_VALID, &[u8::from(t.valid)]);
+            put(TLB_NX, &[u8::from(t.no_exec)]);
+            put(TLB_PCID, &t.pcid.to_le_bytes());
+            put(TLB_GEN, &t.gen.to_le_bytes());
+            put(TLB_PGEN, &t.pgen.to_le_bytes());
+        }
+        out
     }
 
     impl WasmiBlocks {
@@ -4050,6 +4140,30 @@ pub mod wasmi_host {
                 let table: Vec<u8> = cpu.dispatch.iter().flat_map(|w| w.to_le_bytes()).collect();
                 for (at, bytes) in [
                     (DISPATCH_AT, table),
+                    (
+                        TLBVER_AT,
+                        cpu.tlb_ver.iter().flat_map(|w| w.to_le_bytes()).collect(),
+                    ),
+                    (
+                        STATE_AT + STATE_TLBVER as usize,
+                        (TLBVER_AT as u64).to_le_bytes().to_vec(),
+                    ),
+                    (
+                        STATE_AT + STATE_TLB as usize,
+                        (TLB_AT as u64).to_le_bytes().to_vec(),
+                    ),
+                    (
+                        STATE_AT + STATE_TLBGEN as usize,
+                        cpu.tlb_gen.to_le_bytes().to_vec(),
+                    ),
+                    (
+                        TLB_AT,
+                        if cpu.paging() {
+                            tlb_bytes(cpu)
+                        } else {
+                            Vec::new()
+                        },
+                    ),
                     (
                         STATE_AT + STATE_DISPATCH as usize,
                         (DISPATCH_AT as u64).to_le_bytes().to_vec(),
@@ -4698,6 +4812,101 @@ mod tests {
             "blocks went on into one another {chains} times"
         );
         assert!(tails > 1000, "and by tail calls {tails} times");
+    }
+
+    /// With paging on, a block goes on into another page's compiled code only
+    /// while that page's TLB entry is the one it was compiled and found under:
+    /// a page mapped to other code, and flushed from the TLB with INVLPG,
+    /// runs the other code, as the interpreter does. Through the run loop and
+    /// by tail calls alike.
+    #[test]
+    fn a_block_goes_on_only_into_the_page_the_tlb_still_maps() {
+        // Page tables at 0xb000..0xf000, mapping the first 64 KiB to itself.
+        let (pml4, pdpt, pd, pt) = (0xb000usize, 0xc000usize, 0xd000usize, 0xe000usize);
+        // Page A at 0x1000: call B; add rbx, rax; every 8th lap invlpg [rsi]
+        // (rsi = B); sub r15, 1; jnz; hlt. B at 0x2000: mov eax, 1; ret. At
+        // 0x3000, other code for B: mov eax, 100; ret.
+        let a: Vec<u8> = [
+            &[0xe8u8][..],
+            &(0x1000i32 - 5).to_le_bytes(), // 00 call 0x2000
+            &[0x48, 0x01, 0xc3],            // 05 add rbx, rax
+            &[0x41, 0xf6, 0xc7, 0x07],      // 08 test r15b, 7
+            &[0x75, 0x03],                  // 0c jnz +3
+            &[0x0f, 0x01, 0x3e],            // 0e invlpg [rsi]
+            &[0x49, 0x83, 0xef, 0x01],      // 11 sub r15, 1
+            &[0x0f, 0x85],                  // 15 jnz top
+            &(-0x1bi32).to_le_bytes(),
+            &[0xf4], // 1b hlt
+        ]
+        .concat();
+        let build = |host: Option<WasmiBlocks>| {
+            let mut cpu = Cpu::new(RAM);
+            cpu.load_at(0x1000, &a);
+            cpu.load_at(0x2000, &[0xb8, 1, 0, 0, 0, 0xc3]);
+            cpu.load_at(0x3000, &[0xb8, 100, 0, 0, 0, 0xc3]);
+            for (at, v) in [(pml4, pdpt), (pdpt, pd), (pd, pt)] {
+                cpu.ram[at..at + 8].copy_from_slice(&(v as u64 | 3).to_le_bytes());
+            }
+            for page in 0..16usize {
+                cpu.ram[pt + page * 8..pt + page * 8 + 8]
+                    .copy_from_slice(&((page as u64) << 12 | 3).to_le_bytes());
+            }
+            // Long-mode paging: CR0.PG, CR4.PAE, EFER.LME.
+            cpu.cr3 = pml4 as u64;
+            cpu.cr4 |= 1 << 5;
+            cpu.efer |= 1 << 8;
+            cpu.cr0 |= 1 << 31;
+            cpu.rip = 0x1000;
+            cpu.r[RSP] = STACK;
+            cpu.r[6] = 0x2000;
+            cpu.r[15] = 4000;
+            cpu.rflags = 2;
+            if let Some(h) = host {
+                cpu.set_block_host(Some(Box::new(h)));
+                cpu.set_block_heat(2);
+            }
+            cpu
+        };
+        let mut plain = build(None);
+        let mut machines = [
+            build(Some(WasmiBlocks::new())),
+            build(Some(WasmiBlocks::with_tail_calls(true))),
+        ];
+        let mut rng = Rng(11);
+        let mut lap = 0;
+        loop {
+            let steps = 1 + rng.below(400);
+            // Midway, B's page is mapped to the other code (the guest's next
+            // INVLPG takes the old translation out of the TLB).
+            lap += 1;
+            if lap == 40 {
+                for cpu in core::iter::once(&mut plain).chain(machines.iter_mut()) {
+                    cpu.ram[pt + 2 * 8..pt + 2 * 8 + 8].copy_from_slice(&(0x3003u64).to_le_bytes());
+                }
+            }
+            let halt = plain.run(steps);
+            for m in machines.iter_mut() {
+                assert_eq!(m.run(steps), halt);
+                assert_eq!(
+                    (m.r, m.rip, m.rflags, m.insns),
+                    (plain.r, plain.rip, plain.rflags, plain.insns)
+                );
+            }
+            if halt != Halt::OutOfBudget {
+                break;
+            }
+        }
+        assert!(
+            plain.r[3] > 100 * 1000,
+            "the other code ran: {}",
+            plain.r[3]
+        );
+        let [through_loop, tailed] = &machines;
+        assert!(
+            through_loop.block_stats().chains > 1000,
+            "went on through the run loop"
+        );
+        assert!(tailed.block_stats().tails > 1000, "went on by tail calls");
     }
 
     /// Code changed by something other than the guest's own stores (a loader,
