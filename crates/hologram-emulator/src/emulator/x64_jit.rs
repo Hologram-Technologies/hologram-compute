@@ -1392,15 +1392,37 @@ impl Code {
     /// From operands in `L_A` and `L_B`, leave an ALU result in `L_R`.
     fn alu(&mut self, sub: u8, size: u8, pending: Pending) {
         // A logic instruction leaves AF as the arithmetic one before it set it.
+        // It overwrites every other flag, so only that AF is written out: a
+        // carry across bit 4, the same for an addition and a subtraction of
+        // any size.
         if !matches!(sub, 0 | 5 | 7) {
+            let af = |c: &mut Code| {
+                c.get(L_STATE);
+                c.get(L_STATE);
+                c.load64(STATE_RFLAGS);
+                c.const64(!flag::AF);
+                c.and();
+                c.get(L_FA);
+                c.get(L_FB);
+                c.xor();
+                c.get(L_FR);
+                c.xor();
+                c.const64(flag::AF);
+                c.and();
+                c.or();
+                c.store64(STATE_RFLAGS);
+            };
             match pending {
-                Pending::Add(_) | Pending::Sub(_) => self.flags(pending),
+                Pending::Add(_) | Pending::Sub(_) => af(self),
                 Pending::Dynamic => {
                     // Codes 2 and 3 are the arithmetic ones.
                     self.get(L_PK);
                     self.const32(2);
                     self.op(0x71); // i32.and
-                    self.settle_if();
+                    self.op(0x04); // if
+                    self.op(0x40);
+                    af(self);
+                    self.op(0x0b); // end
                 }
                 _ => {}
             }
