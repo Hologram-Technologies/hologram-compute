@@ -37,15 +37,18 @@ egress is content-blind — SEC-7).
 
 ## Permissions — minimal by design (fast store review)
 
-The router has two roles and asks only for what each needs — nothing more:
+The router has three roles (egress, content, and the Browser tab's live view) and asks only for what each needs —
+nothing more:
 
 | Power | Requested? | Why |
 |---|---|---|
 | raw sockets (Direct Sockets) | yes (out-of-band gated) | the **egress** role — the one thing only an extension can do |
 | `host_permissions` (`*://*/*`) | yes | the **content** role — a CORS-free `fetch()` to pull the repo's image layers from any registry (Docker Hub/ghcr) the page cannot |
 | `externally_connectable` (the operator's origins) | yes | so *only* the operator's holospaces tab can reach it |
-| `tabs`, `scripting`, `storage`, `webRequest` | **No** | it never reads/injects a page, holds state, or intercepts requests |
-| broad `permissions` block | **No** | not used |
+| `declarativeNetRequest` | yes | the **live view** — one session rule that takes the framing headers off frames a Hologram page opens ([below](#the-live-view-a-page-shown-in-holograms-browser-tab)) |
+| content script `hands.js` on `<all_urls>`, all frames | yes | the **live view** — Q's hands in that frame; it stays silent unless its direct parent is a Hologram origin |
+| `tabs`, `scripting`, `storage`, `webRequest` | **No** | it holds no state, injects nothing on demand, and observes no request |
+| any other `permissions` entry | **No** | the build refuses a manifest whose `permissions` is not exactly `["declarativeNetRequest"]` |
 
 > A router fundamentally fetches arbitrary registries, so `host_permissions` is
 > honest for what it does. (An earlier design deferred this as
@@ -76,6 +79,44 @@ A redirect that leads to such a host is refused too, but only after the redirect
 
 **What `webRequest` would add, and why it is not asked for.** A name that resolves to a private address (DNS rebinding, an intranet name) passes the checks above. The browser gives an extension the address it connected to only in `chrome.webRequest.onResponseStarted` (`details.ip`), which needs the `webRequest` permission. Even then the request has already been sent; the extension could only withhold the answer. Nothing can see the address before connecting (`chrome.dns` is ChromeOS-only). So the gain is read-side protection against rebinding, and the cost is a permission that lets the extension observe every request the browser makes to the hosts it holds (all of them). Kept out for now.
 
+## The live view: a page shown in Hologram's Browser tab
+
+**Why.** Hologram's Browser tab shows a web page as Chrome itself draws it, inside Hologram's own panel, with no
+server in between. Most sites forbid being framed (`X-Frame-Options`, CSP `frame-ancestors`), so without help the
+panel would stay blank.
+
+**What it does.** `background.js` installs one `declarativeNetRequest` **session** rule (id `4201`, re-installed on
+install and on browser start) that removes the `x-frame-options` and `content-security-policy` response headers.
+
+**Scope.** The rule applies only to `resourceTypes: ["sub_frame"]` whose `initiatorDomains` are Hologram's
+(`gethologram.ai`, `hologram-technologies.github.io`), that is only to frames a Hologram page itself opens. No
+top-level page changes, and no frame any other site opens changes.
+
+**The trade-off, accepted on purpose.** Inside Hologram's panel, a framed page has lost the site's framing and CSP
+headers, so it has lost the site's clickjacking protection there (and the rest of its CSP). That holds only for
+people who install this extension, and only for frames Hologram opens. The no-cookies rule is unchanged: the live view
+fetches nothing itself, and the content role's fetches still carry `credentials: "omit"`.
+
+### Q's hands: the protocol between Hologram and the framed page
+
+`hands.js` runs in every frame and returns at once unless the frame is a **direct child** of a Hologram origin
+(`location.ancestorOrigins.length === 1` and that one ancestor is Hologram's). There it talks only to that parent,
+over `postMessage` targeted at the parent's origin, and accepts only messages whose `source` is the parent:
+
+- **Request:** `{ holo: "hands", id, op, ref?, value? }`, with `id` a number and `op` one of:
+  - `snapshot`: the visible page as a Playwright-style ARIA snapshot, one element a line (`- role "name" [ref=eN]`).
+    Answer: `{ holo: "hands", id, ok: true, url, title, yaml }`.
+  - `click`: click the element `ref` names, from the last snapshot.
+  - `type`: put `value` in the field `ref` names; a value ending in a line break submits its form. A password field
+    is never typed into (`snapshot.secret`) and its value never appears in a snapshot.
+- **Answer to click/type:** `{ holo: "hands", id, ok: true }`, or `{ holo: "hands", id, ok: false, code, message }`
+  (`snapshot.ref` for a ref no longer on the page, `snapshot.act` for an unknown op, `hands.error` otherwise).
+- **Announcement:** `{ holo: "hands", op: "page", url, title }` when the page is shown and whenever its title changes,
+  so Hologram's address bar and tab follow the page.
+
+Nothing is sent anywhere but the parent. Hologram decides what Q may do, names each snapshot by its κ-label, and
+refuses an action on a snapshot the page has moved on from.
+
 ## Configure for your deployment
 
 `manifest.json` lists the project's **two** public origins in both
@@ -90,17 +131,24 @@ Local development origins (`http://localhost/*`, `http://127.0.0.1/*`) are
 the build refuses a manifest that lists them. To test a local holospace, load
 unpacked a copy of this folder whose two `matches` lists also carry
 `"http://localhost/*", "http://127.0.0.1/*"` (a match pattern ignores the port,
-so any dev-server port is covered), and pass that copy's id as `?router=<id>`. `host_permissions` (`*://*/*`) is the content role's host
+so any dev-server port is covered), and pass that copy's id as `?router=<id>`.
+For the live view, that copy also adds `"localhost", "127.0.0.1"` to `HOLOGRAM_HOSTS` in `background.js` and
+`"http://localhost", "http://127.0.0.1"` to `HOLOGRAM` in `hands.js`; the build refuses either list with a local
+or `http://` origin. `host_permissions` (`*://*/*`) is the content role's host
 access (CORS-free registry fetch); scope it to the registries you use
 (`https://*.docker.io/*`, `https://ghcr.io/*`, …) if you prefer narrower.
 
 ## Files
 
 - `manifest.json` — MV3; **minimal**: no tabs, no storage — raw sockets
-  (out-of-band gated), `host_permissions` for the content role, and the
+  (out-of-band gated), `host_permissions` for the content role,
+  `declarativeNetRequest` and `hands.js` for the live view, and the
   operator's origins in `externally_connectable` and `content_scripts`.
 - `background.js` — the service worker: the egress protocol over `TCPSocket`
-  (mirrors the proven node `EgressServer`).
+  (mirrors the proven node `EgressServer`), the content role, and the live
+  view's session rule.
+- `hands.js` — the live view's content script: Q's hands in a frame Hologram
+  opens (the protocol above).
 - `connector.js` — the page side: the holospaces tab opens a `chrome.runtime`
   port and hands the guest's egress frames to the extension, exactly as it would
   a node's WebSocket.
@@ -113,9 +161,9 @@ scripts/build-extension.sh
 ```
 
 The zip contains **only** the files Chrome loads — `manifest.json`,
-`background.js`, and the icons — so it is exactly what the store expects (the
+`background.js`, `content.js`, `hands.js`, and the icons — so it is exactly what the store expects (the
 build refuses to ship if a dev/test/page file leaks in, or if the manifest is not
-MV3 + minimal-permission). The Pages deploy also builds it and offers it at
+MV3 + minimal-permission, or if any shipped origin list names a local origin). The Pages deploy also builds it and offers it at
 `/extension/` for download.
 
 ## Publish / install

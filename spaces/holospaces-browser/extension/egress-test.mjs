@@ -44,7 +44,10 @@ globalThis.chrome = {
   runtime: {
     onConnectExternal: { addListener: (h) => connectHandlers.push(h) },
     onMessageExternal: { addListener: (h) => messageHandlers.push(h) },
+    onInstalled: { addListener: () => {} },
+    onStartup: { addListener: () => {} },
   },
+  declarativeNetRequest: { updateSessionRules: async () => {} },
   permissions: { request: async () => true },
 };
 
