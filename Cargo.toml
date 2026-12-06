@@ -37,6 +37,8 @@ members = [
     "crates/hologram-store",
     "crates/hologram-runtime",
     "crates/hologram-emulator",
+    "crates/hologram-hv",
+    "crates/hologram-hv/agent",
     "spaces/holospaces",
     "spaces/holospaces-node",
 ]

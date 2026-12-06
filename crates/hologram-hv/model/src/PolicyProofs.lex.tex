@@ -1,0 +1,178 @@
+\begin{lexlean}{PolicyProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\importmodule{Policy}
+\title{Native machine policy proofs}
+\begin{semanticmodule}
+definition{
+  name: breaksNativeNeedsBoth,
+  parameters: [hypervisor : Nat, permitted : Nat],
+  result: Bool,
+  body: (((Policy::hvEngine hypervisor permitted) =? (Policy::engineNative)) && (not ((hypervisor =? 1) && (permitted =? 1))))
+}
+
+theorem{
+  name: nativeNeedsBoth,
+  parameters: [hypervisor : Nat, permitted : Nat],
+  statement: ((breaksNativeNeedsBoth hypervisor permitted) = false),
+  proof: linear_arithmetic{
+    definitions: [Policy::engineEmulator, Policy::engineNative, Policy::hvEngine, breaksNativeNeedsBoth]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksWorkNeedsAwake,
+  parameters: [state : Nat, call : Nat],
+  result: Bool,
+  body: ((((call =? (Policy::callRun)) || ((call =? (Policy::callType)) || ((call =? (Policy::callFiles)) || (call =? (Policy::callSleep)))))
+    && ((Policy::hvCall state call) =? (Policy::answerAllow))) && (not (state =? (Policy::stateAwake))))
+}
+
+theorem{
+  name: workNeedsAwake,
+  parameters: [state : Nat, call : Nat],
+  statement: ((breaksWorkNeedsAwake state call) = false),
+  proof: linear_arithmetic{
+    definitions: [Policy::answerAllow, Policy::answerUnknownCall, Policy::answerWrongState, Policy::callConsole, Policy::callFiles, Policy::callRun, Policy::callSleep, Policy::callStop, Policy::callType, Policy::callWake, Policy::hvCall, Policy::stateAsleep, Policy::stateAwake, Policy::stateSleeping, Policy::stateWaking, breaksWorkNeedsAwake]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksWakeNeedsAsleep,
+  parameters: [state : Nat],
+  result: Bool,
+  body: (((Policy::hvCall state (Policy::callWake)) =? (Policy::answerAllow)) && (not (state =? (Policy::stateAsleep))))
+}
+
+theorem{
+  name: wakeNeedsAsleep,
+  parameters: [state : Nat],
+  statement: ((breaksWakeNeedsAsleep state) = false),
+  proof: linear_arithmetic{
+    definitions: [Policy::answerAllow, Policy::answerUnknownCall, Policy::answerWrongState, Policy::callConsole, Policy::callStop, Policy::callWake, Policy::hvCall, Policy::stateAsleep, Policy::stateAwake, Policy::stateWaking, breaksWakeNeedsAsleep]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksStatesClosed,
+  parameters: [state : Nat, event : Nat],
+  result: Bool,
+  body: (not ((Policy::hvNext state event) <? 4))
+}
+
+theorem{
+  name: statesClosed,
+  parameters: [state : Nat, event : Nat],
+  statement: ((breaksStatesClosed state event) = false),
+  proof: linear_arithmetic{
+    definitions: [Policy::eventFailed, Policy::eventReady, Policy::eventSleep, Policy::eventSlept, Policy::eventWake, Policy::hvNext, Policy::stateAsleep, Policy::stateAwake, Policy::stateSleeping, Policy::stateWaking, breaksStatesClosed]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksAwakeOnlyFromWaking,
+  parameters: [state : Nat, event : Nat],
+  result: Bool,
+  body: (((Policy::hvNext state event) =? (Policy::stateAwake)) && ((state =? (Policy::stateAsleep)) || (3 <? state)))
+}
+
+theorem{
+  name: awakeOnlyFromWaking,
+  parameters: [state : Nat, event : Nat],
+  statement: ((breaksAwakeOnlyFromWaking state event) = false),
+  proof: linear_arithmetic{
+    definitions: [Policy::eventFailed, Policy::eventReady, Policy::eventSleep, Policy::eventSlept, Policy::eventWake, Policy::hvNext, Policy::stateAsleep, Policy::stateAwake, Policy::stateSleeping, Policy::stateWaking, breaksAwakeOnlyFromWaking]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksEgressNeedsListing,
+  parameters: [a : Nat, b : Nat, c : Nat, d : Nat, port : Nat, listed : Nat],
+  result: Bool,
+  body: (((Policy::hvEgress4 a b c d port listed) =? (Policy::egressAllow)) && (not (listed =? 1)))
+}
+
+theorem{
+  name: egressNeedsListing,
+  parameters: [a : Nat, b : Nat, c : Nat, d : Nat, port : Nat, listed : Nat],
+  statement: ((breaksEgressNeedsListing a b c d port listed) = false),
+  proof: linear_arithmetic{
+    definitions: [Policy::egressAllow, Policy::egressNotListed, Policy::egressPort, Policy::egressPrivate, Policy::hvEgress4, breaksEgressNeedsListing]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksPrivateRefused,
+  parameters: [a : Nat, b : Nat, c : Nat, d : Nat, port : Nat, listed : Nat],
+  result: Bool,
+  body: (((Policy::hvEgress4 a b c d port listed) =? (Policy::egressAllow))
+    && ((a =? 10) || ((a =? 127) || (((a =? 192) && (b =? 168)) || (((a =? 172) && ((15 <? b) && (b <? 32))) || ((a =? 169) && (b =? 254)))))))
+}
+
+theorem{
+  name: privateRefused,
+  parameters: [a : Nat, b : Nat, c : Nat, d : Nat, port : Nat, listed : Nat],
+  statement: ((breaksPrivateRefused a b c d port listed) = false),
+  proof: linear_arithmetic{
+    definitions: [Policy::egressAllow, Policy::egressNotListed, Policy::egressPort, Policy::egressPrivate, Policy::hvEgress4, Policy::privateV4, breaksPrivateRefused]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksV6NeedsGlobal,
+  parameters: [g0 : Nat, g1 : Nat, port : Nat, listed : Nat],
+  result: Bool,
+  body: (((Policy::hvEgress6 g0 g1 port listed) =? (Policy::egressAllow)) && ((g0 <? 8192) || ((16383 <? g0) || (not (listed =? 1)))))
+}
+
+theorem{
+  name: v6NeedsGlobal,
+  parameters: [g0 : Nat, g1 : Nat, port : Nat, listed : Nat],
+  statement: ((breaksV6NeedsGlobal g0 g1 port listed) = false),
+  proof: linear_arithmetic{
+    definitions: [Policy::egressAllow, Policy::egressNotListed, Policy::egressPort, Policy::egressPrivate, Policy::globalV6, Policy::hvEgress6, breaksV6NeedsGlobal]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: subdomainListed,
+  parameters: [],
+  statement: ((Policy::hvListed 0x6170692e6769746875622e636f6d (cons 0x6769746875622e636f6d (nil Bytes))) = true),
+  proof: decide{},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: caseFolded,
+  parameters: [],
+  statement: ((Policy::hvListed 0x4769744875622e434f4d (cons 0x6769746875622e636f6d (nil Bytes))) = true),
+  proof: decide{},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: lookalikeRefused,
+  parameters: [],
+  statement: ((Policy::hvListed 0x6576696c6769746875622e636f6d (cons 0x6769746875622e636f6d (nil Bytes))) = false),
+  proof: decide{},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: emptyListRefuses,
+  parameters: [],
+  statement: ((Policy::hvListed 0x6769746875622e636f6d (nil Bytes)) = false),
+  proof: decide{},
+  axioms: [Quot.sound, propext]
+}
+\end{semanticmodule}
+\end{lexlean}

@@ -1,0 +1,236 @@
+\begin{lexlean}{Policy}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\title{Native machine policy}
+\begin{semanticmodule}
+definition{name: engineNative, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: engineEmulator, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{
+  name: hvEngine,
+  parameters: [hypervisor : Nat, permitted : Nat],
+  result: Nat,
+  body: (if ((hypervisor =? 1) && (permitted =? 1)) then (engineNative) else (engineEmulator)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: stateAsleep, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: stateWaking, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: stateAwake, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: stateSleeping, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: callWake, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: callSleep, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: callRun, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: callType, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: callConsole, parameters: [], result: Nat, body: 4, executable: true}
+
+definition{name: callFiles, parameters: [], result: Nat, body: 5, executable: true}
+
+definition{name: callStop, parameters: [], result: Nat, body: 6, executable: true}
+
+definition{name: answerAllow, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: answerWrongState, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: answerUnknownCall, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: hvCall,
+  parameters: [state : Nat, call : Nat],
+  result: Nat,
+  body: (if (6 <? call) then (answerUnknownCall)
+    else (if (call =? (callWake)) then (if (state =? (stateAsleep)) then (answerAllow) else (answerWrongState))
+    else (if (call =? (callConsole)) then (if ((state =? (stateWaking)) || (state =? (stateAwake))) then (answerAllow) else (answerWrongState))
+    else (if (call =? (callStop)) then (if ((state =? (stateAsleep)) || (state =? (stateAwake))) then (answerAllow) else (answerWrongState))
+    else (if (state =? (stateAwake)) then (answerAllow) else (answerWrongState)))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: eventWake, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: eventReady, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: eventSleep, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: eventSlept, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: eventFailed, parameters: [], result: Nat, body: 4, executable: true}
+
+definition{
+  name: hvNext,
+  parameters: [state : Nat, event : Nat],
+  result: Nat,
+  body: (if (3 <? state) then (stateAsleep)
+    else (if ((state =? (stateAsleep)) && (event =? (eventWake))) then (stateWaking)
+    else (if ((state =? (stateWaking)) && (event =? (eventReady))) then (stateAwake)
+    else (if ((state =? (stateWaking)) && (event =? (eventFailed))) then (stateAsleep)
+    else (if ((state =? (stateAwake)) && (event =? (eventSleep))) then (stateSleeping)
+    else (if ((state =? (stateSleeping)) && (event =? (eventSlept))) then (stateAsleep)
+    else (if ((state =? (stateSleeping)) && (event =? (eventFailed))) then (stateAwake)
+    else state))))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: egressAllow, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: egressNotListed, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: egressPrivate, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: egressPort, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{
+  name: privateV4,
+  parameters: [a : Nat, b : Nat, c : Nat, d : Nat],
+  result: Bool,
+  body: ((255 <? a) || ((255 <? b) || ((255 <? c) || ((255 <? d)
+    || ((a =? 0) || ((a =? 10) || ((a =? 127) || ((223 <? a)
+    || (((a =? 100) && ((63 <? b) && (b <? 128)))
+    || (((a =? 169) && (b =? 254))
+    || (((a =? 172) && ((15 <? b) && (b <? 32)))
+    || (((a =? 192) && (b =? 168))
+    || (((a =? 192) && ((b =? 0) && ((c =? 0) || (c =? 2))))
+    || (((a =? 198) && ((b =? 18) || (b =? 19)))
+    || (((a =? 198) && ((b =? 51) && (c =? 100)))
+    || ((a =? 203) && ((b =? 0) && (c =? 113)))))))))))))))))),
+  executable: true
+}
+
+definition{
+  name: webPort,
+  parameters: [port : Nat],
+  result: Bool,
+  body: ((port =? 80) || (port =? 443)),
+  executable: true
+}
+
+definition{
+  name: hvEgress4,
+  parameters: [a : Nat, b : Nat, c : Nat, d : Nat, port : Nat, listed : Nat],
+  result: Nat,
+  body: (if (privateV4 a b c d) then (egressPrivate)
+    else (if (not (listed =? 1)) then (egressNotListed)
+    else (if (webPort port) then (egressAllow) else (egressPort)))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: globalV6,
+  parameters: [g0 : Nat, g1 : Nat],
+  result: Bool,
+  body: ((8191 <? g0) && ((g0 <? 16384) && ((not (g0 =? 8194)) && (not ((g0 =? 8193) && ((g1 =? 0) || (g1 =? 3512))))))),
+  executable: true
+}
+
+definition{
+  name: hvEgress6,
+  parameters: [g0 : Nat, g1 : Nat, port : Nat, listed : Nat],
+  result: Nat,
+  body: (if (not (globalV6 g0 g1)) then (egressPrivate)
+    else (if (not (listed =? 1)) then (egressNotListed)
+    else (if (webPort port) then (egressAllow) else (egressPort)))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: foldByte,
+  parameters: [b : Nat],
+  result: Nat,
+  body: (if ((64 <? b) && (b <? 91)) then (b + 32) else b),
+  executable: true
+}
+
+definition{
+  name: byteOr,
+  parameters: [s : Bytes, i : Nat],
+  result: Nat,
+  body: (match (prim index s i : (Option UInt8))
+    | Option.none => 256
+    | Option.some b => (prim to_nat b : Nat)),
+  axioms: [Quot.sound, propext],
+  executable: true
+}
+
+definition{
+  name: nameByte,
+  parameters: [b : Nat],
+  result: Bool,
+  body: (((96 <? b) && (b <? 123)) || (((47 <? b) && (b <? 58)) || ((b =? 45) || (b =? 46)))),
+  executable: true
+}
+
+definition{
+  name: nameFrom,
+  parameters: [s : Bytes, i : Nat, fuel : Nat],
+  result: Bool,
+  body: (match fuel
+    | Nat.zero => true
+    | Nat.succ rest => ((nameByte (foldByte (byteOr s i))) && (nameFrom s (i + 1) rest))),
+  axioms: [Quot.sound, propext],
+  recursive_argument: fuel,
+  executable: true
+}
+
+definition{
+  name: sameFrom,
+  parameters: [h : Bytes, hi : Nat, e : Bytes, ei : Nat, fuel : Nat],
+  result: Bool,
+  body: (match fuel
+    | Nat.zero => true
+    | Nat.succ rest => (((foldByte (byteOr h hi)) =? (foldByte (byteOr e ei))) && (sameFrom h (hi + 1) e (ei + 1) rest))),
+  axioms: [Quot.sound, propext],
+  recursive_argument: fuel,
+  executable: true
+}
+
+definition{
+  name: nameMatches,
+  parameters: [host : Bytes, entry : Bytes],
+  result: Bool,
+  body: (let hl : Nat := (prim length host : Nat); (let el : Nat := (prim length entry : Nat);
+    ((0 <? el) && (if (hl =? el) then (sameFrom host 0 entry 0 el)
+      else ((el <? hl) && (((byteOr host (prim subtract (prim subtract hl el : Nat) 1 : Nat)) =? 46)
+        && (sameFrom host (prim subtract hl el : Nat) entry 0 el))))))),
+  axioms: [Quot.sound, propext],
+  executable: true
+}
+
+definition{
+  name: anyMatches,
+  parameters: [host : Bytes, allow : (List Bytes)],
+  result: Bool,
+  body: (match allow
+    | List.nil => false
+    | List.cons entry rest => ((nameMatches host entry) || (anyMatches host rest))),
+  axioms: [Quot.sound, propext],
+  recursive_argument: allow,
+  executable: true
+}
+
+definition{
+  name: hvListed,
+  parameters: [host : Bytes, allow : (List Bytes)],
+  result: Bool,
+  body: (let hl : Nat := (prim length host : Nat);
+    ((0 <? hl) && ((hl <? 254) && ((nameFrom host 0 hl) && (anyMatches host allow))))),
+  axioms: [Quot.sound, propext],
+  executable: true,
+  production: {effects: [allocation, overflow, recursion], targets: [rust-std]}
+}
+\end{semanticmodule}
+\end{lexlean}
