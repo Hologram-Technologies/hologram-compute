@@ -1870,6 +1870,7 @@ dependencies = [
  "hv_egress4",
  "hv_egress6",
  "hv_engine",
+ "hv_grant",
  "hv_listed",
  "hv_next",
  "kvm-bindings",
@@ -2101,7 +2102,7 @@ checksum = "15cdd26707701c53297e2fa6afb323d55fbc1d0810c3aec078ae3ef0424c3c15"
 
 [[package]]
 name = "hv_call"
-version = "1.0.0"
+version = "2.0.0"
 
 [[package]]
 name = "hv_egress4"
@@ -2113,6 +2114,10 @@ version = "1.0.0"
 
 [[package]]
 name = "hv_engine"
+version = "2.0.0"
+
+[[package]]
+name = "hv_grant"
 version = "1.0.0"
 
 [[package]]

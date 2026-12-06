@@ -1,9 +1,10 @@
-//! The guest agent's wire protocol, over vsock port [`PORT`].
+//! The guest agent's wire protocol (version 2), over vsock port [`PORT`].
 //!
-//! A request is a little-endian `u32` length and that many bytes of shell command (`/bin/sh -c`,
-//! standard error merged into standard output); length 0 is a ping. The answer is an `i32` exit
-//! status, a `u32` length, and the output. One request at a time per stream. The agent
-//! (`crates/hologram-hv/agent`) carries its own copy of these few lines.
+//! A request is the working directory then the shell command (`/bin/sh -c`), each a
+//! little-endian `u32` length and its bytes; an empty command is a ping. The answer is an `i32`
+//! exit status, then standard output and standard error, each a `u32` length and its bytes. One
+//! request at a time per stream. The agent (`crates/hologram-hv/agent`) carries its own copy of
+//! these few lines.
 
 use std::time::Duration;
 
@@ -11,44 +12,61 @@ use crate::virtio::vsock::Stream;
 
 /// The agent's vsock port.
 pub const PORT: u32 = 1024;
-/// The most output returned for one command.
+/// The most output returned for one stream of one command.
 pub const MAX_OUTPUT: u32 = 64 << 20;
 
 /// A command's result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
+    /// Standard output.
+    pub stdout: Vec<u8>,
+    /// Standard error.
+    pub stderr: Vec<u8>,
     /// Exit status (a signal is `128 + n`).
-    pub status: i32,
-    /// Standard output and standard error, interleaved as written.
-    pub output: Vec<u8>,
+    pub exit_code: i32,
 }
 
 /// Encode a request.
 #[must_use]
-pub fn request(cmd: &str) -> Vec<u8> {
-    let mut b = (cmd.len() as u32).to_le_bytes().to_vec();
-    b.extend_from_slice(cmd.as_bytes());
+pub fn request(cmd: &str, cwd: &str) -> Vec<u8> {
+    let mut b = Vec::with_capacity(8 + cwd.len() + cmd.len());
+    for f in [cwd, cmd] {
+        b.extend_from_slice(&(f.len() as u32).to_le_bytes());
+        b.extend_from_slice(f.as_bytes());
+    }
     b
 }
 
-/// Send `cmd` on `s` and wait at most `timeout` for each piece of the answer.
-#[must_use]
-pub fn call(s: &mut Stream, cmd: &str, timeout: Duration) -> Option<Output> {
-    if !s.send(&request(cmd)) {
-        return None;
-    }
-    let mut h = [0u8; 8];
+fn field(s: &mut Stream, timeout: Duration) -> Option<Vec<u8>> {
+    let mut h = [0u8; 4];
     if !s.recv_exact(&mut h, timeout) {
         return None;
     }
-    let status = i32::from_le_bytes([h[0], h[1], h[2], h[3]]);
-    let len = u32::from_le_bytes([h[4], h[5], h[6], h[7]]);
+    let len = u32::from_le_bytes(h);
     if len > MAX_OUTPUT {
         return None;
     }
-    let mut output = vec![0u8; len as usize];
-    if !s.recv_exact(&mut output, timeout) {
+    let mut v = vec![0u8; len as usize];
+    s.recv_exact(&mut v, timeout).then_some(v)
+}
+
+/// Send `cmd` (run in `cwd`, the agent's home when empty) on `s`, and wait at most `timeout` for
+/// each piece of the answer.
+#[must_use]
+pub fn call(s: &mut Stream, cmd: &str, cwd: &str, timeout: Duration) -> Option<Output> {
+    if !s.send(&request(cmd, cwd)) {
         return None;
     }
-    Some(Output { status, output })
+    let mut h = [0u8; 4];
+    if !s.recv_exact(&mut h, timeout) {
+        return None;
+    }
+    let exit_code = i32::from_le_bytes(h);
+    let stdout = field(s, timeout)?;
+    let stderr = field(s, timeout)?;
+    Some(Output {
+        stdout,
+        stderr,
+        exit_code,
+    })
 }

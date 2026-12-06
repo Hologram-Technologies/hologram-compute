@@ -627,13 +627,19 @@ pub fn checked_neg_i64(p0: i64) -> Option<i64> {
     i64::checked_neg(p0)
 }
 
-pub fn f0(v0: u64, v1: u64) -> u64 {
+pub fn f0(v0: u64, v1: u64, v2: u64) -> u64 {
     let a1 = v0;
     let a2 = 1u64;
     if if nat_eq(a1, a2) {
         let a3 = v1;
         let a4 = 1u64;
-        nat_eq(a3, a4)
+        if nat_eq(a3, a4) {
+            let a5 = v2;
+            let a6 = 1u64;
+            nat_eq(a5, a6)
+        } else {
+            false
+        }
     } else {
         false
     } {
@@ -651,6 +657,6 @@ pub fn f2() -> u64 {
     1u64
 }
 
-pub fn run(p0: u64, p1: u64) -> u64 {
-    f0(p0, p1)
+pub fn run(p0: u64, p1: u64, p2: u64) -> u64 {
+    f0(p0, p1, p2)
 }

@@ -38,4 +38,7 @@ pub mod vz;
 #[cfg(windows)]
 pub mod whp;
 
-pub use machine::{Base, Config, Machine, MachineError, Output, Snapshot, Stats};
+pub use machine::{
+    Base, Config, Listener, Machine, MachineError, Output, Slept, Snapshot, Stats, Woke,
+};
+pub use policy::{Answer, Window};

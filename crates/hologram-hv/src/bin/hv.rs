@@ -44,7 +44,7 @@ fn main() {
     use std::time::{Duration, Instant};
 
     use hologram_hv::kvm::{import, load_base, KvmMachine};
-    use hologram_hv::{Config, Machine};
+    use hologram_hv::Config;
     use hologram_space::KappaLabel71;
 
     let (cmd, a) = args();
@@ -66,20 +66,24 @@ fn main() {
             .map(|v| v.split(',').map(str::to_string).collect())
             .unwrap_or_default(),
         echo_console: a.contains_key("echo"),
+        listeners: hologram_hv::machine::Listeners::default(),
     };
     let fail = |e: hologram_hv::MachineError| -> ! {
         eprintln!("hv: {e}");
         std::process::exit(1)
     };
     let workload = |m: &mut KvmMachine| {
-        m.write_file("bench.sh", WORKLOAD.as_bytes())
-            .unwrap_or_else(|e| fail(e));
+        if let Ok(mut w) = m.workspace().lock() {
+            w.write_path("bench.sh", WORKLOAD.as_bytes());
+        }
         let t = Instant::now();
         let o = m
-            .run("bash /workspace/bench.sh", Duration::from_secs(600))
+            .run_cmd("bash /workspace/bench.sh", "", Duration::from_secs(600))
             .unwrap_or_else(|e| fail(e));
         println!("workload_wall_s {:.3}", t.elapsed().as_secs_f64());
-        let text = String::from_utf8_lossy(&o.output);
+        // `time` writes to standard error.
+        let text = String::from_utf8_lossy(&[o.stdout.as_slice(), o.stderr.as_slice()].concat())
+            .into_owned();
         let times: Vec<&str> = text
             .lines()
             .filter(|l| l.contains('.') && l.parse::<f64>().is_ok())
@@ -127,7 +131,7 @@ fn main() {
                 t0.elapsed().as_secs_f64()
             );
             m.clear_console();
-            m.type_input(b"root\n").unwrap_or_else(|e| fail(e));
+            m.type_bytes(b"root\n");
             let shell = m.wait_console(b"# ", Duration::from_secs(20));
             println!("cold_shell_s {:.3} {shell}", t0.elapsed().as_secs_f64());
             workload(&mut m);
@@ -135,7 +139,7 @@ fn main() {
             let read = m.read_stats();
             println!("base_disk_bytes_read {}", read.base_bytes_read);
             let t = Instant::now();
-            let (snap, s) = m.sleep().unwrap_or_else(|e| fail(e));
+            let (snap, s) = m.sleep_now().unwrap_or_else(|e| fail(e));
             println!("sleep_s {:.3}", t.elapsed().as_secs_f64());
             println!("snapshot {}\npages_named {}\npages_hashed {}\nblocks_hashed {}\nsleep_bytes_written {}\nmanifest_bytes {}", snap.as_str(), s.pages_named, s.pages_hashed, s.blocks_hashed, s.bytes_written, s.manifest_bytes);
         }
@@ -151,7 +155,7 @@ fn main() {
                 r.bytes_read, r.pages_fetched
             );
             m.clear_console();
-            m.type_input(b"\n").unwrap_or_else(|e| fail(e));
+            m.type_bytes(b"\n");
             let shell = m.wait_console(b"# ", Duration::from_secs(20));
             println!("wake_shell_s {:.3} {shell}", t0.elapsed().as_secs_f64());
             if a.contains_key("workload") {
@@ -164,20 +168,128 @@ fn main() {
                 r.bytes_read, r.pages_fetched
             );
             let t = Instant::now();
-            let (snap, s) = m.sleep().unwrap_or_else(|e| fail(e));
+            let (snap, s) = m.sleep_now().unwrap_or_else(|e| fail(e));
             println!("sleep_s {:.3}", t.elapsed().as_secs_f64());
             println!("snapshot {}\npages_named {}\npages_hashed {}\nblocks_hashed {}\nsleep_bytes_written {}\nmanifest_bytes {}", snap.as_str(), s.pages_named, s.pages_hashed, s.blocks_hashed, s.bytes_written, s.manifest_bytes);
+        }
+        "api" => {
+            // The plugin's commands through the handle, each answer checked.
+            use hologram_hv::kvm::native::NativeMachine;
+            use hologram_hv::{Machine, Window};
+            let cfg = cfg();
+            let base = load_base(&cfg.store, &label(get("base"))).unwrap_or_else(|e| fail(e));
+            let heard = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let mut m = NativeMachine::new(cfg, base);
+            let h = heard.clone();
+            let id = m
+                .listen(
+                    Window::Own,
+                    Box::new(move |b| {
+                        h.fetch_add(b.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    }),
+                )
+                .unwrap_or_else(|e| fail(e));
+            let check = |what: &str, ok: bool| {
+                println!("{what} {}", if ok { "ok" } else { "FAILED" });
+                if !ok {
+                    std::process::exit(1);
+                }
+            };
+            m.write_file(Window::Own, "note.txt", b"written while asleep")
+                .unwrap_or_else(|e| fail(e));
+            check(
+                "asleep_write",
+                m.state() == hologram_hv::policy::State::Asleep,
+            );
+            let t = Instant::now();
+            let o = m
+                .run(
+                    Window::Own,
+                    "cat /workspace/note.txt; pwd; echo err >&2",
+                    "/tmp",
+                    Duration::from_secs(60),
+                )
+                .unwrap_or_else(|e| fail(e));
+            println!("run_woke_then_answered_s {:.3}", t.elapsed().as_secs_f64());
+            check(
+                "run_wakes_first",
+                m.state() == hologram_hv::policy::State::Awake,
+            );
+            check(
+                "file_written_asleep_seen_by_guest",
+                String::from_utf8_lossy(&o.stdout).starts_with("written while asleep"),
+            );
+            check("cwd", String::from_utf8_lossy(&o.stdout).contains("/tmp"));
+            check(
+                "stderr_apart",
+                o.stderr
+                    == b"err
+" && o.exit_code == 0,
+            );
+            let e = m.run(Window::Other, "true", "", Duration::from_secs(5));
+            check(
+                "other_window_refused",
+                matches!(&e, Err(x) if x.code() == "machine.grant"),
+            );
+            m.run(
+                Window::Own,
+                "echo from-guest > /workspace/out.txt",
+                "",
+                Duration::from_secs(30),
+            )
+            .unwrap_or_else(|e| fail(e));
+            let slept = m.sleep(Window::Own).unwrap_or_else(|e| fail(e));
+            println!("label {}", slept.label.as_str());
+            let f = m
+                .read_file(Window::Own, "out.txt")
+                .unwrap_or_else(|e| fail(e));
+            check(
+                "asleep_read_of_guest_file",
+                f.as_deref()
+                    == Some(
+                        &b"from-guest
+"[..],
+                    )
+                    && m.state() == hologram_hv::policy::State::Asleep,
+            );
+            let w = m.wake(Window::Own, None).unwrap_or_else(|e| fail(e));
+            println!("wake_restored {} wake_ms {}", w.restored, w.ms);
+            let o = m
+                .run(
+                    Window::Own,
+                    "cat /workspace/out.txt",
+                    "",
+                    Duration::from_secs(30),
+                )
+                .unwrap_or_else(|e| fail(e));
+            check(
+                "workspace_survives_sleep",
+                o.stdout
+                    == b"from-guest
+",
+            );
+            check(
+                "console_heard",
+                heard.load(std::sync::atomic::Ordering::Relaxed) > 0,
+            );
+            m.unlisten(id);
+            m.stop(Window::Own).unwrap_or_else(|e| fail(e));
+            check(
+                "stopped_asleep",
+                m.state() == hologram_hv::policy::State::Asleep,
+            );
         }
         "run" => {
             let cfg = cfg();
             let mut m = KvmMachine::wake(cfg, &label(get("snapshot")), &PathBuf::from(get("disk")))
                 .unwrap_or_else(|e| fail(e));
             let o = m
-                .run(&get("cmd"), Duration::from_secs(600))
+                .run_cmd(&get("cmd"), "", Duration::from_secs(600))
                 .unwrap_or_else(|e| fail(e));
-            print!("{}", String::from_utf8_lossy(&o.output));
-            m.stop();
-            std::process::exit(o.status);
+            print!("{}", String::from_utf8_lossy(&o.stdout));
+            eprint!("{}", String::from_utf8_lossy(&o.stderr));
+            m.power_off();
+            std::process::exit(o.exit_code);
         }
         _ => {
             eprintln!("usage: hv import|bench|wake|run (see the source's header)");

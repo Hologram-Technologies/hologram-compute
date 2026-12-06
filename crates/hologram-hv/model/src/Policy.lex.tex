@@ -10,9 +10,9 @@ definition{name: engineEmulator, parameters: [], result: Nat, body: 1, executabl
 
 definition{
   name: hvEngine,
-  parameters: [hypervisor : Nat, permitted : Nat],
+  parameters: [app : Nat, hypervisor : Nat, permitted : Nat],
   result: Nat,
-  body: (if ((hypervisor =? 1) && (permitted =? 1)) then (engineNative) else (engineEmulator)),
+  body: (if ((app =? 1) && ((hypervisor =? 1) && (permitted =? 1))) then (engineNative) else (engineEmulator)),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }
@@ -41,19 +41,35 @@ definition{name: callStop, parameters: [], result: Nat, body: 6, executable: tru
 
 definition{name: answerAllow, parameters: [], result: Nat, body: 0, executable: true}
 
-definition{name: answerWrongState, parameters: [], result: Nat, body: 1, executable: true}
+definition{name: answerBusy, parameters: [], result: Nat, body: 1, executable: true}
 
 definition{name: answerUnknownCall, parameters: [], result: Nat, body: 2, executable: true}
 
+definition{name: answerNoGrant, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: answerWakeFirst, parameters: [], result: Nat, body: 4, executable: true}
+
+definition{name: windowOwn, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{
+  name: hvGrant,
+  parameters: [window : Nat, call : Nat],
+  result: Bool,
+  body: ((window =? (windowOwn)) && (call <? 7)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
 definition{
   name: hvCall,
-  parameters: [state : Nat, call : Nat],
+  parameters: [window : Nat, state : Nat, call : Nat],
   result: Nat,
   body: (if (6 <? call) then (answerUnknownCall)
-    else (if (call =? (callWake)) then (if (state =? (stateAsleep)) then (answerAllow) else (answerWrongState))
-    else (if (call =? (callConsole)) then (if ((state =? (stateWaking)) || (state =? (stateAwake))) then (answerAllow) else (answerWrongState))
-    else (if (call =? (callStop)) then (if ((state =? (stateAsleep)) || (state =? (stateAwake))) then (answerAllow) else (answerWrongState))
-    else (if (state =? (stateAwake)) then (answerAllow) else (answerWrongState)))))),
+    else (if (not (window =? (windowOwn))) then (answerNoGrant)
+    else (if (call =? (callConsole)) then (answerAllow)
+    else (if ((3 <? state) || ((state =? (stateWaking)) || (state =? (stateSleeping)))) then (answerBusy)
+    else (if ((call =? (callRun)) || (call =? (callType))) then (if (state =? (stateAwake)) then (answerAllow) else (answerWakeFirst))
+    else (answerAllow)))))),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }

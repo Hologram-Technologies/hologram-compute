@@ -22,6 +22,7 @@ hv_call = { path = "policy/rust-core/hv_call" }
 hv_egress4 = { path = "policy/rust-core/hv_egress4" }
 hv_egress6 = { path = "policy/rust-core/hv_egress6" }
 hv_engine = { path = "policy/rust-core/hv_engine" }
+hv_grant = { path = "policy/rust-core/hv_grant" }
 hv_next = { path = "policy/rust-core/hv_next" }
 hv_listed = { path = "policy/rust-std/hv_listed" }
 
