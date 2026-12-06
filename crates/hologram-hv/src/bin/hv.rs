@@ -220,12 +220,7 @@ fn main() {
                 String::from_utf8_lossy(&o.stdout).starts_with("written while asleep"),
             );
             check("cwd", String::from_utf8_lossy(&o.stdout).contains("/tmp"));
-            check(
-                "stderr_apart",
-                o.stderr
-                    == b"err
-" && o.exit_code == 0,
-            );
+            check("stderr_apart", o.stderr == b"err\n" && o.exit_code == 0);
             let e = m.run(Window::Other, "true", "", Duration::from_secs(5));
             check(
                 "other_window_refused",
@@ -245,12 +240,31 @@ fn main() {
                 .unwrap_or_else(|e| fail(e));
             check(
                 "asleep_read_of_guest_file",
-                f.as_deref()
-                    == Some(
-                        &b"from-guest
-"[..],
-                    )
+                f.as_deref() == Some(&b"from-guest\n"[..])
                     && m.state() == hologram_hv::policy::State::Asleep,
+            );
+            println!("sleep_ms {}", slept.ms);
+            let names: Vec<String> = m
+                .list_files(Window::Own, "")
+                .unwrap_or_else(|e| fail(e))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|e| e.name)
+                .collect();
+            check(
+                "asleep_list",
+                names.iter().any(|n| n == "out.txt") && names.iter().any(|n| n == "note.txt"),
+            );
+            check(
+                "asleep_remove",
+                m.remove_file(Window::Own, "note.txt")
+                    .unwrap_or_else(|e| fail(e)),
+            );
+            check(
+                "asleep_read_missing_is_none",
+                m.read_file(Window::Own, "note.txt")
+                    .unwrap_or_else(|e| fail(e))
+                    .is_none(),
             );
             let w = m.wake(Window::Own, None).unwrap_or_else(|e| fail(e));
             println!("wake_restored {} wake_ms {}", w.restored, w.ms);
@@ -262,12 +276,16 @@ fn main() {
                     Duration::from_secs(30),
                 )
                 .unwrap_or_else(|e| fail(e));
-            check(
-                "workspace_survives_sleep",
-                o.stdout
-                    == b"from-guest
-",
-            );
+            check("workspace_survives_sleep", o.stdout == b"from-guest\n");
+            let o = m
+                .run(
+                    Window::Own,
+                    "test -e /workspace/note.txt; echo $?",
+                    "",
+                    Duration::from_secs(30),
+                )
+                .unwrap_or_else(|e| fail(e));
+            check("asleep_remove_seen_by_guest", o.stdout == b"1\n");
             check(
                 "console_heard",
                 heard.load(std::sync::atomic::Ordering::Relaxed) > 0,

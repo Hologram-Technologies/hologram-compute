@@ -12,7 +12,7 @@ use hologram_emulator::emulator::ninep::{self, Fs9p};
 
 use super::{workspace_of, KvmMachine};
 use crate::machine::{
-    Base, Config, Lifecycle, Listener, Machine, MachineError, Output, Slept, Snapshot, Woke,
+    Base, Config, Entry, Lifecycle, Listener, Machine, MachineError, Output, Slept, Snapshot, Woke,
 };
 use crate::policy::{Answer, Call, Event, State, Window};
 
@@ -82,6 +82,26 @@ impl NativeMachine {
         }
         ninep::from_snapshot(self.asleep_ws.as_deref().unwrap_or_default())
             .ok_or_else(|| MachineError::Store("workspace".into()))
+    }
+}
+
+impl NativeMachine {
+    /// Change the workspace: the running machine's, or (asleep) the one kept at sleep, which the
+    /// next wake adopts.
+    fn with_workspace_mut(&mut self, f: impl FnOnce(&mut Fs9p)) -> Result<(), MachineError> {
+        if let Some(m) = &self.running {
+            if let Ok(mut w) = m.workspace().lock() {
+                f(&mut w);
+            }
+            return Ok(());
+        }
+        let mut fs = self.asleep_workspace()?;
+        f(&mut fs);
+        let mut v = Vec::new();
+        fs.snapshot_into(&mut v);
+        self.asleep_ws = Some(v);
+        self.asleep_ws_dirty = true;
+        Ok(())
     }
 }
 
@@ -185,19 +205,43 @@ impl Machine for NativeMachine {
 
     fn write_file(&mut self, window: Window, path: &str, data: &[u8]) -> Result<(), MachineError> {
         self.life.check(window, Call::Files)?;
-        if let Some(m) = &self.running {
-            if let Ok(mut w) = m.workspace().lock() {
-                w.write_path(path, data);
-            }
-            return Ok(());
+        self.with_workspace_mut(|fs| fs.write_path(path, data))
+    }
+
+    fn list_files(
+        &mut self,
+        window: Window,
+        path: &str,
+    ) -> Result<Option<Vec<Entry>>, MachineError> {
+        self.life.check(window, Call::Files)?;
+        let list = |fs: &Fs9p| {
+            let path = path.trim_matches('/');
+            let raw = if path.is_empty() {
+                Some(fs.list_root())
+            } else {
+                fs.list_path(path)
+            };
+            raw.map(|v| {
+                v.into_iter()
+                    .map(|(name, dir, bytes)| Entry {
+                        name,
+                        dir,
+                        bytes: bytes as u64,
+                    })
+                    .collect()
+            })
+        };
+        match &self.running {
+            Some(m) => Ok(m.workspace().lock().ok().and_then(|w| list(&w))),
+            None => Ok(list(&self.asleep_workspace()?)),
         }
-        let mut fs = self.asleep_workspace()?;
-        fs.write_path(path, data);
-        let mut v = Vec::new();
-        fs.snapshot_into(&mut v);
-        self.asleep_ws = Some(v);
-        self.asleep_ws_dirty = true;
-        Ok(())
+    }
+
+    fn remove_file(&mut self, window: Window, path: &str) -> Result<bool, MachineError> {
+        self.life.check(window, Call::Files)?;
+        let mut gone = false;
+        self.with_workspace_mut(|fs| gone = fs.delete_path(path))?;
+        Ok(gone)
     }
 
     fn sleep(&mut self, window: Window) -> Result<Slept, MachineError> {
@@ -208,11 +252,13 @@ impl Machine for NativeMachine {
                 .label
                 .map(|label| Slept {
                     label,
+                    ms: 0,
                     stats: crate::Stats::default(),
                 })
                 .ok_or_else(|| MachineError::Host("never woken".into()));
         };
         self.life.on(Event::Sleep);
+        let t0 = Instant::now();
         let mut ws = Vec::new();
         if let Ok(w) = m.workspace().lock() {
             w.snapshot_into(&mut ws);
@@ -223,7 +269,11 @@ impl Machine for NativeMachine {
                 self.asleep_ws = Some(ws);
                 self.asleep_ws_dirty = false;
                 self.life.on(Event::Slept);
-                Ok(Slept { label, stats })
+                Ok(Slept {
+                    label,
+                    ms: t0.elapsed().as_millis() as u64,
+                    stats,
+                })
             }
             Err(e) => {
                 self.running = Some(m);

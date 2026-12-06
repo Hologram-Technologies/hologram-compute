@@ -136,8 +136,21 @@ pub struct Woke {
 pub struct Slept {
     /// The machine's κ label.
     pub label: Snapshot,
+    /// Milliseconds the sleep took (0 when the machine was already asleep).
+    pub ms: u64,
     /// What it cost.
     pub stats: Stats,
+}
+
+/// One entry of a `/workspace` directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Its name within the directory.
+    pub name: String,
+    /// Whether it is a directory.
+    pub dir: bool,
+    /// Its size in bytes (0 for a directory).
+    pub bytes: u64,
 }
 
 /// A console listener: called with the bytes as the guest writes them.
@@ -304,6 +317,22 @@ pub trait Machine {
     ///
     /// [`MachineError`].
     fn read_file(&mut self, window: Window, path: &str) -> Result<Option<Vec<u8>>, MachineError>;
+    /// The entries of a `/workspace` directory (`""` is its root); `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn list_files(
+        &mut self,
+        window: Window,
+        path: &str,
+    ) -> Result<Option<Vec<Entry>>, MachineError>;
+    /// Remove a file or an empty directory of `/workspace`; returns whether it was there.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn remove_file(&mut self, window: Window, path: &str) -> Result<bool, MachineError>;
     /// Write a file of `/workspace`.
     ///
     /// # Errors
