@@ -1198,10 +1198,14 @@ pub struct Cpu {
     /// own, in `dispatch_ctx`'s form.)
     dispatch_key: (u64, u16, u64, bool),
     /// The context a dispatch slot is filled in and taken only in: the CPL,
-    /// the active PCID, and that PCID's flush generation (low 44 bits).
+    /// the active PCID, and that PCID's flush generation (low 44 bits); and
+    /// whether paging is on.
     dispatch_ctx: u64,
-    /// A count per TLB set, moved whenever that set is filled or dropped: a
-    /// dispatch slot is live only while its page's set has the count it had.
+    /// Where `tlb` starts in memory, for compiled code to check a dispatch
+    /// slot's page against the TLB entry it was filled under.
+    tlb_ptr: u64,
+    /// A count per TLB set, moved whenever that set is filled or dropped: the
+    /// key of a dispatch slot's cached check of its page's TLB entry.
     tlb_ver: Vec<u32>,
     /// Where `tlb_ver` starts in memory; 0 without it.
     tlb_ver_ptr: u64,
@@ -1291,6 +1295,12 @@ pub struct Cpu {
     jit_insns: u64,
     /// How often an address is reached before it is compiled.
     jit_hot: u32,
+    /// The block host takes tail calls: compiled code goes on into another
+    /// page's code by `return_call_indirect`, without coming back.
+    jit_tail: bool,
+    /// Times compiled code went on into another page by a tail call; counted
+    /// by the code itself. Not machine state.
+    jit_tails: u64,
     /// What the compiled blocks did, counted; not machine state.
     jit_stats: jit::BlockStats,
     /// `jit_stats.module_bytes` at the last flush ([`Cpu::flush_compiled`]).
@@ -1474,6 +1484,7 @@ impl Cpu {
             dispatch_code_gen: 0,
             dispatch_key: (u64::MAX, 0, 0, false),
             dispatch_ctx: 0,
+            tlb_ptr: 0,
             tlb_ver: Vec::new(),
             tlb_ver_ptr: 0,
             jit_chain: 0,
@@ -1507,6 +1518,8 @@ impl Cpu {
             code_gen: 0,
             jit_insns: 0,
             jit_hot: jit::HOT,
+            jit_tail: false,
+            jit_tails: 0,
             jit_stats: jit::BlockStats::default(),
             jit_flushed_bytes: 0,
             jit_census: None,
