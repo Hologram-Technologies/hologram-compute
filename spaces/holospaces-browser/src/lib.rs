@@ -2463,17 +2463,34 @@ impl X64Workspace {
     /// way, so a machine whose RAM and disk fill most of it can be suspended.
     /// An exception `emit` throws stops the suspend and is thrown again.
     ///
+    /// `has(label)`, when given, says whether the place the pieces go already
+    /// holds the piece of that label (truthy if it does). A piece it holds is
+    /// not emitted, and a disk block the guest has not written since
+    /// [`resume_lazy`] is named from its label alone, never fetched through
+    /// the `disk` function given there: a page that keeps every piece of the
+    /// manifest it resumed from suspends without reading the disk. The
+    /// manifest is the same bytes with or without `has`. An exception `has`
+    /// throws stops the suspend and is thrown again.
+    ///
     /// [`suspend_named`]: X64Workspace::suspend_named
+    /// [`resume_lazy`]: X64Workspace::resume_lazy
     #[wasm_bindgen(js_name = suspendNamedTo)]
-    pub fn suspend_named_to(&mut self, emit: js_sys::Function) -> Result<Vec<u8>, JsValue> {
+    pub fn suspend_named_to(
+        &mut self,
+        emit: js_sys::Function,
+        has: Option<js_sys::Function>,
+    ) -> Result<Vec<u8>, JsValue> {
         if !self.cpu.materialize() {
             return Err(JsValue::from_str(
                 "the machine's RAM could not all be fetched",
             ));
         }
         let mut to = Emit { emit, thrown: None };
-        let out = self.cpu.suspend_named_to(|k, bytes| to.emit(k, bytes));
-        if let Some(e) = to.thrown {
+        let mut held = Has { has, thrown: None };
+        let out = self
+            .cpu
+            .suspend_named_missing_to(|k, bytes| to.emit(k, bytes), |k| held.has(k));
+        if let Some(e) = to.thrown.or(held.thrown) {
             return Err(e);
         }
         out.map_err(js_err)
@@ -3520,6 +3537,34 @@ impl Emit {
             ));
         }
         Ok(())
+    }
+}
+
+/// The page's `has(label)`, if it gave one, and what it threw. Once it has
+/// thrown it is taken to hold everything, so the suspend, which is refused,
+/// reads and emits nothing more on the way.
+struct Has {
+    has: Option<js_sys::Function>,
+    thrown: Option<JsValue>,
+}
+// SAFETY: wasm32 here is single-threaded; nothing here crosses a thread.
+unsafe impl Send for Has {}
+
+impl Has {
+    fn has(&mut self, k: &hologram_space::KappaLabel71) -> bool {
+        let Some(has) = self.has.as_ref() else {
+            return false;
+        };
+        if self.thrown.is_some() {
+            return true;
+        }
+        match has.call1(&JsValue::NULL, &JsValue::from_str(k.as_str())) {
+            Ok(v) => v.is_truthy(),
+            Err(e) => {
+                self.thrown = Some(e);
+                true
+            }
+        }
     }
 }
 
