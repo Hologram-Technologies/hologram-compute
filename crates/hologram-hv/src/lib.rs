@@ -39,6 +39,6 @@ pub mod vz;
 pub mod whp;
 
 pub use machine::{
-    Base, Config, Listener, Machine, MachineError, Output, Slept, Snapshot, Stats, Woke,
+    Base, Config, Entry, Listener, Machine, MachineError, Output, Slept, Snapshot, Stats, Woke,
 };
 pub use policy::{Answer, Window};
