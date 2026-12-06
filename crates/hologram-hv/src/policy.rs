@@ -1,0 +1,243 @@
+//! The machine's policy: words of `model/src/Policy.lex.tex`, proved in
+//! `model/src/PolicyProofs.lex.tex`, projected to Rust by `lexlean production build` (LexLean
+//! 0.4.6) into `policy/rust-core/*` and `policy/rust-std/hv_listed`. Nothing here decides; it
+//! names the model's numbers.
+//!
+//! What the proofs hold (each a kernel-checked theorem):
+//! - `nativeNeedsBoth`: the hypervisor engine is chosen only when a hypervisor is present and the
+//!   person allowed it.
+//! - `workNeedsAwake`, `wakeNeedsAsleep`: run, type, files and sleep are allowed only while
+//!   awake; wake only while asleep.
+//! - `statesClosed`, `awakeOnlyFromWaking`: the lifecycle never leaves its four states, and
+//!   reaches awake only from waking.
+//! - `egressNeedsListing`, `privateRefused`, `v6NeedsGlobal`: traffic leaves only for a listed
+//!   name, never to a private, loopback or link-local address, and over IPv6 only to global
+//!   unicast.
+//! - `subdomainListed`, `caseFolded`, `lookalikeRefused`, `emptyListRefuses`: how names match.
+
+use std::net::IpAddr;
+
+/// Which engine runs a machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    /// The computer's hypervisor (this crate).
+    Native,
+    /// The tab's emulator.
+    Emulator,
+}
+
+/// `hvEngine`: native only where a hypervisor is present and the person allowed it.
+#[must_use]
+pub fn engine(hypervisor: bool, permitted: bool) -> Engine {
+    match hv_engine::run(u64::from(hypervisor), u64::from(permitted)) {
+        0 => Engine::Native,
+        _ => Engine::Emulator,
+    }
+}
+
+/// The lifecycle's states, as the model numbers them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// A manifest in the store, nothing running.
+    Asleep = 0,
+    /// Restoring or booting.
+    Waking = 1,
+    /// Running.
+    Awake = 2,
+    /// Writing its names.
+    Sleeping = 3,
+}
+
+impl State {
+    fn from_word(n: u64) -> Self {
+        match n {
+            1 => Self::Waking,
+            2 => Self::Awake,
+            3 => Self::Sleeping,
+            _ => Self::Asleep,
+        }
+    }
+}
+
+/// What the host asks of a machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Call {
+    /// Wake (or boot).
+    Wake = 0,
+    /// Sleep to names.
+    Sleep = 1,
+    /// Run a command through the guest agent.
+    Run = 2,
+    /// Type into the console.
+    Type = 3,
+    /// Read the console.
+    Console = 4,
+    /// Read or write `/workspace`.
+    Files = 5,
+    /// Power off, keeping nothing.
+    Stop = 6,
+}
+
+/// The lifecycle's events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A wake began.
+    Wake = 0,
+    /// The guest is ready.
+    Ready = 1,
+    /// A sleep began.
+    Sleep = 2,
+    /// The names are written.
+    Slept = 3,
+    /// What began did not finish.
+    Failed = 4,
+}
+
+/// `hvCall`: whether the host may make `call` while the machine is in `state`.
+#[must_use]
+pub fn allowed(state: State, call: Call) -> bool {
+    hv_call::run(state as u64, call as u64) == 0
+}
+
+/// `hvNext`: the state after `event`.
+#[must_use]
+pub fn next(state: State, event: Event) -> State {
+    State::from_word(hv_next::run(state as u64, event as u64))
+}
+
+/// Why traffic was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The name is not on the list.
+    NotListed,
+    /// A private, loopback, link-local, multicast or reserved address.
+    Private,
+    /// A port other than the web's.
+    Port,
+}
+
+fn egress_answer(n: u64) -> Result<(), Refusal> {
+    match n {
+        0 => Ok(()),
+        1 => Err(Refusal::NotListed),
+        2 => Err(Refusal::Private),
+        _ => Err(Refusal::Port),
+    }
+}
+
+/// `hvListed`: whether `host` is on `allow`, as a name or a subdomain of one, ASCII case folded.
+#[must_use]
+pub fn listed(host: &str, allow: &[String]) -> bool {
+    let mut list = hv_listed::List::nil();
+    for entry in allow.iter().rev() {
+        list = hv_listed::List::cons(hv_listed::Bytes::lit(entry.as_bytes()), list);
+    }
+    hv_listed::run(hv_listed::Bytes::lit(host.as_bytes()), list).unwrap_or(false)
+}
+
+/// `hvEgress4` / `hvEgress6`: whether the guest may reach `addr:port`, given whether the name it
+/// asked for is listed.
+///
+/// # Errors
+///
+/// The model's [`Refusal`].
+pub fn egress(addr: IpAddr, port: u16, listed: bool) -> Result<(), Refusal> {
+    match addr {
+        IpAddr::V4(a) => {
+            let [a, b, c, d] = a.octets();
+            egress_answer(hv_egress4::run(
+                u64::from(a),
+                u64::from(b),
+                u64::from(c),
+                u64::from(d),
+                u64::from(port),
+                u64::from(listed),
+            ))
+        }
+        IpAddr::V6(a) => {
+            // An IPv4-mapped address is judged as the IPv4 address it is.
+            if let Some(v4) = a.to_ipv4_mapped() {
+                return egress(IpAddr::V4(v4), port, listed);
+            }
+            let s = a.segments();
+            egress_answer(hv_egress6::run(
+                u64::from(s[0]),
+                u64::from(s[1]),
+                u64::from(port),
+                u64::from(listed),
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_projected_words_answer_as_proved() {
+        assert_eq!(engine(true, true), Engine::Native);
+        assert_eq!(engine(true, false), Engine::Emulator);
+        assert_eq!(engine(false, true), Engine::Emulator);
+
+        assert!(allowed(State::Asleep, Call::Wake));
+        assert!(!allowed(State::Awake, Call::Wake));
+        assert!(allowed(State::Awake, Call::Run));
+        assert!(!allowed(State::Waking, Call::Run));
+        assert!(allowed(State::Waking, Call::Console));
+        assert!(!allowed(State::Sleeping, Call::Stop));
+
+        let mut s = State::Asleep;
+        for e in [Event::Wake, Event::Ready, Event::Sleep, Event::Slept] {
+            s = next(s, e);
+        }
+        assert_eq!(s, State::Asleep);
+        assert_eq!(next(State::Asleep, Event::Ready), State::Asleep);
+        assert_eq!(next(State::Sleeping, Event::Failed), State::Awake);
+
+        let allow = vec!["github.com".to_string(), "deb.debian.org".to_string()];
+        assert!(listed("api.GitHub.com", &allow));
+        assert!(!listed("evilgithub.com", &allow));
+        assert!(!listed("github.com.evil.net", &allow));
+        assert!(!listed("", &allow));
+
+        let pub4: IpAddr = "140.82.112.3".parse().unwrap();
+        assert_eq!(egress(pub4, 443, true), Ok(()));
+        assert_eq!(egress(pub4, 443, false), Err(Refusal::NotListed));
+        assert_eq!(egress(pub4, 22, true), Err(Refusal::Port));
+        for p in [
+            "10.1.2.3",
+            "127.0.0.1",
+            "192.168.1.1",
+            "172.20.0.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+        ] {
+            assert_eq!(
+                egress(p.parse().unwrap(), 443, true),
+                Err(Refusal::Private),
+                "{p}"
+            );
+        }
+        assert_eq!(
+            egress("2606:4700::1111".parse().unwrap(), 443, true),
+            Ok(())
+        );
+        for p in [
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "2001:db8::1",
+            "::ffff:10.0.0.1",
+            "2002::1",
+        ] {
+            assert_eq!(
+                egress(p.parse().unwrap(), 443, true),
+                Err(Refusal::Private),
+                "{p}"
+            );
+        }
+    }
+}

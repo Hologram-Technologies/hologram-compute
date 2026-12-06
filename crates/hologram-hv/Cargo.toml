@@ -1,0 +1,51 @@
+[package]
+name = "hologram-hv"
+# Not part of the crates.io release set; publishing it later is purely additive.
+publish = false
+description = "Hologram's native machine: a Linux guest on the computer's own hypervisor, its memory and disk named by κ, its policy a proved LexLean model."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+hologram-space = { workspace = true, features = ["std"] }
+# The guest network's NAT (ARP, DHCP, DNS, TCP) and the workspace's 9P server: the tab's own code.
+hologram-emulator = { workspace = true, features = ["std"] }
+blake3 = { version = ">=1.8, <2" }
+# The kernel's own payload (zstd) is unpacked once to its ELF, whose PVH note is the entry.
+ruzstd = { workspace = true }
+# The policy: words projected from model/src/Policy.lex.tex by `lexlean production build`.
+hv_call = { path = "policy/rust-core/hv_call" }
+hv_egress4 = { path = "policy/rust-core/hv_egress4" }
+hv_egress6 = { path = "policy/rust-core/hv_egress6" }
+hv_engine = { path = "policy/rust-core/hv_engine" }
+hv_next = { path = "policy/rust-core/hv_next" }
+hv_listed = { path = "policy/rust-std/hv_listed" }
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+kvm-ioctls = "=0.19.1"
+kvm-bindings = { version = "=0.10.0", features = ["fam-wrappers", "serde"] }
+# Byte views of the KVM state structs, through the derives kvm-bindings gives them (no transmutes here).
+zerocopy = "0.7.32"
+vmm-sys-util = "=0.12.1"
+libc = "0.2"
+seccompiler = "=0.4.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-virtualization = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = ["Win32_System_Hypervisor", "Win32_Foundation", "Win32_System_Memory"] }
+
+[[bin]]
+name = "hv"
+path = "src/bin/hv.rs"
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"

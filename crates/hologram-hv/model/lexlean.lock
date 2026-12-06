@@ -1,0 +1,57 @@
+spec = "lexlean/lock/4"
+language = "1.2"
+compiler_semantics = "blake3:f16b3c6634a3e2dc8852a10dde7b5c3c65994eee1d59cfa4c2f06d53cd2936e0"
+project_config_kappa = "blake3:880e1c6e1318b3167ad583d6ce475dd5c2262c748fa5d07aeed59953243754e4"
+lean_toolchain = "leanprover/lean4:v4.32.2"
+
+[[workspace_file]]
+path = "lake-manifest.json"
+kappa = "blake3:dfd2744073722a67a35405bfbac5191b4e2db18a0a84fb60e4101c991a1ccb6f"
+
+[[workspace_file]]
+path = "lakefile.toml"
+kappa = "blake3:20640f3553f00777e6b6db9b3a2344748b1e7c48b71cb34dc988236d5e0e4114"
+
+[[workspace_file]]
+path = "lean-toolchain"
+kappa = "blake3:a97821a267801086f27c546268ed08ab29cf5a2d15de1258094c5f95ace394aa"
+
+[[package]]
+id = "hv.titles"
+version = "1.0.0"
+kind = "path"
+source = "glossary/hv.titles"
+revision = "none"
+tree_kappa = "blake3:ed63bb50406232c4b04883ca94e05644a4071de21bfccc7c3f309f3efd8de3ef"
+manifest_kappa = "blake3:2fda60f841a2b16980182b097ec2628d38fd8d98776e3f96b6c399d644699860"
+imports = ["lexlean.core@1.2.0", "lexlean.std.nat@1.2.0"]
+
+[[package]]
+id = "lexlean.core"
+version = "1.2.0"
+kind = "builtin"
+source = "embedded"
+revision = "compiler-semantics"
+tree_kappa = "blake3:1335378be2ecc63829a21de194b8bb413376cf89a6586c45f65740af5a38dcff"
+manifest_kappa = "blake3:2849b32a5b173ab42d35386a7b3606db9d120c2ae64bec1ddbbf7c3b71089be5"
+imports = []
+
+[[package]]
+id = "lexlean.std.bool"
+version = "1.2.0"
+kind = "builtin"
+source = "embedded"
+revision = "compiler-semantics"
+tree_kappa = "blake3:7becccdde09615bd0fff4866cbaa12076ccc8b1c8417f7a3776ba42c238684e8"
+manifest_kappa = "blake3:cd851a8327cd69875094fccf04164e5fbb4f5ce866667ea48a36fbd7dec66c2a"
+imports = ["lexlean.core@1.2.0"]
+
+[[package]]
+id = "lexlean.std.nat"
+version = "1.2.0"
+kind = "builtin"
+source = "embedded"
+revision = "compiler-semantics"
+tree_kappa = "blake3:35eb218aadbdb0caf4fc8567e0052fc4c21cced95416a2df4c64bab9e87f7d0d"
+manifest_kappa = "blake3:de03ecbd4fb28dc206fb07a6ce449ec8752ad18303939e9343d77e30a32d018d"
+imports = ["lexlean.core@1.2.0", "lexlean.std.bool@1.2.0"]

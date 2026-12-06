@@ -431,7 +431,7 @@ pub(crate) const VIRTIO9P_END: u64 = 0x1000_3000;
 /// The PLIC interrupt source number the VirtIO 9P device raises.
 pub(crate) const VIRTIO9P_IRQ: u32 = 2;
 /// The `mount_tag` the guest selects the workspace 9P share by.
-pub(crate) const WORKSPACE_TAG: &str = "hsworkspace";
+pub const WORKSPACE_TAG: &str = "hsworkspace";
 /// The third `virtio-mmio` slot — the VirtIO **network** device (`CC-16`), with
 /// PLIC source 3. The guest drives a real NIC over it; its frames terminate in
 /// the userspace TCP/IP [NAT](net) and stream out over a pluggable egress.
@@ -612,7 +612,7 @@ fn put_leb(out: &mut Vec<u8>, mut v: u64) {
     }
 }
 
-struct SnapshotReader<'a> {
+pub(crate) struct SnapshotReader<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
@@ -2018,7 +2018,9 @@ impl VirtioNet {
 /// own 9p server). Only the messages a Linux 9p client issues to mount, stat,
 /// open, read, write, create, and read directories are implemented; anything
 /// else replies `Rlerror(EOPNOTSUPP)`.
-mod ninep {
+/// The shared workspace's 9P2000.L server, public so the native machine (`hologram-hv`)
+/// serves `/workspace` with the same code and the same snapshot bytes as the tab.
+pub mod ninep {
     use alloc::collections::BTreeMap;
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -2082,6 +2084,12 @@ mod ninep {
         /// Bytes backing all file inodes, kept as they change, so a `Twrite`
         /// checks the quota without walking every inode.
         bytes: usize,
+    }
+
+    impl Default for Fs9p {
+        fn default() -> Self {
+            Self::new()
+        }
     }
 
     impl Fs9p {
@@ -2167,7 +2175,7 @@ mod ninep {
         /// Serialize the filesystem into a machine snapshot — every inode (the
         /// `BTreeMap` iterates in id order, and each inode's children in name
         /// order, so the bytes are deterministic and the snapshot κ reproducible,
-        /// Law L1). The dual of [`Fs9p::restore`].
+        /// Law L1). The dual of [`from_snapshot`].
         pub fn snapshot_into(&self, out: &mut Vec<u8>) {
             out.extend_from_slice(&self.next.to_le_bytes());
             out.extend_from_slice(&(self.inodes.len() as u64).to_le_bytes());
@@ -2193,7 +2201,7 @@ mod ninep {
         ///
         /// [`super::SnapshotError`] if the bytes are truncated or a path name is
         /// not valid UTF-8.
-        pub fn restore(r: &mut super::SnapshotReader) -> Result<Self, super::SnapshotError> {
+        pub(crate) fn restore(r: &mut super::SnapshotReader) -> Result<Self, super::SnapshotError> {
             let next = r.u64()?;
             let count = r.u64()?;
             let mut inodes = BTreeMap::new();
@@ -2628,6 +2636,11 @@ mod ninep {
         let mut w = W::new();
         w.u32(ecode);
         envelope(RLERROR, tag, &w.0)
+    }
+
+    /// The dual of [`Fs9p::snapshot_into`] over plain bytes, for hosts outside this crate.
+    pub fn from_snapshot(bytes: &[u8]) -> Option<Fs9p> {
+        Fs9p::restore(&mut super::SnapshotReader::new(bytes)).ok()
     }
 
     /// Handle one T-message against `fs`/`fids`, returning the R-message bytes.

@@ -1,0 +1,155 @@
+//! virtio-blk (device 2) over the κ disk.
+//!
+//! Requests are served in the notifying vCPU's own thread: a read is a copy from the overlay,
+//! the store or the verified base straight into the guest's buffers, so there is no queue to a
+//! worker and no second copy.
+
+use std::sync::{Arc, Mutex};
+
+use super::{Device, GuestMem, Queue, F_VERSION_1};
+use crate::disk::KappaDisk;
+
+const T_IN: u32 = 0;
+const T_OUT: u32 = 1;
+const T_FLUSH: u32 = 4;
+const T_GET_ID: u32 = 8;
+const S_OK: u8 = 0;
+const S_IOERR: u8 = 1;
+const S_UNSUPP: u8 = 2;
+const F_FLUSH: u64 = 1 << 9;
+const F_BLK_SIZE: u64 = 1 << 6;
+const F_SEG_MAX: u64 = 1 << 2;
+
+/// The bounce buffer: requests are streamed through it, so a large request costs no allocation.
+const CHUNK: usize = 128 * 1024;
+
+/// The block device.
+pub struct Blk {
+    disk: Arc<Mutex<KappaDisk>>,
+    capacity: u64,
+    buf: Vec<u8>,
+}
+
+impl Blk {
+    /// A device over `disk`.
+    #[must_use]
+    pub fn new(disk: Arc<Mutex<KappaDisk>>) -> Self {
+        let capacity = disk.lock().map(|d| d.len() / 512).unwrap_or(0);
+        Self {
+            disk,
+            capacity,
+            buf: vec![0u8; CHUNK],
+        }
+    }
+
+    /// The data segments of a request: for a read, the writable descriptors less the final
+    /// status byte; for a write, the readable ones after the 16-byte header.
+    fn segments(c: &super::Chain, write: bool) -> Vec<(u64, usize)> {
+        let mut segs = Vec::new();
+        if write {
+            let mut skip = 16usize;
+            for d in c.descs.iter().filter(|d| !d.write) {
+                let len = d.len as usize;
+                if skip >= len {
+                    skip -= len;
+                    continue;
+                }
+                segs.push((d.addr + skip as u64, len - skip));
+                skip = 0;
+            }
+        } else {
+            for d in c.descs.iter().filter(|d| d.write) {
+                segs.push((d.addr, d.len as usize));
+            }
+            if let Some(last) = segs.last_mut() {
+                last.1 = last.1.saturating_sub(1);
+            }
+        }
+        segs
+    }
+
+    fn serve(&mut self, mem: &dyn GuestMem, c: &super::Chain) -> (u8, u32) {
+        let mut hdr = [0u8; 16];
+        if c.descs.first().is_none_or(|d| d.write || d.len < 16)
+            || mem.read(c.descs[0].addr, &mut hdr).is_err()
+        {
+            return (S_IOERR, 0);
+        }
+        let ty = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+        let sector = u64::from_le_bytes(hdr[8..16].try_into().unwrap_or_default());
+        let Ok(mut disk) = self.disk.lock() else {
+            return (S_IOERR, 0);
+        };
+        match ty {
+            T_IN | T_OUT => {
+                let write = ty == T_OUT;
+                let mut pos = sector * 512;
+                let mut moved = 0u32;
+                for (addr, len) in Self::segments(c, write) {
+                    let mut k = 0usize;
+                    while k < len {
+                        let n = (len - k).min(CHUNK);
+                        let b = &mut self.buf[..n];
+                        let ok = if write {
+                            mem.read(addr + k as u64, b).is_ok() && disk.write(pos, b).is_ok()
+                        } else {
+                            disk.read(pos, b).is_ok() && mem.write(addr + k as u64, b).is_ok()
+                        };
+                        if !ok {
+                            return (S_IOERR, moved);
+                        }
+                        pos += n as u64;
+                        k += n;
+                        if !write {
+                            moved += n as u32;
+                        }
+                    }
+                }
+                (S_OK, moved)
+            }
+            // Nothing is promised past a sleep but the names, so a flush has nothing to wait for.
+            T_FLUSH => (S_OK, 0),
+            T_GET_ID => {
+                let mut id = [0u8; 20];
+                id[..11].copy_from_slice(b"hologram-hv");
+                match c.write_at(mem, 0, &id) {
+                    Ok(w) => (S_OK, w as u32),
+                    Err(_) => (S_IOERR, 0),
+                }
+            }
+            _ => (S_UNSUPP, 0),
+        }
+    }
+}
+
+impl Device for Blk {
+    fn id(&self) -> u32 {
+        2
+    }
+    fn features(&self) -> u64 {
+        F_VERSION_1 | F_FLUSH | F_BLK_SIZE | F_SEG_MAX
+    }
+    fn queues(&self) -> usize {
+        1
+    }
+    fn config(&self) -> Vec<u8> {
+        let mut c = vec![0u8; 24];
+        c[0..8].copy_from_slice(&self.capacity.to_le_bytes());
+        c[12..16].copy_from_slice(&126u32.to_le_bytes()); // seg_max
+        c[20..24].copy_from_slice(&4096u32.to_le_bytes()); // blk_size
+        c
+    }
+    fn notify(&mut self, _q: usize, queues: &mut [Queue], mem: &dyn GuestMem) -> bool {
+        let mut used = false;
+        // A malformed chain was consumed; rings outside RAM end the pass.
+        while let Ok(Some(c)) = queues[0].pop(mem) {
+            let (status, written) = self.serve(mem, &c);
+            // The status byte is the last writable byte of the chain.
+            let at = c.writable_len().saturating_sub(1);
+            let _ = c.write_at(mem, at, &[status]);
+            let _ = queues[0].put(mem, c.head, written + 1);
+            used = true;
+        }
+        used
+    }
+}
