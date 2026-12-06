@@ -918,7 +918,26 @@ struct KappaBacking {
     blocks: BTreeMap<u64, KappaLabel71>,
     /// The bounded read cache of named blocks, as `read_cache` is of sectors.
     block_cache: core::cell::RefCell<SectorCache<DISK_BLOCK>>,
+    /// **Blocks the guest wrote**: block index → its 4 KiB, raw, or named once
+    /// it was kept ([`Written`]). A write goes into its block's raw bytes and
+    /// nothing is hashed then; each raw block is hashed once, when the disk is
+    /// named ([`names_into`](Self::names_into)) or when more than
+    /// [`RAW_BLOCKS`] are held. No block here is in `blocks`, and no sector of
+    /// one is in `index`.
+    written: BTreeMap<u64, Written>,
 }
+
+/// A block the guest wrote ([`KappaBacking::written`]).
+enum Written {
+    /// Its bytes as last written, not yet hashed.
+    Raw(Box<[u8; DISK_BLOCK]>),
+    /// Hashed and put in the disk's store, under this name.
+    Kept(KappaLabel71),
+}
+
+/// How many raw written blocks a disk holds (64 MiB) before it hashes them into
+/// its store: what bounds the bytes a long write keeps on the heap unnamed.
+const RAW_BLOCKS: usize = 16 * 1024;
 
 /// Fixed capacity of the κ-disk read-through cache, in 512-byte sectors. Bounds
 /// peak cache residency to `READ_CACHE_SECTORS * DISK_SECTOR` (here 2 MiB)
@@ -1029,6 +1048,25 @@ impl KappaBacking {
             }
             names.insert(*b, *k);
         }
+        for (b, w) in &self.written {
+            match w {
+                // Hashed here, once: this is the first time its bytes are named.
+                Written::Raw(block) => {
+                    if block.iter().any(|&x| x != 0) {
+                        names.insert(*b, into.put("blake3", block.as_ref())?);
+                    }
+                }
+                Written::Kept(k) => {
+                    if !into.contains(k) {
+                        let bytes = self.store.get(k)?.ok_or(StoreError::BackendFailure(
+                            "κ-disk: a written block is not in its store",
+                        ))?;
+                        into.put("blake3", bytes.as_ref())?;
+                    }
+                    names.insert(*b, *k);
+                }
+            }
+        }
         let split: alloc::collections::BTreeSet<u64> =
             self.index.keys().map(|i| i / SECTORS_PER_BLOCK).collect();
         for b in split {
@@ -1085,6 +1123,7 @@ impl KappaBacking {
             read_cache: core::cell::RefCell::new(SectorCache::new()),
             blocks,
             block_cache: core::cell::RefCell::new(SectorCache::with_capacity(BLOCK_CACHE_BLOCKS)),
+            written: BTreeMap::new(),
         })
     }
 
@@ -1130,6 +1169,7 @@ impl KappaBacking {
             read_cache: core::cell::RefCell::new(SectorCache::new()),
             blocks,
             block_cache: core::cell::RefCell::new(SectorCache::with_capacity(BLOCK_CACHE_BLOCKS)),
+            written: BTreeMap::new(),
         }
     }
 
@@ -1157,6 +1197,7 @@ impl KappaBacking {
             read_cache: core::cell::RefCell::new(SectorCache::new()),
             blocks: BTreeMap::new(),
             block_cache: core::cell::RefCell::new(SectorCache::with_capacity(BLOCK_CACHE_BLOCKS)),
+            written: BTreeMap::new(),
         }
     }
 
@@ -1186,6 +1227,7 @@ impl KappaBacking {
             read_cache: core::cell::RefCell::new(SectorCache::new()),
             blocks: BTreeMap::new(),
             block_cache: core::cell::RefCell::new(SectorCache::with_capacity(BLOCK_CACHE_BLOCKS)),
+            written: BTreeMap::new(),
         }
     }
 
@@ -1224,6 +1266,7 @@ impl KappaBacking {
             read_cache: core::cell::RefCell::new(SectorCache::new()),
             blocks: BTreeMap::new(),
             block_cache: core::cell::RefCell::new(SectorCache::with_capacity(BLOCK_CACHE_BLOCKS)),
+            written: BTreeMap::new(),
         }
     }
 
@@ -1272,6 +1315,7 @@ impl KappaBacking {
             read_cache: core::cell::RefCell::new(SectorCache::new()),
             blocks: BTreeMap::new(),
             block_cache: core::cell::RefCell::new(SectorCache::with_capacity(BLOCK_CACHE_BLOCKS)),
+            written: BTreeMap::new(),
         }
     }
 
@@ -1297,6 +1341,15 @@ impl KappaBacking {
     /// κ-keyed read cache so a repeated or dedup'd sector resolves without a store
     /// round-trip (Law L3: the store is the memory, this is the RAM cache).
     fn read_sector(&self, i: u64) -> [u8; DISK_SECTOR] {
+        if let Some(w) = self.written.get(&(i / SECTORS_PER_BLOCK)) {
+            let at = (i % SECTORS_PER_BLOCK) as usize * DISK_SECTOR;
+            let mut out = [0u8; DISK_SECTOR];
+            match w {
+                Written::Raw(block) => out.copy_from_slice(&block[at..at + DISK_SECTOR]),
+                Written::Kept(k) => out.copy_from_slice(&self.read_block(k)[at..at + DISK_SECTOR]),
+            }
+            return out;
+        }
         let Some(k) = self.index.get(&i) else {
             let mut out = [0u8; DISK_SECTOR]; // sparse all-zero sector (absent ⇔ all-zero)
             if let Some(b) = self.blocks.get(&(i / SECTORS_PER_BLOCK)) {
@@ -1337,24 +1390,6 @@ impl KappaBacking {
         out
     }
 
-    /// Split named block `b` into its sectors, before one of them is written.
-    fn split(&mut self, b: u64) {
-        let Some(k) = self.blocks.remove(&b) else {
-            return;
-        };
-        let block = self.read_block(&k);
-        for (j, bytes) in block.chunks(DISK_SECTOR).enumerate() {
-            let si = b * SECTORS_PER_BLOCK + j as u64;
-            if si >= self.sector_count {
-                break;
-            }
-            let sector: [u8; DISK_SECTOR] = bytes.try_into().expect("a sector of a block");
-            if let Some(sk) = Self::store_sector(self.store.as_ref(), &sector) {
-                self.index.insert(si, sk);
-            }
-        }
-    }
-
     /// Read `buf.len()` bytes from byte offset `off` (spanning sectors). `off` is
     /// `u64` so a read past 4 GiB into a large disk is not truncated on wasm32.
     fn read_into(&self, off: u64, buf: &mut [u8]) {
@@ -1369,36 +1404,83 @@ impl KappaBacking {
         }
     }
 
-    /// Write `data` at byte offset `off` (read-modify-write per affected sector,
-    /// re-content-addressing each touched sector through the store). `off` is `u64`
-    /// (see [`read_into`](Self::read_into)).
+    /// Write `data` at byte offset `off`. Each block written is held raw
+    /// ([`Written::Raw`]) and written in place: nothing is hashed or stored here.
+    /// `off` is `u64` (see [`read_into`](Self::read_into)).
     fn write_from(&mut self, off: u64, data: &[u8]) {
         let mut done = 0usize;
         while done < data.len() {
             let pos = off + done as u64;
-            let si = pos / DISK_SECTOR as u64;
-            self.split(si / SECTORS_PER_BLOCK);
-            let mut sector = self.read_sector(si);
-            let so = (pos % DISK_SECTOR as u64) as usize;
-            let n = (DISK_SECTOR - so).min(data.len() - done);
-            sector[so..so + n].copy_from_slice(&data[done..done + n]);
-            match Self::store_sector(self.store.as_ref(), &sector) {
-                Some(k) => {
-                    // Populate the read cache with the just-written content so an
-                    // immediate re-read is served without a store round-trip. Keys
-                    // are content κ, so there is never a stale entry to invalidate.
-                    self.read_cache.borrow_mut().insert(k, sector);
-                    self.index.insert(si, k);
-                }
-                // The write zeroed the sector — drop it from the index so the
-                // "absent ⇔ all-zero" invariant holds and the disk re-sparsifies
-                // (a `target/` cleaned in-guest reclaims its κ-store footprint).
-                None => {
-                    self.index.remove(&si);
-                }
-            }
+            let at = (pos % DISK_BLOCK as u64) as usize;
+            let n = (DISK_BLOCK - at).min(data.len() - done);
+            self.raw_block(pos / DISK_BLOCK as u64)[at..at + n]
+                .copy_from_slice(&data[done..done + n]);
             done += n;
         }
+        let raw = self
+            .written
+            .values()
+            .filter(|w| matches!(w, Written::Raw(_)))
+            .count();
+        if raw > RAW_BLOCKS {
+            self.keep_written();
+        }
+    }
+
+    /// Block `b`'s raw bytes, to write into: made from what the disk holds for
+    /// it (a named block, a kept one, its indexed sectors, or zeros) the first
+    /// time, after which it is in `written` and nowhere else.
+    fn raw_block(&mut self, b: u64) -> &mut [u8; DISK_BLOCK] {
+        let kept = match self.written.get(&b) {
+            Some(Written::Raw(_)) => None,
+            Some(Written::Kept(k)) => Some(*k),
+            None => {
+                let mut block = Box::new([0u8; DISK_BLOCK]);
+                if let Some(k) = self.blocks.remove(&b) {
+                    *block = self.read_block(&k);
+                } else {
+                    for j in 0..SECTORS_PER_BLOCK {
+                        let si = b * SECTORS_PER_BLOCK + j;
+                        if self.index.contains_key(&si) {
+                            let at = j as usize * DISK_SECTOR;
+                            block[at..at + DISK_SECTOR].copy_from_slice(&self.read_sector(si));
+                            self.index.remove(&si);
+                        }
+                    }
+                }
+                self.written.insert(b, Written::Raw(block));
+                None
+            }
+        };
+        if let Some(k) = kept {
+            self.written
+                .insert(b, Written::Raw(Box::new(self.read_block(&k))));
+        }
+        match self.written.get_mut(&b) {
+            Some(Written::Raw(block)) => block,
+            _ => unreachable!("block {b} was just made raw"),
+        }
+    }
+
+    /// Hash every raw written block once and keep it in the store by name; an
+    /// all-zero one is dropped (absent ⇔ all-zero).
+    fn keep_written(&mut self) {
+        let store = self.store.as_ref();
+        let cache = &self.block_cache;
+        self.written.retain(|_, w| {
+            let Written::Raw(block) = w else {
+                return true;
+            };
+            if block.iter().all(|&x| x == 0) {
+                return false;
+            }
+            let k = store
+                .put("blake3", block.as_ref())
+                .expect("κ-disk: put block");
+            cache.borrow_mut().insert(k, **block);
+            *w = Written::Kept(k);
+            true
+        });
     }
 
     /// Reconstruct the full **dense** disk image. Use only for a disk whose declared
@@ -1444,19 +1526,22 @@ impl KappaBacking {
             bytes.as_ref().try_into().expect("a sector is 512 bytes")
         };
         let mut index = self.index.iter().peekable();
-        for (&b, k) in &self.blocks {
-            // No sector of a named block is in `index`, so every indexed sector
-            // before this block comes before all of its sectors.
+        // Named and written blocks, in block order (no block is in both, and no
+        // sector of either is in `index`).
+        let mut whole: Vec<u64> = self
+            .blocks
+            .keys()
+            .chain(self.written.keys())
+            .copied()
+            .collect();
+        whole.sort_unstable();
+        for b in whole {
+            // Every indexed sector before this block comes before all of its sectors.
             while let Some((&i, sk)) = index.next_if(|(&i, _)| i < b * SECTORS_PER_BLOCK) {
                 f(i, &sector(sk));
             }
-            let bytes = self
-                .store
-                .get(k)
-                .ok()
-                .flatten()
-                .expect("κ-disk: a block's content resolves for its κ");
-            for (j, s) in bytes.chunks(DISK_SECTOR).enumerate() {
+            let block = self.block_bytes(b);
+            for (j, s) in block.chunks(DISK_SECTOR).enumerate() {
                 let si = b * SECTORS_PER_BLOCK + j as u64;
                 if si < sectors && s.iter().any(|x| *x != 0) {
                     f(si, s.try_into().expect("a sector of a block"));
@@ -1468,18 +1553,28 @@ impl KappaBacking {
         }
     }
 
+    /// A named or written block's 4 KiB, read from the store (not the cache).
+    fn block_bytes(&self, b: u64) -> [u8; DISK_BLOCK] {
+        let k = match (self.blocks.get(&b), self.written.get(&b)) {
+            (_, Some(Written::Raw(block))) => return **block,
+            (_, Some(Written::Kept(k))) | (Some(k), None) => k,
+            (None, None) => return [0u8; DISK_BLOCK],
+        };
+        let bytes = self
+            .store
+            .get(k)
+            .ok()
+            .flatten()
+            .expect("κ-disk: a block's content resolves for its κ");
+        bytes.as_ref().try_into().expect("a block is 4 KiB")
+    }
+
     /// How many sectors [`each_occupied`](Self::each_occupied) gives.
     fn occupied_count(&self) -> u64 {
         let sectors = self.len() / DISK_SECTOR as u64;
         let mut n = self.index.len() as u64;
-        for (&b, k) in &self.blocks {
-            let bytes = self
-                .store
-                .get(k)
-                .ok()
-                .flatten()
-                .expect("κ-disk: a block's content resolves for its κ");
-            for (j, s) in bytes.chunks(DISK_SECTOR).enumerate() {
+        for &b in self.blocks.keys().chain(self.written.keys()) {
+            for (j, s) in self.block_bytes(b).chunks(DISK_SECTOR).enumerate() {
                 if b * SECTORS_PER_BLOCK + (j as u64) < sectors && s.iter().any(|x| *x != 0) {
                     n += 1;
                 }
@@ -6332,15 +6427,96 @@ mod tests {
         let mut got = vec![0u8; patch.len()];
         disk.read_into(off, &mut got);
         assert_eq!(&got, patch, "a straddling partial-sector write round-trips");
-        // Sector 1 is no longer fully zero (it received the tail of the patch).
+        // Sector 1 is no longer fully zero (it received the tail of the patch):
+        // its block is held as written, and content-addressed once it is kept.
         assert!(
-            disk.index.contains_key(&1),
-            "the written sector is now content-addressed"
+            matches!(disk.written.get(&0), Some(Written::Raw(_))),
+            "the written block is held raw"
+        );
+        disk.keep_written();
+        assert!(
+            matches!(disk.written.get(&0), Some(Written::Kept(_))),
+            "the written block is now content-addressed"
         );
         // Sector 2 (untouched) still shares sector 0's original κ.
         assert_eq!(
             disk.to_image()[2 * DISK_SECTOR..3 * DISK_SECTOR],
             image[0..DISK_SECTOR]
+        );
+    }
+
+    /// Writes are held as raw blocks and hashed only when the disk is named or
+    /// kept: whatever the mix of sector, block and straddling writes (and a block
+    /// written back to zeros), the disk reads, snapshots and names as a dense
+    /// image with the same writes, and keeping its raw blocks changes none of it.
+    #[test]
+    fn written_blocks_read_snapshot_and_name_as_the_dense_image() {
+        let blocks = 12usize;
+        let mut model = vec![0u8; blocks * DISK_BLOCK + 3 * DISK_SECTOR];
+        for (i, b) in model.iter_mut().enumerate().take(6 * DISK_BLOCK) {
+            *b = (i % 253 + 1) as u8;
+        }
+        let mut disk = KappaBacking::from_image(&model);
+        let write = |disk: &mut KappaBacking, model: &mut Vec<u8>, off: usize, data: &[u8]| {
+            disk.write_from(off as u64, data);
+            model[off..off + data.len()].copy_from_slice(data);
+        };
+        write(&mut disk, &mut model, 7, b"into the first sector");
+        write(&mut disk, &mut model, DISK_BLOCK - 5, b"across two blocks");
+        write(&mut disk, &mut model, 3 * DISK_BLOCK, &[0u8; DISK_BLOCK]); // a block back to zeros
+        write(&mut disk, &mut model, 8 * DISK_BLOCK + 100, b"into a hole");
+        write(
+            &mut disk,
+            &mut model,
+            blocks * DISK_BLOCK + 2 * DISK_SECTOR,
+            b"the tail",
+        );
+        let long: Vec<u8> = (0..3 * DISK_BLOCK + 77)
+            .map(|i| (i * 7 % 255) as u8)
+            .collect();
+        write(&mut disk, &mut model, 4 * DISK_BLOCK + 300, &long);
+        let same = |disk: &KappaBacking, model: &[u8]| {
+            let mut got = vec![0u8; model.len()];
+            disk.read_into(0, &mut got);
+            assert!(got == model, "the disk reads as the dense image");
+            assert!(
+                disk.to_image() == model,
+                "the disk snapshots as the dense image"
+            );
+            let dense = KappaBacking::from_image(model);
+            assert_eq!(disk.occupied_count(), dense.occupied_count());
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            disk.names_into(&MemKappaStore::new(), &mut a).unwrap();
+            dense.names_into(&MemKappaStore::new(), &mut b).unwrap();
+            assert_eq!(a, b, "the disk names as the dense image");
+        };
+        assert!(disk.written.values().all(|w| matches!(w, Written::Raw(_))));
+        same(&disk, &model);
+        disk.keep_written();
+        assert!(disk.written.values().all(|w| matches!(w, Written::Kept(_))));
+        assert!(
+            !disk.written.contains_key(&3),
+            "a block of zeros is not kept"
+        );
+        same(&disk, &model);
+        write(
+            &mut disk,
+            &mut model,
+            4 * DISK_BLOCK + 1,
+            b"again, into a kept block",
+        );
+        same(&disk, &model);
+        // Named, then resumed from those names over the store they went to.
+        let into = MemKappaStore::new();
+        let mut names = Vec::new();
+        disk.names_into(&into, &mut names).unwrap();
+        let back = KappaBacking::from_names(Box::new(into), &mut SnapshotReader::new(&names))
+            .unwrap_or_else(|_| panic!("resumes from its names"));
+        let mut got = vec![0u8; model.len()];
+        back.read_into(0, &mut got);
+        assert!(
+            got == model,
+            "the disk resumed from its names reads as the dense image"
         );
     }
 
