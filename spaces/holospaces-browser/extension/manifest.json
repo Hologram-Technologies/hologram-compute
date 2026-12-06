@@ -13,14 +13,14 @@
   },
 
   "externally_connectable": {
-    "matches": ["https://hologram-technologies.github.io/*"]
+    "matches": ["https://gethologram.ai/*", "https://hologram-technologies.github.io/*"]
   },
 
   "host_permissions": ["*://*/*"],
 
   "content_scripts": [
     {
-      "matches": ["https://hologram-technologies.github.io/*"],
+      "matches": ["https://gethologram.ai/*", "https://hologram-technologies.github.io/*"],
       "js": ["content.js"],
       "run_at": "document_start"
     }

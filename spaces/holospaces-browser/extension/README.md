@@ -43,7 +43,7 @@ The router has two roles and asks only for what each needs — nothing more:
 |---|---|---|
 | raw sockets (Direct Sockets) | yes (out-of-band gated) | the **egress** role — the one thing only an extension can do |
 | `host_permissions` (`*://*/*`) | yes | the **content** role — a CORS-free `fetch()` to pull the repo's image layers from any registry (Docker Hub/ghcr) the page cannot |
-| `externally_connectable` (one origin) | yes | so *only* the operator's holospaces tab can reach it |
+| `externally_connectable` (the operator's origins) | yes | so *only* the operator's holospaces tab can reach it |
 | `tabs`, `scripting`, `storage`, `webRequest` | **No** | it never reads/injects a page, holds state, or intercepts requests |
 | broad `permissions` block | **No** | not used |
 
@@ -78,18 +78,27 @@ A redirect that leads to such a host is refused too, but only after the redirect
 
 ## Configure for your deployment
 
-`manifest.json` lists **one** origin in both `externally_connectable.matches` and
-`content_scripts.matches` — the project's Pages site. A self-host sets it to its
-own origin(s); narrower is faster to review, and only those origins can reach the
-router (self-sovereign). `host_permissions` (`*://*/*`) is the content role's host
+`manifest.json` lists the project's **two** public origins in both
+`externally_connectable.matches` and `content_scripts.matches`:
+`https://gethologram.ai/*` (the site's address) and
+`https://hologram-technologies.github.io/*` (its Pages origin). A self-host sets
+these to its own origin(s); narrower is faster to review, and only those origins
+can reach the router (self-sovereign).
+
+Local development origins (`http://localhost/*`, `http://127.0.0.1/*`) are
+**never shipped**: they would let any local process's page drive the router, and
+the build refuses a manifest that lists them. To test a local holospace, load
+unpacked a copy of this folder whose two `matches` lists also carry
+`"http://localhost/*", "http://127.0.0.1/*"` (a match pattern ignores the port,
+so any dev-server port is covered), and pass that copy's id as `?router=<id>`. `host_permissions` (`*://*/*`) is the content role's host
 access (CORS-free registry fetch); scope it to the registries you use
 (`https://*.docker.io/*`, `https://ghcr.io/*`, …) if you prefer narrower.
 
 ## Files
 
-- `manifest.json` — MV3; **minimal**: no host permissions, no tabs, no storage —
-  only raw sockets (out-of-band gated) + the operator's one origin in
-  `externally_connectable`.
+- `manifest.json` — MV3; **minimal**: no tabs, no storage — raw sockets
+  (out-of-band gated), `host_permissions` for the content role, and the
+  operator's origins in `externally_connectable` and `content_scripts`.
 - `background.js` — the service worker: the egress protocol over `TCPSocket`
   (mirrors the proven node `EgressServer`).
 - `connector.js` — the page side: the holospaces tab opens a `chrome.runtime`
