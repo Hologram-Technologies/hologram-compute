@@ -1984,6 +1984,9 @@ mod ninep {
     pub struct Fs9p {
         inodes: BTreeMap<u64, Inode>,
         next: u64,
+        /// Bytes backing all file inodes, kept as they change, so a `Twrite`
+        /// checks the quota without walking every inode.
+        bytes: usize,
     }
 
     impl Fs9p {
@@ -1999,12 +2002,22 @@ mod ninep {
                     children: BTreeMap::new(),
                 },
             );
-            Fs9p { inodes, next: 2 }
+            Fs9p {
+                inodes,
+                next: 2,
+                bytes: 0,
+            }
         }
 
         /// Total bytes backing all file inodes — the live workspace footprint a
         /// guest `Twrite` is bounded against ([`WORKSPACE_QUOTA_BYTES`]).
         fn total_bytes(&self) -> usize {
+            self.bytes
+        }
+
+        /// The same total, counted inode by inode (what `bytes` must equal).
+        #[cfg(test)]
+        fn counted_bytes(&self) -> usize {
             self.inodes
                 .values()
                 .map(|n| n.data.len())
@@ -2014,6 +2027,7 @@ mod ninep {
         /// Seed a regular file `name` in the root with `data` — content
         /// holospaces places on the share for the guest to read.
         pub fn seed_file(&mut self, name: &str, data: &[u8]) {
+            self.bytes = self.bytes.saturating_add(data.len());
             let id = self.next;
             self.next += 1;
             self.inodes.insert(
@@ -2112,7 +2126,15 @@ mod ninep {
                     },
                 );
             }
-            Ok(Fs9p { inodes, next })
+            let bytes = inodes
+                .values()
+                .map(|n: &Inode| n.data.len())
+                .fold(0usize, |a, b| a.saturating_add(b));
+            Ok(Fs9p {
+                inodes,
+                next,
+                bytes,
+            })
         }
 
         /// Write a root file (update in place, or create) — the editor saving
@@ -2124,6 +2146,7 @@ mod ninep {
             if let Some(&id) = self.inodes.get(&1).and_then(|r| r.children.get(name)) {
                 if let Some(n) = self.inodes.get_mut(&id) {
                     if !n.is_dir {
+                        self.bytes = self.bytes - n.data.len() + data.len();
                         n.data = data.to_vec();
                         return;
                     }
@@ -2131,6 +2154,7 @@ mod ninep {
             }
             let id = self.alloc(false, S_IFREG | 0o644);
             self.inodes.get_mut(&id).unwrap().data = data.to_vec();
+            self.bytes += data.len();
             self.inodes
                 .get_mut(&1)
                 .unwrap()
@@ -2157,6 +2181,7 @@ mod ninep {
         /// descendants), so an unlinked tree leaves no orphaned inodes.
         fn free_subtree(&mut self, id: u64) {
             if let Some(node) = self.inodes.remove(&id) {
+                self.bytes -= node.data.len();
                 for child in node.children.values() {
                     self.free_subtree(*child);
                 }
@@ -2336,7 +2361,9 @@ mod ninep {
                 .copied();
             match existing {
                 Some(cid) if self.inodes.get(&cid).is_some_and(|n| !n.is_dir) => {
-                    self.inodes.get_mut(&cid).unwrap().data = data.to_vec();
+                    let n = self.inodes.get_mut(&cid).unwrap();
+                    self.bytes = self.bytes - n.data.len() + data.len();
+                    n.data = data.to_vec();
                 }
                 other => {
                     if let Some(cid) = other {
@@ -2344,6 +2371,7 @@ mod ninep {
                     }
                     let nid = self.alloc(false, S_IFREG | 0o644);
                     self.inodes.get_mut(&nid).unwrap().data = data.to_vec();
+                    self.bytes += data.len();
                     self.inodes
                         .get_mut(&parent)
                         .unwrap()
@@ -2687,6 +2715,7 @@ mod ninep {
                 }
                 if let Some(n) = fs.inodes.get_mut(&id) {
                     if n.data.len() < end {
+                        fs.bytes += end - n.data.len();
                         n.data.resize(end, 0);
                     }
                     n.data[offset..end].copy_from_slice(data);
@@ -2771,6 +2800,10 @@ mod ninep {
                         n.mode = (n.mode & S_IFMT) | (mode & 0o7777);
                     }
                     if valid & SETATTR_SIZE != 0 && !n.is_dir {
+                        fs.bytes = fs
+                            .bytes
+                            .saturating_sub(n.data.len())
+                            .saturating_add(size as usize);
                         n.data.resize(size as usize, 0);
                     }
                 }
@@ -2993,6 +3026,55 @@ mod ninep {
                 Some(&b""[..]),
                 "the inode was not resized to the quota"
             );
+        }
+
+        // The running byte total a Twrite is checked against stays what counting
+        // every inode gives, through writes, growth, truncation, removal and the
+        // host-side writes.
+        #[test]
+        fn the_running_byte_total_matches_a_count() {
+            let mut fs = Fs9p::new();
+            fs.seed_file("f", b"abc");
+            let mut fids = BTreeMap::new();
+            attach_and_walk(&mut fs, &mut fids, "f");
+            let mut b = W::new();
+            b.u32(2); // fid
+            b.u64(10); // offset: grows the file to 15
+            b.u32(5); // count
+            b.0.extend_from_slice(b"hello");
+            assert_eq!(
+                rtype(&handle(&mut fs, &mut fids, &msg(TWRITE, 0, &b.0))),
+                TWRITE + 1
+            );
+            assert_eq!((fs.total_bytes(), fs.counted_bytes()), (15, 15));
+            let mut t = W::new();
+            t.u32(2); // fid
+            t.u32(SETATTR_SIZE); // truncate
+            t.u32(0);
+            t.u32(0);
+            t.u32(0);
+            t.u64(4); // size
+            for _ in 0..4 {
+                t.u64(0);
+            }
+            assert_eq!(
+                rtype(&handle(&mut fs, &mut fids, &msg(TSETATTR, 0, &t.0))),
+                TSETATTR + 1
+            );
+            assert_eq!((fs.total_bytes(), fs.counted_bytes()), (4, 4));
+            fs.write_file("g", b"0123456789");
+            fs.write_file("g", b"01");
+            fs.write_path("d/e/h", b"xyz");
+            fs.write_path("d/e/h", b"x");
+            assert_eq!(fs.total_bytes(), fs.counted_bytes());
+            assert_eq!(fs.total_bytes(), 4 + 2 + 1);
+            assert!(fs.delete_file("d"));
+            assert!(fs.delete_file("f"));
+            assert_eq!((fs.total_bytes(), fs.counted_bytes()), (2, 2));
+            let mut snap = Vec::new();
+            fs.snapshot_into(&mut snap);
+            let back = Fs9p::restore(&mut super::super::SnapshotReader::new(&snap)).unwrap();
+            assert_eq!((back.total_bytes(), back.counted_bytes()), (2, 2));
         }
 
         #[test]
