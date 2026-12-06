@@ -228,3 +228,25 @@ chrome.runtime.onConnectExternal.addListener((port) => {
     for (const id of [...conns.keys()]) close(id);
   });
 });
+
+// ── The live view: a page shown in a Hologram tab ────────────────────────────
+// Sites forbid being framed (X-Frame-Options, CSP frame-ancestors). For a frame that a Hologram page itself opens,
+// and only for one, those headers are taken off, so the page is shown as Chrome draws it, inside Hologram's Browser
+// tab. The rule is keyed to the frame's initiator: no other site's frames change, and no top-level page does. The cost,
+// accepted for this view alone: inside Hologram's panel such a frame has lost the site's clickjacking protection.
+// Hologram's public hosts only; a dev copy adds "localhost" and "127.0.0.1" (see the README). The build refuses them.
+const LIVE_RULE = 4201;
+const HOLOGRAM_HOSTS = ["gethologram.ai", "hologram-technologies.github.io"];
+async function liveView() {
+  await chrome.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: [LIVE_RULE],
+    addRules: [{
+      id: LIVE_RULE, priority: 1,
+      action: { type: "modifyHeaders", responseHeaders: [{ header: "x-frame-options", operation: "remove" }, { header: "content-security-policy", operation: "remove" }] },
+      condition: { resourceTypes: ["sub_frame"], initiatorDomains: HOLOGRAM_HOSTS },
+    }],
+  });
+}
+chrome.runtime.onInstalled.addListener(liveView);
+chrome.runtime.onStartup.addListener(liveView);
+liveView();

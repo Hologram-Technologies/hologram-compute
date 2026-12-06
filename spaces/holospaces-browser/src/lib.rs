@@ -60,6 +60,20 @@ use holospaces::realizations::{address, verify, Holospace, Kappa, Source};
 use holospaces::surface;
 use wasm_bindgen::prelude::*;
 
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console, js_name = error)]
+    fn console_error(text: &str);
+}
+
+/// A panic's message and where it happened, written to the console before the
+/// module aborts (`panic = "abort"`): without it a page sees only
+/// "unreachable executed" and a stack of function numbers.
+#[wasm_bindgen(start)]
+pub fn report_panics() {
+    std::panic::set_hook(Box::new(|info| console_error(&format!("holospaces: {info}"))));
+}
+
 fn js_err<E: core::fmt::Debug>(e: E) -> JsValue {
     JsValue::from_str(&format!("{e:?}"))
 }
