@@ -60,6 +60,20 @@ use holospaces::realizations::{address, verify, Holospace, Kappa, Source};
 use holospaces::surface;
 use wasm_bindgen::prelude::*;
 
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console, js_name = error)]
+    fn console_error(text: &str);
+}
+
+/// A panic's message and where it happened, written to the console before the
+/// module aborts (`panic = "abort"`): without it a page sees only
+/// "unreachable executed" and a stack of function numbers.
+#[wasm_bindgen(start)]
+pub fn report_panics() {
+    std::panic::set_hook(Box::new(|info| console_error(&format!("holospaces: {info}"))));
+}
+
 fn js_err<E: core::fmt::Debug>(e: E) -> JsValue {
     JsValue::from_str(&format!("{e:?}"))
 }
@@ -2232,7 +2246,7 @@ let env = null;
 // its blocks put in the table one after another. The place of b0, or 0.
 export function hx64_install_module(module, memory, table, rd, wr, count) {
   try {
-    if (!env) env = { memory, rd: table.get(rd), wr: table.get(wr) };
+    if (!env) env = { memory, rd: table.get(rd), wr: table.get(wr), table };
     const exports = new WebAssembly.Instance(module, { env }).exports;
     const first = table.grow(count);
     for (let i = 0; i < count; i++) table.set(first + i, exports["b" + i]);
@@ -2246,7 +2260,7 @@ export function hx64_install_module(module, memory, table, rd, wr, count) {
 // `at` is 0, at a new place. The place, or 0.
 export function hx64_install_block(bytes, memory, table, rd, wr, at) {
   try {
-    if (!env) env = { memory, rd: table.get(rd), wr: table.get(wr) };
+    if (!env) env = { memory, rd: table.get(rd), wr: table.get(wr), table };
     const block = new WebAssembly.Instance(new WebAssembly.Module(bytes), { env }).exports.block;
     if (at === 0) at = table.grow(1);
     table.set(at, block);
@@ -2254,6 +2268,25 @@ export function hx64_install_block(bytes, memory, table, rd, wr, at) {
   } catch (e) {
     console.warn("x86-64 compiled blocks are off: a block could not be installed:", e);
     return 0;
+  }
+}
+// Whether compiled blocks go on into one another by tail calls
+// (`return_call_indirect` through the table): only when the page asks
+// (`globalThis.hx64TailCalls`) and the engine takes them (Chrome 112+, Firefox
+// 121+, Safari 18.2+). Not by default: each block's instance then imports the
+// table, and V8 12.4 (Node 22) makes every instance that imports a table cost
+// time and memory in proportion to the table and to the instances already
+// importing it (0.5-2 ms and a copy each, out of memory at 12k instances), which
+// outweighs what the tail calls save. Engines that share a table's dispatch
+// between instances may not; measure there before asking for them.
+export function hx64_tail_calls() {
+  if (!globalThis.hx64TailCalls) return false;
+  try {
+    // (type () -> i32) (table 1 funcref) f0: return_call_indirect 0 0 ; f1: i32.const 7
+    return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127,
+      3, 3, 2, 0, 0, 4, 4, 1, 112, 0, 1, 10, 14, 2, 7, 0, 65, 0, 19, 0, 0, 11, 4, 0, 65, 7, 11]));
+  } catch (e) {
+    return false;
   }
 }
 // The blocks at these places are let go, so their modules can be collected.
@@ -2271,6 +2304,7 @@ extern "C" {
         at: u32,
     ) -> u32;
     fn hx64_clear_blocks(table: &JsValue, places: &[u32]);
+    fn hx64_tail_calls() -> bool;
     fn hx64_install_module(
         module: &JsValue,
         memory: &JsValue,
@@ -2303,6 +2337,8 @@ struct PageBlocks {
     table: JsValue,
     known: std::collections::HashMap<Kappa, u32>,
     free: Vec<u32>,
+    /// The engine takes tail calls ([`hx64_tail_calls`]).
+    tail: bool,
 }
 
 thread_local! {
@@ -2322,6 +2358,10 @@ fn now_ms() -> f64 {
 }
 
 impl x64::BlockHost for PageBlocks {
+    fn tail_calls(&self) -> bool {
+        self.tail
+    }
+
     fn install(&mut self, module: &[u8]) -> Option<u32> {
         let label = address(module);
         if let Some(&at) = self.known.get(&label) {
@@ -2463,17 +2503,34 @@ impl X64Workspace {
     /// way, so a machine whose RAM and disk fill most of it can be suspended.
     /// An exception `emit` throws stops the suspend and is thrown again.
     ///
+    /// `has(label)`, when given, says whether the place the pieces go already
+    /// holds the piece of that label (truthy if it does). A piece it holds is
+    /// not emitted, and a disk block the guest has not written since
+    /// [`resume_lazy`] is named from its label alone, never fetched through
+    /// the `disk` function given there: a page that keeps every piece of the
+    /// manifest it resumed from suspends without reading the disk. The
+    /// manifest is the same bytes with or without `has`. An exception `has`
+    /// throws stops the suspend and is thrown again.
+    ///
     /// [`suspend_named`]: X64Workspace::suspend_named
+    /// [`resume_lazy`]: X64Workspace::resume_lazy
     #[wasm_bindgen(js_name = suspendNamedTo)]
-    pub fn suspend_named_to(&mut self, emit: js_sys::Function) -> Result<Vec<u8>, JsValue> {
+    pub fn suspend_named_to(
+        &mut self,
+        emit: js_sys::Function,
+        has: Option<js_sys::Function>,
+    ) -> Result<Vec<u8>, JsValue> {
         if !self.cpu.materialize() {
             return Err(JsValue::from_str(
                 "the machine's RAM could not all be fetched",
             ));
         }
         let mut to = Emit { emit, thrown: None };
-        let out = self.cpu.suspend_named_to(|k, bytes| to.emit(k, bytes));
-        if let Some(e) = to.thrown {
+        let mut held = Has { has, thrown: None };
+        let out = self
+            .cpu
+            .suspend_named_missing_to(|k, bytes| to.emit(k, bytes), |k| held.has(k));
+        if let Some(e) = to.thrown.or(held.thrown) {
             return Err(e);
         }
         out.map_err(js_err)
@@ -2991,6 +3048,7 @@ impl X64Workspace {
             table: wasm_bindgen::function_table(),
             known: std::collections::HashMap::new(),
             free: Vec::new(),
+            tail: hx64_tail_calls(),
         })));
     }
 
@@ -3151,7 +3209,7 @@ impl X64Workspace {
              \"moduleBytes\":{},\"refused\":{},\"codeChanged\":{},\"roomShort\":{},\
              \"fetchMiss\":{},\"reads\":{},\"writes\":{},\"refusedAccesses\":{},\
              \"rechecks\":{},\"blockInsns\":{},\"insns\":{},\"installs\":{},\"installMs\":{:.3},\
-             \"exitsSamePage\":{},\"exitsCompiled\":{},\"exitsOther\":{},\"pages\":{},\"flushes\":{},             \"chainMisses\":{:?},\"roomZero\":{}}}",
+             \"exitsSamePage\":{},\"exitsCompiled\":{},\"exitsOther\":{},\"pages\":{},\"flushes\":{},             \"chainMisses\":{:?},\"roomZero\":{},\"chains\":{},\"tails\":{}}}",
             s.runs,
             s.empty_runs,
             s.stopped_early,
@@ -3175,7 +3233,9 @@ impl X64Workspace {
             s.pages,
             s.flushes,
             s.chain_misses,
-            s.room_zero
+            s.room_zero,
+            s.chains,
+            s.tails
         )
     }
 
@@ -3520,6 +3580,34 @@ impl Emit {
             ));
         }
         Ok(())
+    }
+}
+
+/// The page's `has(label)`, if it gave one, and what it threw. Once it has
+/// thrown it is taken to hold everything, so the suspend, which is refused,
+/// reads and emits nothing more on the way.
+struct Has {
+    has: Option<js_sys::Function>,
+    thrown: Option<JsValue>,
+}
+// SAFETY: wasm32 here is single-threaded; nothing here crosses a thread.
+unsafe impl Send for Has {}
+
+impl Has {
+    fn has(&mut self, k: &hologram_space::KappaLabel71) -> bool {
+        let Some(has) = self.has.as_ref() else {
+            return false;
+        };
+        if self.thrown.is_some() {
+            return true;
+        }
+        match has.call1(&JsValue::NULL, &JsValue::from_str(k.as_str())) {
+            Ok(v) => v.is_truthy(),
+            Err(e) => {
+                self.thrown = Some(e);
+                true
+            }
+        }
     }
 }
 
