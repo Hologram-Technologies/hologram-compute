@@ -9574,9 +9574,35 @@ impl Cpu {
         F: FnMut(&hologram_space::KappaLabel71, &[u8]) -> Result<(), hologram_space::StoreError>
             + Send,
     {
+        self.suspend_named_missing_to(emit, |_| false)
+    }
+
+    /// [`Cpu::suspend_named_to`] toward a place that already holds some
+    /// pieces: `held(name)` says whether it holds the piece of that name. A
+    /// piece it holds is not handed to `emit`, and a disk block the guest has
+    /// not written since the disk was named (a machine resumed by name: every
+    /// block it has not written) is named from its name alone, so its bytes
+    /// are never fetched. The manifest is [`Cpu::suspend_named_to`]'s, byte
+    /// for byte; `emit` sees exactly the pieces of that suspend `held` denies,
+    /// each once, in the same order.
+    ///
+    /// # Errors
+    ///
+    /// What `emit` returned, if it failed.
+    pub fn suspend_named_missing_to<F, H>(
+        &mut self,
+        emit: F,
+        held: H,
+    ) -> Result<Vec<u8>, hologram_space::StoreError>
+    where
+        F: FnMut(&hologram_space::KappaLabel71, &[u8]) -> Result<(), hologram_space::StoreError>
+            + Send,
+        H: FnMut(&hologram_space::KappaLabel71) -> bool + Send,
+    {
         let sink = Sink {
             seen: spin::Mutex::new(alloc::collections::BTreeSet::new()),
             emit: spin::Mutex::new(emit),
+            held: spin::Mutex::new(held),
         };
         self.pc_name_disks(&sink)?;
         self.suspend_into(&sink)
@@ -9705,15 +9731,20 @@ impl Cpu {
 }
 
 /// A store that keeps nothing: each piece put in it the first time is handed
-/// to `emit`, and only its name is remembered ([`Cpu::suspend_named_to`]).
-struct Sink<F> {
+/// to `emit`, unless `held` says the place it goes holds it already, and only
+/// its name is remembered ([`Cpu::suspend_named_missing_to`]). It contains
+/// what it was given and what `held` holds, so a named disk block either
+/// holds is not read to be named.
+struct Sink<F, H> {
     seen: spin::Mutex<alloc::collections::BTreeSet<[u8; 32]>>,
     emit: spin::Mutex<F>,
+    held: spin::Mutex<H>,
 }
 
-impl<F> hologram_space::KappaStore for Sink<F>
+impl<F, H> hologram_space::KappaStore for Sink<F, H>
 where
     F: FnMut(&hologram_space::KappaLabel71, &[u8]) -> Result<(), hologram_space::StoreError> + Send,
+    H: FnMut(&hologram_space::KappaLabel71) -> bool + Send,
 {
     fn put(
         &self,
@@ -9726,7 +9757,7 @@ where
         let k = hologram_space::kappa::address_bytes(bytes);
         let digest = hologram_space::piece::blake3_digest(&k)
             .map_err(|_| hologram_space::StoreError::UnknownAxis)?;
-        if self.seen.lock().insert(digest) {
+        if self.seen.lock().insert(digest) && !(self.held.lock())(&k) {
             (self.emit.lock())(&k, bytes)?;
         }
         Ok(k)
@@ -9739,6 +9770,7 @@ where
     }
     fn contains(&self, kappa: &hologram_space::KappaLabel71) -> bool {
         hologram_space::piece::blake3_digest(kappa).is_ok_and(|d| self.seen.lock().contains(&d))
+            || (self.held.lock())(kappa)
     }
     fn pin(&self, _kappa: &hologram_space::KappaLabel71) -> Result<(), hologram_space::StoreError> {
         Ok(())
@@ -10802,6 +10834,297 @@ mod tests {
         }
         let resumed = Cpu::resume_from(&manifest, Box::new(fresh)).expect("resumes");
         assert_eq!(resumed.snapshot(), cpu.snapshot());
+    }
+
+    /// A store over a [`hologram_space::MemKappaStore`] that counts each read
+    /// of a name in `watch`: the disk fetch of a machine resumed by name.
+    struct Counted {
+        inner: hologram_space::MemKappaStore,
+        watch: alloc::collections::BTreeSet<hologram_space::KappaLabel71>,
+        reads: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    }
+
+    impl hologram_space::KappaStore for Counted {
+        fn put(
+            &self,
+            a: &str,
+            b: &[u8],
+        ) -> Result<hologram_space::KappaLabel71, hologram_space::StoreError> {
+            self.inner.put(a, b)
+        }
+        fn get(
+            &self,
+            k: &hologram_space::KappaLabel71,
+        ) -> Result<Option<hologram_space::Bytes>, hologram_space::StoreError> {
+            if self.watch.contains(k) {
+                self.reads
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            self.inner.get(k)
+        }
+        fn contains(&self, k: &hologram_space::KappaLabel71) -> bool {
+            self.inner.contains(k)
+        }
+        fn pin(&self, k: &hologram_space::KappaLabel71) -> Result<(), hologram_space::StoreError> {
+            self.inner.pin(k)
+        }
+        fn unpin(
+            &self,
+            k: &hologram_space::KappaLabel71,
+        ) -> Result<(), hologram_space::StoreError> {
+            self.inner.unpin(k)
+        }
+        fn iterate(&self) -> Vec<hologram_space::KappaLabel71> {
+            self.inner.iterate()
+        }
+        fn pinned_roots(&self) -> Vec<hologram_space::KappaLabel71> {
+            self.inner.pinned_roots()
+        }
+        fn approximate_count(&self) -> usize {
+            self.inner.approximate_count()
+        }
+        fn approximate_bytes(&self) -> u64 {
+            self.inner.approximate_bytes()
+        }
+    }
+
+    /// RAM pages of a machine resumed by name, from a store.
+    struct StorePages(hologram_space::MemKappaStore);
+
+    impl PageSource for StorePages {
+        fn page(&mut self, _index: u64, digest: &[u8; 32]) -> Option<Vec<u8>> {
+            use hologram_space::KappaStore;
+            self.0
+                .get(&hologram_space::piece::blake3_kappa(digest))
+                .ok()
+                .flatten()
+                .map(|b| b.as_ref().to_vec())
+        }
+    }
+
+    /// A store holding every piece of the manifest `cpu` suspends to.
+    fn holding(cpu: &Cpu) -> (Vec<u8>, hologram_space::MemKappaStore) {
+        let store = hologram_space::MemKappaStore::new();
+        let manifest = cpu.suspend_into(&store).expect("suspends");
+        (manifest, store)
+    }
+
+    /// The machine `manifest` names, resumed by name over `held`'s pieces,
+    /// after it runs, reads one block and writes three (a named block, one of
+    /// zeros, and one beyond what it held), with what its disk fetch read of
+    /// the blocks it named counted.
+    fn resumed_and_changed(
+        manifest: &[u8],
+        held: impl Fn() -> hologram_space::MemKappaStore,
+    ) -> (Cpu, std::sync::Arc<std::sync::atomic::AtomicU64>) {
+        let named = Cpu::resume_lazy(manifest, Box::new(held()), Box::new(StorePages(held())))
+            .expect("resumes")
+            .disk_block_names();
+        let reads = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let store = Counted {
+            inner: held(),
+            watch: named
+                .iter()
+                .map(|(_, d)| hologram_space::piece::blake3_kappa(d))
+                .collect(),
+            reads: reads.clone(),
+        };
+        let mut cpu = Cpu::resume_lazy(manifest, Box::new(store), Box::new(StorePages(held())))
+            .expect("resumes");
+        let _ = cpu.run(1500);
+        cpu.load_at(0x30_0000, b"a page written after the resume");
+        let disk = &mut cpu.sys_mut().virtio.as_mut().expect("a disk").disk;
+        let mut sector = [0u8; 512];
+        disk.read_into(20 * 4096, &mut sector);
+        disk.write_from(2 * 4096 + 7, b"written after the resume");
+        disk.write_from(5 * 4096 + 900, b"into zeros after the resume");
+        disk.write_from(30 * 4096, b"a block it did not hold");
+        assert!(cpu.materialize());
+        (cpu, reads)
+    }
+
+    #[test]
+    fn a_machine_resumed_by_name_suspends_without_reading_its_unread_blocks() {
+        use hologram_space::KappaStore;
+        use std::sync::atomic::Ordering;
+        let img = image(48 * 4096 + 700);
+        let (_, mut booted) = the_two_disks(&img);
+        for p in 0..24u64 {
+            booted.load_at(0x10_0000 + p * 4096, &(p + 1).to_le_bytes());
+        }
+        let (manifest, _) = holding(&booted);
+        let held = || holding(&booted).1;
+
+        // Today's suspend: every block is read to be named.
+        let (mut before, reads) = resumed_and_changed(&manifest, held);
+        let unread = before.disk_block_names();
+        assert!(unread.len() > 30, "{} blocks never written", unread.len());
+        let reads_then = reads.load(Ordering::Relaxed);
+        let mut all = Vec::new();
+        let expected = before
+            .suspend_named_to(|k, b| {
+                all.push((*k, b.to_vec()));
+                Ok(())
+            })
+            .expect("suspends");
+        let distinct: alloc::collections::BTreeSet<_> = unread.iter().map(|(_, d)| d).collect();
+        assert_eq!(
+            reads.load(Ordering::Relaxed) - reads_then,
+            distinct.len() as u64,
+            "today's suspend reads every unread block"
+        );
+
+        // Toward a place that holds what the machine resumed from: no block
+        // it never wrote is read, and the manifest is the same bytes.
+        let (mut after, reads) = resumed_and_changed(&manifest, held);
+        assert_eq!(after.disk_block_names(), unread);
+        let reads_then = reads.load(Ordering::Relaxed);
+        let there = held();
+        let mut emitted = Vec::new();
+        let named = after
+            .suspend_named_missing_to(
+                |k, b| {
+                    emitted.push((*k, b.to_vec()));
+                    Ok(())
+                },
+                |k| there.contains(k),
+            )
+            .expect("suspends");
+        assert_eq!(reads.load(Ordering::Relaxed), reads_then, "no block read");
+        assert_eq!(named, expected, "the same manifest, byte for byte");
+        // Exactly the pieces of today's suspend the place lacked, in its order.
+        let lacked: Vec<_> = all.iter().filter(|(k, _)| !there.contains(k)).collect();
+        assert!(!lacked.is_empty() && lacked.len() < all.len());
+        assert!(lacked
+            .iter()
+            .map(|p| (&p.0, &p.1))
+            .eq(emitted.iter().map(|p| (&p.0, &p.1))));
+        for (_, d) in &unread {
+            let k = hologram_space::piece::blake3_kappa(d);
+            assert!(
+                emitted.iter().all(|(e, _)| *e != k),
+                "an unread block emitted"
+            );
+        }
+
+        // What the place then holds resumes the machine, whole and by name.
+        for (_, b) in &emitted {
+            there.put("blake3", b).expect("puts");
+        }
+        let whole = before.snapshot();
+        assert!(
+            after.snapshot() == whole,
+            "the two suspended the same machine"
+        );
+        let mut resumed = Cpu::resume_from(&named, Box::new(there)).expect("resumes");
+        assert!(resumed.snapshot() == whole, "resumed whole: the machine");
+        let mut lazy = Cpu::resume_lazy(
+            &named,
+            Box::new(held_with(&held, &emitted)),
+            Box::new(StorePages(held_with(&held, &emitted))),
+        )
+        .expect("resumes by name");
+        assert!(lazy.materialize());
+        // A lazy resume flushes its TLB; with the eager one's flushed, the same.
+        resumed.flush_tlb();
+        assert!(
+            lazy.snapshot() == resumed.snapshot(),
+            "resumed by name: the machine"
+        );
+        // Nothing held: every piece emitted, as today.
+        let mut every = Vec::new();
+        after
+            .suspend_named_missing_to(
+                |k, _| {
+                    every.push(*k);
+                    Ok(())
+                },
+                |_| false,
+            )
+            .expect("suspends");
+        assert!(every.iter().eq(all.iter().map(|(k, _)| k)));
+    }
+
+    /// How long a named suspend of a machine resumed by name takes, today's
+    /// and toward a place that holds what it resumed from: 64 MiB of RAM and
+    /// a 256 MiB disk of distinct blocks, none of them written since. Prints
+    /// both, with how many blocks each read.
+    #[test]
+    #[ignore = "a timing, best run with --release"]
+    fn a_named_suspend_of_a_large_disk_resumed_by_name_is_quick() {
+        use hologram_space::KappaStore;
+        use std::sync::atomic::Ordering;
+        let mut booted = Cpu::new(64 << 20);
+        booted.attach_disk_image(Box::new(image(256 << 20)));
+        for p in 0..4096u64 {
+            booted.load_at(0x10_0000 + p * 4096, &(p + 1).to_le_bytes());
+        }
+        let (manifest, _) = holding(&booted);
+        let held = || holding(&booted).1;
+        let resumed = || {
+            let named = Cpu::resume_lazy(&manifest, Box::new(held()), Box::new(StorePages(held())))
+                .expect("resumes")
+                .disk_block_names();
+            let reads = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let store = Counted {
+                inner: held(),
+                watch: named
+                    .iter()
+                    .map(|(_, d)| hologram_space::piece::blake3_kappa(d))
+                    .collect(),
+                reads: reads.clone(),
+            };
+            let mut cpu =
+                Cpu::resume_lazy(&manifest, Box::new(store), Box::new(StorePages(held())))
+                    .expect("resumes");
+            assert!(cpu.materialize());
+            (cpu, reads, named.len())
+        };
+        let (mut before, reads, blocks) = resumed();
+        let (mut emitted, t) = (0u64, std::time::Instant::now());
+        let expected = before
+            .suspend_named_to(|_, _| {
+                emitted += 1;
+                Ok(())
+            })
+            .expect("suspends");
+        let today = t.elapsed();
+        eprintln!(
+            "today: {today:?}, {} of {blocks} blocks read, {emitted} pieces emitted",
+            reads.load(Ordering::Relaxed)
+        );
+        let (mut after, reads, _) = resumed();
+        let there = held();
+        let (mut emitted, t) = (0u64, std::time::Instant::now());
+        let named = after
+            .suspend_named_missing_to(
+                |_, _| {
+                    emitted += 1;
+                    Ok(())
+                },
+                |k| there.contains(k),
+            )
+            .expect("suspends");
+        let now = t.elapsed();
+        eprintln!(
+            "held: {now:?}, {} of {blocks} blocks read, {emitted} pieces emitted",
+            reads.load(Ordering::Relaxed)
+        );
+        assert_eq!(named, expected);
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+    }
+
+    /// `held()` and the pieces `emitted`.
+    fn held_with(
+        held: &impl Fn() -> hologram_space::MemKappaStore,
+        emitted: &[(hologram_space::KappaLabel71, Vec<u8>)],
+    ) -> hologram_space::MemKappaStore {
+        use hologram_space::KappaStore;
+        let store = held();
+        for (_, b) in emitted {
+            store.put("blake3", b).expect("puts");
+        }
+        store
     }
 
     #[test]
