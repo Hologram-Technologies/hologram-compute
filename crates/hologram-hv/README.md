@@ -5,17 +5,18 @@ Hologram's native machine: the pinned Debian on the computer's own hypervisor, w
 ## Use
 
 ```rust
-use hologram_hv::{kvm::{import, KvmMachine}, Config, Machine};
+use hologram_hv::{kvm::{import, native::NativeMachine}, Config, Machine, Window};
 
-let (base_k, base) = import(store, vmlinuz, agent, modules_dir, disk)?;     // once
-let mut m = KvmMachine::boot(Config { store: store.into(), ..Config::default() }, &base)?;
-let out = m.run("uname -a", Duration::from_secs(10))?;                       // through the guest agent
-m.write_file("notes.txt", b"hello")?;                                          // /workspace
-let (snapshot, stats) = m.sleep()?;                                            // one κ
-let mut m = KvmMachine::wake(cfg, &snapshot, disk)?;                           // pages arrive on first touch
+let (base_k, base) = import(store, vmlinuz, agent, modules_dir, disk)?;   // once per base
+let mut m = NativeMachine::new(Config { store: store.into(), ..Config::default() }, base);
+m.write_file(Window::Own, "notes.txt", b"hello")?;                          // asleep: answered, no wake
+let out = m.run(Window::Own, "uname -a", "/workspace", timeout)?;           // wakes first, then runs
+let id = m.listen(Window::Own, Box::new(|bytes| { /* to the page's channel */ }))?;
+let slept = m.sleep(Window::Own)?;                                           // Slept { label, stats }
+let woke = m.wake(Window::Own, Some(published_label))?;                      // Woke { restored, ms }
 ```
 
-`policy::engine(hypervisor_present, person_allowed)` decides native or emulator. Every `Machine` call is first put to the model (`policy::allowed`), and state changes follow `policy::next`.
+The handle mirrors the desktop app's `machine` plugin one to one: `wake`, `run` (stdout, stderr and exit code apart, in a working directory), `type_keys`, `console`/`listen`/`unlisten`, `read_file`/`write_file`, `sleep` and `stop`. Every call names its window and is put to the model first (`policy::answer`). Only Hologram's own window is granted (`policy::granted`, from which the plugin's capability file is generated). A call to a sleeping machine is answered, never refused: files from the workspace kept at sleep, run and type after a wake. A refusal's name on the page is `MachineError::code()`: `machine.grant`, `machine.busy` (waking or sleeping), `machine.call`, or `machine.failed`. `policy::engine(app, hypervisor, allowed)` decides native or the tab's emulator.
 
 ## Layout
 

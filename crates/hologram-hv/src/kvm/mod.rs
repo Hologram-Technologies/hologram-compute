@@ -7,6 +7,7 @@
 //! the device thread, the only thread allowed sockets.
 
 pub mod mem;
+pub mod native;
 pub mod seccomp;
 pub mod vcpu;
 
@@ -32,9 +33,9 @@ use crate::boot;
 use crate::disk::KappaDisk;
 use crate::kappa::{self, Manifest, Reader};
 use crate::layout::{self, Slot, PAGE};
-use crate::machine::{Base, Config, Lifecycle, Machine, MachineError, Output, Snapshot, Stats};
+use crate::machine::{Base, Config, Lifecycle, MachineError, Output, Snapshot, Stats};
 use crate::pack::PackStore;
-use crate::policy::{Call, Event, State};
+use crate::policy::Event;
 use crate::virtio::blk::Blk;
 use crate::virtio::fs::{Workspace, P9};
 use crate::virtio::net::{Net, PolicyEgress};
@@ -323,10 +324,14 @@ impl KvmMachine {
             Mutex::new(Transport::new(Box::new(Vsock::new(vsock.clone())))),
         ];
         let mut serial = Serial::new();
-        if cfg.echo_console {
-            serial.set_sink(Box::new(|b| {
-                use std::io::Write;
-                let _ = std::io::stderr().write_all(b);
+        {
+            let (echo, listeners) = (cfg.echo_console, cfg.listeners.clone());
+            serial.set_sink(Box::new(move |b| {
+                if echo {
+                    use std::io::Write;
+                    let _ = std::io::stderr().write_all(b);
+                }
+                listeners.call(b);
             }));
         }
         let bus = Arc::new(Bus {
@@ -418,7 +423,7 @@ impl KvmMachine {
                 return Err(MachineError::Host(self.why()));
             }
             if let Some(mut s) = self.vsock.connect(agent_proto::PORT) {
-                if agent_proto::call(&mut s, "", Duration::from_millis(500)).is_some() {
+                if agent_proto::call(&mut s, "", "", Duration::from_millis(500)).is_some() {
                     self.agent = Some(s);
                     self.ready_after = t0.elapsed();
                     self.life.on(Event::Ready);
@@ -907,13 +912,18 @@ fn device_loop(bus: &Bus) {
     }
 }
 
-impl Machine for KvmMachine {
-    fn state(&self) -> State {
-        self.life.state()
-    }
-
-    fn run(&mut self, cmd: &str, timeout: Duration) -> Result<Output, MachineError> {
-        self.life.check(Call::Run)?;
+impl KvmMachine {
+    /// Run `cmd` in `cwd` through the guest agent.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError::Agent`] when the agent does not answer.
+    pub fn run_cmd(
+        &mut self,
+        cmd: &str,
+        cwd: &str,
+        timeout: Duration,
+    ) -> Result<Output, MachineError> {
         if self.agent.is_none() {
             self.agent = self.vsock.connect(agent_proto::PORT);
         }
@@ -921,7 +931,7 @@ impl Machine for KvmMachine {
             .agent
             .as_mut()
             .ok_or_else(|| MachineError::Agent("no stream".into()))?;
-        match agent_proto::call(s, cmd, timeout) {
+        match agent_proto::call(s, cmd, cwd, timeout) {
             Some(o) => Ok(o),
             None => {
                 self.agent = None;
@@ -930,8 +940,8 @@ impl Machine for KvmMachine {
         }
     }
 
-    fn type_input(&mut self, bytes: &[u8]) -> Result<(), MachineError> {
-        self.life.check(Call::Type)?;
+    /// Type into the serial console.
+    pub fn type_bytes(&self, bytes: &[u8]) {
         let rose = self
             .bus
             .serial
@@ -941,38 +951,30 @@ impl Machine for KvmMachine {
         if rose {
             let _ = self.bus.com1.write(1);
         }
-        Ok(())
     }
 
-    fn console(&self) -> Result<Vec<u8>, MachineError> {
-        self.life.check(Call::Console)?;
-        Ok(self
-            .bus
+    /// The console's recent output.
+    #[must_use]
+    pub fn console_tail(&self) -> Vec<u8> {
+        self.bus
             .serial
             .lock()
             .map(|s| s.tail.iter().copied().collect())
-            .unwrap_or_default())
+            .unwrap_or_default()
     }
 
-    fn read_file(&self, path: &str) -> Result<Option<Vec<u8>>, MachineError> {
-        self.life.check(Call::Files)?;
-        Ok(self
-            .workspace
-            .lock()
-            .ok()
-            .and_then(|w| w.read_path(path).map(<[u8]>::to_vec)))
+    /// The workspace.
+    #[must_use]
+    pub fn workspace(&self) -> Workspace {
+        self.workspace.clone()
     }
 
-    fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), MachineError> {
-        self.life.check(Call::Files)?;
-        if let Ok(mut w) = self.workspace.lock() {
-            w.write_path(path, data);
-        }
-        Ok(())
-    }
-
-    fn sleep(&mut self) -> Result<(Snapshot, Stats), MachineError> {
-        self.life.check(Call::Sleep)?;
+    /// Sleep now (the caller has asked the model).
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    pub fn sleep_now(&mut self) -> Result<(Snapshot, Stats), MachineError> {
         self.life.on(Event::Sleep);
         let r = self.sleep_inner();
         if r.is_err() {
@@ -981,11 +983,19 @@ impl Machine for KvmMachine {
         r
     }
 
-    fn stop(&mut self) {
-        // The model allows stopping an awake (or asleep) machine, never one waking or sleeping.
-        if self.life.check(Call::Stop).is_ok() {
-            self.halt_threads();
+    /// Replace the workspace with one saved in the emulator's encoding (written while asleep).
+    pub fn adopt_workspace(&self, saved: &[u8]) {
+        if let (Some(fs), Ok(mut w)) = (
+            hologram_emulator::emulator::ninep::from_snapshot(saved),
+            self.workspace.lock(),
+        ) {
+            *w = fs;
         }
+    }
+
+    /// Power off now, keeping nothing.
+    pub fn power_off(&mut self) {
+        self.halt_threads();
     }
 }
 
@@ -1251,6 +1261,38 @@ pub fn import(
         .map_err(store_err("base"))?;
     store.flush().map_err(store_err("flush"))?;
     Ok((bk, base))
+}
+
+/// The workspace a sleeping machine holds, in the emulator's encoding, read from its manifest.
+///
+/// # Errors
+///
+/// [`MachineError::Store`].
+pub fn workspace_of(store_dir: &Path, snapshot: &Snapshot) -> Result<Vec<u8>, MachineError> {
+    let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
+    let bytes = match store.read_locator(snapshot) {
+        Some((m, _, _)) => m,
+        None => store
+            .get(snapshot)
+            .map_err(store_err("manifest"))?
+            .ok_or_else(|| MachineError::Store("manifest not in the store".into()))?
+            .to_vec(),
+    };
+    if hologram_space::kappa::address_bytes(&bytes) != *snapshot {
+        return Err(MachineError::Store(
+            "the manifest is not what its name names".into(),
+        ));
+    }
+    let man = Manifest::decode(&bytes).map_err(store_err("manifest"))?;
+    let bad = || MachineError::Store("device state".into());
+    let mut r = Reader::new(&man.devices);
+    Serial::new().restore(&mut r).ok_or_else(bad)?;
+    Transport::device_state(&mut r).ok_or_else(bad)?; // virtio-blk
+    let p9 = Transport::device_state(&mut r).ok_or_else(bad)?;
+    let mut r = Reader::new(p9);
+    let n = r.u32().map_err(|_| bad())? as usize;
+    r.take(12 * n).map_err(|_| bad())?;
+    Ok(r.take(p9.len() - 4 - 12 * n).map_err(|_| bad())?.to_vec())
 }
 
 /// The base record named `k`.

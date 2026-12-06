@@ -221,35 +221,46 @@ mod linux {
         }
     }
 
+    fn read_field(conn: &mut File) -> Option<Vec<u8>> {
+        let mut h = [0u8; 4];
+        conn.read_exact(&mut h).ok()?;
+        let mut v = vec![0u8; u32::from_le_bytes(h) as usize];
+        conn.read_exact(&mut v).ok()?;
+        Some(v)
+    }
+
+    /// Protocol 2: a request is the working directory then the command, each a `u32` length and
+    /// its bytes (an empty command is a ping); the answer is the `i32` status, then standard
+    /// output and standard error, each a `u32` length and its bytes.
     fn handle(mut conn: File) {
         loop {
-            let mut h = [0u8; 4];
-            if conn.read_exact(&mut h).is_err() {
+            let (Some(cwd), Some(cmd)) = (read_field(&mut conn), read_field(&mut conn)) else {
                 return;
-            }
-            let len = u32::from_le_bytes(h) as usize;
-            let mut cmd = vec![0u8; len];
-            if conn.read_exact(&mut cmd).is_err() {
-                return;
-            }
-            let (status, out) = if len == 0 {
-                (0, Vec::new())
+            };
+            let (status, out, err) = if cmd.is_empty() {
+                (0, Vec::new(), Vec::new())
             } else {
-                run(&String::from_utf8_lossy(&cmd))
+                run(
+                    &String::from_utf8_lossy(&cmd),
+                    &String::from_utf8_lossy(&cwd),
+                )
             };
             let mut reply = status.to_le_bytes().to_vec();
-            reply.extend_from_slice(&(out.len() as u32).to_le_bytes());
-            reply.extend_from_slice(&out);
+            for part in [&out, &err] {
+                reply.extend_from_slice(&(part.len() as u32).to_le_bytes());
+                reply.extend_from_slice(part);
+            }
             if conn.write_all(&reply).is_err() {
                 return;
             }
         }
     }
 
-    fn run(cmd: &str) -> (i32, Vec<u8>) {
+    fn run(cmd: &str, cwd: &str) -> (i32, Vec<u8>, Vec<u8>) {
+        let cwd = if cwd.is_empty() { "/root" } else { cwd };
         let r = Command::new("/bin/sh")
             .arg("-c")
-            .arg(format!("exec 2>&1\n{cmd}"))
+            .arg(cmd)
             .env_clear()
             .env(
                 "PATH",
@@ -258,7 +269,7 @@ mod linux {
             .env("HOME", "/root")
             .env("LANG", "C.UTF-8")
             .env("TERM", "dumb")
-            .current_dir("/root")
+            .current_dir(cwd)
             .stdin(Stdio::null())
             .output();
         match r {
@@ -268,9 +279,9 @@ mod linux {
                     .status
                     .code()
                     .unwrap_or_else(|| 128 + o.status.signal().unwrap_or(0));
-                (status, o.stdout)
+                (status, o.stdout, o.stderr)
             }
-            Err(e) => (127, e.to_string().into_bytes()),
+            Err(e) => (127, Vec::new(), e.to_string().into_bytes()),
         }
     }
 }

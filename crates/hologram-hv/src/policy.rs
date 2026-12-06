@@ -4,10 +4,14 @@
 //! names the model's numbers.
 //!
 //! What the proofs hold (each a kernel-checked theorem):
-//! - `nativeNeedsBoth`: the hypervisor engine is chosen only when a hypervisor is present and the
-//!   person allowed it.
-//! - `workNeedsAwake`, `wakeNeedsAsleep`: run, type, files and sleep are allowed only while
-//!   awake; wake only while asleep.
+//! - `nativeNeedsAll`: the hypervisor engine is chosen only inside the desktop app, where a
+//!   hypervisor is present and the person allowed it.
+//! - `otherWindowRefused`, `grantOwnWindowOnly`, `grantAgreesWithAnswer`: only Hologram's own
+//!   window is granted the machine's calls, and the grant and the per-call answer agree.
+//! - `asleepNeverRefused`, `wakeFirstOnlyAsleep`: a call to a sleeping machine is answered, never
+//!   refused: files directly, run and type after a wake.
+//! - `workNeedsAwake`, `busyOnlyInTransition`: run and type go through only while awake, and a
+//!   call is turned away only while the machine is waking or sleeping.
 //! - `statesClosed`, `awakeOnlyFromWaking`: the lifecycle never leaves its four states, and
 //!   reaches awake only from waking.
 //! - `egressNeedsListing`, `privateRefused`, `v6NeedsGlobal`: traffic leaves only for a listed
@@ -26,10 +30,11 @@ pub enum Engine {
     Emulator,
 }
 
-/// `hvEngine`: native only where a hypervisor is present and the person allowed it.
+/// `hvEngine`: native only in the desktop app, where a hypervisor is present and the person
+/// allowed it.
 #[must_use]
-pub fn engine(hypervisor: bool, permitted: bool) -> Engine {
-    match hv_engine::run(u64::from(hypervisor), u64::from(permitted)) {
+pub fn engine(app: bool, hypervisor: bool, permitted: bool) -> Engine {
+    match hv_engine::run(u64::from(app), u64::from(hypervisor), u64::from(permitted)) {
         0 => Engine::Native,
         _ => Engine::Emulator,
     }
@@ -93,10 +98,68 @@ pub enum Event {
     Failed = 4,
 }
 
-/// `hvCall`: whether the host may make `call` while the machine is in `state`.
+/// Which window calls: Hologram's own, or any other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Window {
+    /// Hologram's own window.
+    Own,
+    /// Any other window (an app's, a remote page's).
+    Other,
+}
+
+impl Window {
+    fn word(self) -> u64 {
+        match self {
+            Self::Own => 0,
+            Self::Other => 1,
+        }
+    }
+}
+
+/// The model's answer to a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Go ahead.
+    Allow,
+    /// The machine is waking or sleeping: ask again when it is done.
+    Busy,
+    /// Not a call the machine has.
+    Unknown,
+    /// This window is not granted the machine.
+    NoGrant,
+    /// The machine is asleep: wake it, then make the call.
+    WakeFirst,
+}
+
+impl Answer {
+    /// The refusal's name on the page (`machine.*`), or `None` when the call proceeds.
+    #[must_use]
+    pub fn code(self) -> Option<&'static str> {
+        match self {
+            Self::Allow | Self::WakeFirst => None,
+            Self::Busy => Some("machine.busy"),
+            Self::Unknown => Some("machine.call"),
+            Self::NoGrant => Some("machine.grant"),
+        }
+    }
+}
+
+/// `hvCall`: the answer to `call` from `window` while the machine is in `state`.
 #[must_use]
-pub fn allowed(state: State, call: Call) -> bool {
-    hv_call::run(state as u64, call as u64) == 0
+pub fn answer(window: Window, state: State, call: Call) -> Answer {
+    match hv_call::run(window.word(), state as u64, call as u64) {
+        0 => Answer::Allow,
+        1 => Answer::Busy,
+        3 => Answer::NoGrant,
+        4 => Answer::WakeFirst,
+        _ => Answer::Unknown,
+    }
+}
+
+/// `hvGrant`: whether `window` is granted `call` at all (what a Tauri capability file lists).
+#[must_use]
+pub fn granted(window: Window, call: Call) -> bool {
+    hv_grant::run(window.word(), call as u64)
 }
 
 /// `hvNext`: the state after `event`.
@@ -176,16 +239,32 @@ mod tests {
 
     #[test]
     fn the_projected_words_answer_as_proved() {
-        assert_eq!(engine(true, true), Engine::Native);
-        assert_eq!(engine(true, false), Engine::Emulator);
-        assert_eq!(engine(false, true), Engine::Emulator);
+        assert_eq!(engine(true, true, true), Engine::Native);
+        assert_eq!(engine(false, true, true), Engine::Emulator);
+        assert_eq!(engine(true, true, false), Engine::Emulator);
+        assert_eq!(engine(true, false, true), Engine::Emulator);
 
-        assert!(allowed(State::Asleep, Call::Wake));
-        assert!(!allowed(State::Awake, Call::Wake));
-        assert!(allowed(State::Awake, Call::Run));
-        assert!(!allowed(State::Waking, Call::Run));
-        assert!(allowed(State::Waking, Call::Console));
-        assert!(!allowed(State::Sleeping, Call::Stop));
+        use Call::*;
+        for c in [Wake, Sleep, Run, Type, Console, Files, Stop] {
+            assert_eq!(answer(Window::Other, State::Awake, c), Answer::NoGrant);
+            assert!(!granted(Window::Other, c));
+            assert!(granted(Window::Own, c));
+            // A sleeping machine answers every call.
+            assert!(
+                matches!(
+                    answer(Window::Own, State::Asleep, c),
+                    Answer::Allow | Answer::WakeFirst
+                ),
+                "{c:?}"
+            );
+        }
+        assert_eq!(answer(Window::Own, State::Asleep, Run), Answer::WakeFirst);
+        assert_eq!(answer(Window::Own, State::Asleep, Files), Answer::Allow);
+        assert_eq!(answer(Window::Own, State::Awake, Run), Answer::Allow);
+        assert_eq!(answer(Window::Own, State::Waking, Run), Answer::Busy);
+        assert_eq!(answer(Window::Own, State::Sleeping, Files), Answer::Busy);
+        assert_eq!(answer(Window::Own, State::Waking, Console), Answer::Allow);
+        assert_eq!(Answer::Busy.code(), Some("machine.busy"));
 
         let mut s = State::Asleep;
         for e in [Event::Wake, Event::Ready, Event::Sleep, Event::Slept] {

@@ -474,6 +474,14 @@ impl Transport {
         o
     }
 
+    /// Step over one saved transport in `r` and return its device's own state.
+    pub fn device_state<'a>(r: &mut crate::kappa::Reader<'a>) -> Option<&'a [u8]> {
+        r.take(6 * 4 + 8).ok()?;
+        let n = r.u32().ok()? as usize;
+        r.take(n * 31).ok()?;
+        r.bytes().ok()
+    }
+
     /// The dual of [`Transport::save`]. Returns `None` for state that does not fit this device.
     pub fn restore(&mut self, r: &mut crate::kappa::Reader<'_>) -> Option<()> {
         self.status = r.u32().ok()?;

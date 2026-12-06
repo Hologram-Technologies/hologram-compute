@@ -9,7 +9,7 @@ use std::time::Duration;
 use hologram_space::KappaLabel71;
 
 pub use crate::agent_proto::Output;
-use crate::policy::{self, Call, Event, State};
+use crate::policy::{self, Answer, Call, Event, State, Window};
 
 /// How to run a machine.
 #[derive(Clone, Debug)]
@@ -26,6 +26,8 @@ pub struct Config {
     pub allow: Vec<String>,
     /// Copy the guest's console to standard error as it is written.
     pub echo_console: bool,
+    /// Who hears the console as it is written (shared across wakes).
+    pub listeners: Listeners,
 }
 
 impl Default for Config {
@@ -37,6 +39,7 @@ impl Default for Config {
             scratch: std::env::temp_dir(),
             allow: Vec::new(),
             echo_console: false,
+            listeners: Listeners::default(),
         }
     }
 }
@@ -119,11 +122,72 @@ pub struct Stats {
     pub base_bytes_read: u64,
 }
 
+/// What a wake did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Woke {
+    /// Restored from a snapshot (rather than booted cold, or already awake).
+    pub restored: bool,
+    /// Milliseconds until the guest agent answered.
+    pub ms: u64,
+}
+
+/// What a sleep did.
+#[derive(Clone, Debug)]
+pub struct Slept {
+    /// The machine's κ label.
+    pub label: Snapshot,
+    /// What it cost.
+    pub stats: Stats,
+}
+
+/// A console listener: called with the bytes as the guest writes them.
+pub type Listener = Box<dyn Fn(&[u8]) + Send + Sync>;
+
+/// The console's listeners, shared by a machine across its wakes.
+#[derive(Clone, Default)]
+pub struct Listeners(std::sync::Arc<std::sync::Mutex<ListenerTable>>);
+
+/// The last id given, and the listeners by id.
+type ListenerTable = (u64, Vec<(u64, Listener)>);
+
+impl std::fmt::Debug for Listeners {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let n = self.0.lock().map(|g| g.1.len()).unwrap_or(0);
+        write!(f, "Listeners({n})")
+    }
+}
+
+impl Listeners {
+    /// Add a listener; returns its id.
+    pub fn add(&self, l: Listener) -> u64 {
+        self.0.lock().map_or(0, |mut g| {
+            g.0 += 1;
+            let id = g.0;
+            g.1.push((id, l));
+            id
+        })
+    }
+    /// Remove listener `id`.
+    pub fn remove(&self, id: u64) {
+        if let Ok(mut g) = self.0.lock() {
+            g.1.retain(|(i, _)| *i != id);
+        }
+    }
+    /// Hand `bytes` to every listener.
+    pub fn call(&self, bytes: &[u8]) {
+        if let Ok(g) = self.0.lock() {
+            for (_, l) in &g.1 {
+                l(bytes);
+            }
+        }
+    }
+}
+
 /// Why a call failed.
 #[derive(Debug)]
 pub enum MachineError {
-    /// The model refuses this call in this state.
-    Refused(State, Call),
+    /// The model refuses this call (see [`MachineError::code`]).
+    Refused(Answer),
     /// The hypervisor is not available here.
     NoHypervisor(String),
     /// A boot input is wrong.
@@ -136,9 +200,21 @@ pub enum MachineError {
     Agent(String),
 }
 
+impl MachineError {
+    /// The error's name on the page: `machine.grant`, `machine.busy`, `machine.call` for the
+    /// model's refusals, `machine.failed` for anything else.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Refused(a) => a.code().unwrap_or("machine.failed"),
+            _ => "machine.failed",
+        }
+    }
+}
+
 impl std::fmt::Display for MachineError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{self:?}")
+        write!(f, "{}: {self:?}", self.code())
     }
 }
 
@@ -160,16 +236,16 @@ impl Lifecycle {
     pub fn state(self) -> State {
         self.0
     }
-    /// Refuse `call` unless the model allows it now.
+    /// The model's answer to `call` from `window` now; a refusal is an error.
     ///
     /// # Errors
     ///
     /// [`MachineError::Refused`].
-    pub fn check(self, call: Call) -> Result<(), MachineError> {
-        if policy::allowed(self.0, call) {
-            Ok(())
-        } else {
-            Err(MachineError::Refused(self.0, call))
+    pub fn check(self, window: Window, call: Call) -> Result<Answer, MachineError> {
+        let a = policy::answer(window, self.0, call);
+        match a.code() {
+            None => Ok(a),
+            Some(_) => Err(MachineError::Refused(a)),
         }
     }
     /// Move by `event`, as the model says.
@@ -178,46 +254,72 @@ impl Lifecycle {
     }
 }
 
-/// A running machine, whatever runs it.
+/// A machine, whatever runs it: the commands the desktop app's `machine` plugin exposes, one to
+/// one. Every call names the window making it and is first put to the model; a sleeping machine
+/// answers every call (files without waking, run and type after a wake).
 pub trait Machine {
     /// Where it is in its lifecycle.
     fn state(&self) -> State;
-    /// Run `cmd` in the guest through the agent.
+    /// Wake: restore `from` (or the machine's own last sleep), else boot cold.
     ///
     /// # Errors
     ///
-    /// [`MachineError::Refused`] unless awake; [`MachineError::Agent`] on no answer.
-    fn run(&mut self, cmd: &str, timeout: Duration) -> Result<Output, MachineError>;
+    /// [`MachineError`].
+    fn wake(&mut self, window: Window, from: Option<Snapshot>) -> Result<Woke, MachineError>;
+    /// Run `command` with `/bin/sh -c` in `cwd` (home when empty).
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn run(
+        &mut self,
+        window: Window,
+        command: &str,
+        cwd: &str,
+        timeout: Duration,
+    ) -> Result<Output, MachineError>;
     /// Type into the serial console.
     ///
     /// # Errors
     ///
-    /// [`MachineError::Refused`] unless awake.
-    fn type_input(&mut self, bytes: &[u8]) -> Result<(), MachineError>;
+    /// [`MachineError`].
+    fn type_keys(&mut self, window: Window, bytes: &[u8]) -> Result<(), MachineError>;
     /// The console's recent output.
     ///
     /// # Errors
     ///
-    /// [`MachineError::Refused`] unless waking or awake.
-    fn console(&self) -> Result<Vec<u8>, MachineError>;
+    /// [`MachineError::Refused`] for another window.
+    fn console(&self, window: Window) -> Result<Vec<u8>, MachineError>;
+    /// Call `listener` with the console's bytes as they are written; returns its id.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError::Refused`] for another window.
+    fn listen(&self, window: Window, listener: Listener) -> Result<u64, MachineError>;
+    /// Stop calling the listener `id`.
+    fn unlisten(&self, id: u64);
     /// A file of `/workspace`.
     ///
     /// # Errors
     ///
-    /// [`MachineError::Refused`] unless awake.
-    fn read_file(&self, path: &str) -> Result<Option<Vec<u8>>, MachineError>;
+    /// [`MachineError`].
+    fn read_file(&mut self, window: Window, path: &str) -> Result<Option<Vec<u8>>, MachineError>;
     /// Write a file of `/workspace`.
     ///
     /// # Errors
     ///
-    /// [`MachineError::Refused`] unless awake.
-    fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), MachineError>;
-    /// Sleep: every page and block written since wake named, the manifest stored; returns its κ.
+    /// [`MachineError`].
+    fn write_file(&mut self, window: Window, path: &str, data: &[u8]) -> Result<(), MachineError>;
+    /// Sleep: every page and block written since wake named, the manifest stored.
     ///
     /// # Errors
     ///
-    /// [`MachineError::Refused`] unless awake; the store's error.
-    fn sleep(&mut self) -> Result<(Snapshot, Stats), MachineError>;
-    /// Power off, keeping nothing.
-    fn stop(&mut self);
+    /// [`MachineError`].
+    fn sleep(&mut self, window: Window) -> Result<Slept, MachineError>;
+    /// Power off, keeping nothing since the last sleep.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError::Refused`].
+    fn stop(&mut self, window: Window) -> Result<(), MachineError>;
 }
