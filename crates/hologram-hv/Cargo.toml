@@ -12,7 +12,6 @@ repository.workspace = true
 
 [dependencies]
 hologram-space = { workspace = true, features = ["std"] }
-hologram-store = { workspace = true, features = ["file"] }
 # The guest network's NAT (ARP, DHCP, DNS, TCP) and the workspace's 9P server: the tab's own code.
 hologram-emulator = { workspace = true, features = ["std"] }
 blake3 = { version = ">=1.8, <2" }

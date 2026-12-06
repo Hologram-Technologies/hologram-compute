@@ -78,7 +78,7 @@ fn load_index(dir: &Path, pack_path: &Path, end: u64) -> io::Result<(Index, u64)
         }
         covered = u64::from_le_bytes(bytes[8..16].try_into().unwrap_or_default());
         index.reserve((bytes.len() - 16) / 44);
-        for e in bytes[16..].chunks_exact(44) {
+        for e in bytes[16..].as_chunks::<44>().0 {
             let mut d = [0u8; 32];
             d.copy_from_slice(&e[..32]);
             let off = u64::from_le_bytes(e[32..40].try_into().unwrap_or_default());
@@ -382,8 +382,10 @@ impl PackStore {
     pub fn read_locator(&self, manifest: &KappaLabel71) -> Option<(Vec<u8>, Vec<u64>, Vec<u64>)> {
         let b = fs::read(self.locator_path(manifest)).ok()?;
         let v: Vec<u64> = b
-            .chunks_exact(8)
-            .map(|c| u64::from_le_bytes(c.try_into().unwrap_or_default()))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| u64::from_le_bytes(*c))
             .collect();
         let (moff, mlen, n) = (*v.first()?, *v.get(1)?, *v.get(2)? as usize);
         let offsets = v.get(3..3 + n)?.to_vec();

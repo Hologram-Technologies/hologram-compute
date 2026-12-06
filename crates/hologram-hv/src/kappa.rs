@@ -243,9 +243,8 @@ impl Manifest {
 /// Whether a page is all zeros (a zero page is never named: it is what an absent name means).
 #[must_use]
 pub fn is_zero(page: &[u8]) -> bool {
-    let words = page.chunks_exact(8);
-    let tail = words.remainder();
-    words.into_iter().all(|c| c == [0u8; 8]) && tail.iter().all(|b| *b == 0)
+    let (words, tail) = page.as_chunks::<8>();
+    words.iter().all(|c| *c == [0u8; 8]) && tail.iter().all(|b| *b == 0)
 }
 
 /// The BLAKE3 digest of a page.

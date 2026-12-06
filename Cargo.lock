@@ -1866,7 +1866,6 @@ dependencies = [
  "blake3",
  "hologram-emulator",
  "hologram-space",
- "hologram-store",
  "hv_call",
  "hv_egress4",
  "hv_egress6",
