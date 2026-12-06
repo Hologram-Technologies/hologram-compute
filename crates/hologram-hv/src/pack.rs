@@ -143,7 +143,8 @@ impl PackStore {
         };
         if good < end {
             // A torn tail: cut it, so the next append starts on a record boundary.
-            append.set_len(good)?;
+            // (On Windows an append-only handle cannot truncate, so a write handle does it.)
+            OpenOptions::new().write(true).open(&path)?.set_len(good)?;
         }
         Ok(Self {
             dir,
