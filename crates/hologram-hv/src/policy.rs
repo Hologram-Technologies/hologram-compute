@@ -1,6 +1,6 @@
 //! The machine's policy: words of `model/src/Policy.lex.tex`, proved in
 //! `model/src/PolicyProofs.lex.tex`, projected to Rust by `lexlean production build` (LexLean
-//! 0.4.6) into `policy/rust-core/*` and `policy/rust-std/hv_listed`. Nothing here decides; it
+//! 0.4.6), carried unedited in the `hologram-hv-policy` crate. Nothing here decides; it
 //! names the model's numbers.
 //!
 //! What the proofs hold (each a kernel-checked theorem):
@@ -34,7 +34,11 @@ pub enum Engine {
 /// allowed it.
 #[must_use]
 pub fn engine(app: bool, hypervisor: bool, permitted: bool) -> Engine {
-    match hv_engine::run(u64::from(app), u64::from(hypervisor), u64::from(permitted)) {
+    match hologram_hv_policy::hv_engine::run(
+        u64::from(app),
+        u64::from(hypervisor),
+        u64::from(permitted),
+    ) {
         0 => Engine::Native,
         _ => Engine::Emulator,
     }
@@ -147,7 +151,7 @@ impl Answer {
 /// `hvCall`: the answer to `call` from `window` while the machine is in `state`.
 #[must_use]
 pub fn answer(window: Window, state: State, call: Call) -> Answer {
-    match hv_call::run(window.word(), state as u64, call as u64) {
+    match hologram_hv_policy::hv_call::run(window.word(), state as u64, call as u64) {
         0 => Answer::Allow,
         1 => Answer::Busy,
         3 => Answer::NoGrant,
@@ -159,13 +163,13 @@ pub fn answer(window: Window, state: State, call: Call) -> Answer {
 /// `hvGrant`: whether `window` is granted `call` at all (what a Tauri capability file lists).
 #[must_use]
 pub fn granted(window: Window, call: Call) -> bool {
-    hv_grant::run(window.word(), call as u64)
+    hologram_hv_policy::hv_grant::run(window.word(), call as u64)
 }
 
 /// `hvNext`: the state after `event`.
 #[must_use]
 pub fn next(state: State, event: Event) -> State {
-    State::from_word(hv_next::run(state as u64, event as u64))
+    State::from_word(hologram_hv_policy::hv_next::run(state as u64, event as u64))
 }
 
 /// Why traffic was refused.
@@ -191,11 +195,18 @@ fn egress_answer(n: u64) -> Result<(), Refusal> {
 /// `hvListed`: whether `host` is on `allow`, as a name or a subdomain of one, ASCII case folded.
 #[must_use]
 pub fn listed(host: &str, allow: &[String]) -> bool {
-    let mut list = hv_listed::List::nil();
+    let mut list = hologram_hv_policy::hv_listed::List::nil();
     for entry in allow.iter().rev() {
-        list = hv_listed::List::cons(hv_listed::Bytes::lit(entry.as_bytes()), list);
+        list = hologram_hv_policy::hv_listed::List::cons(
+            hologram_hv_policy::hv_listed::Bytes::lit(entry.as_bytes()),
+            list,
+        );
     }
-    hv_listed::run(hv_listed::Bytes::lit(host.as_bytes()), list).unwrap_or(false)
+    hologram_hv_policy::hv_listed::run(
+        hologram_hv_policy::hv_listed::Bytes::lit(host.as_bytes()),
+        list,
+    )
+    .unwrap_or(false)
 }
 
 /// `hvEgress4` / `hvEgress6`: whether the guest may reach `addr:port`, given whether the name it
@@ -208,7 +219,7 @@ pub fn egress(addr: IpAddr, port: u16, listed: bool) -> Result<(), Refusal> {
     match addr {
         IpAddr::V4(a) => {
             let [a, b, c, d] = a.octets();
-            egress_answer(hv_egress4::run(
+            egress_answer(hologram_hv_policy::hv_egress4::run(
                 u64::from(a),
                 u64::from(b),
                 u64::from(c),
@@ -223,7 +234,7 @@ pub fn egress(addr: IpAddr, port: u16, listed: bool) -> Result<(), Refusal> {
                 return egress(IpAddr::V4(v4), port, listed);
             }
             let s = a.segments();
-            egress_answer(hv_egress6::run(
+            egress_answer(hologram_hv_policy::hv_egress6::run(
                 u64::from(s[0]),
                 u64::from(s[1]),
                 u64::from(port),

@@ -1,7 +1,5 @@
 [package]
 name = "hologram-space"
-# Not part of the 0.14.0 crates.io release set (see CHANGELOG 0.14.0). Publishing it later is purely additive.
-publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
