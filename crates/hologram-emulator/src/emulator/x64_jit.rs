@@ -3794,6 +3794,11 @@ impl Cpu {
             }
             self.jit_why = WHY_OTHER;
             if !(self.compile_entry(start, p) && self.link(at, start, p)) {
+                // A host that could not take the block was let go, and with it
+                // every slot: there is no slot left to mark.
+                if self.blocks.is_none() {
+                    return 0;
+                }
                 self.jit_cache[at].heat = REFUSED;
                 self.jit_stats.refused += 1;
                 return 0;
@@ -4951,6 +4956,43 @@ mod tests {
         assert_eq!(blocks.r, plain.r);
         assert_eq!(blocks.insns, plain.insns);
         assert!(plain.r[3] > 1000 + 7 * 500, "the new code ran");
+    }
+
+    /// A host that cannot take a block (a browser out of executable memory)
+    /// is let go mid-run: the machine goes on as the interpreter does, and
+    /// does not touch the dispatch slots that went with it.
+    #[test]
+    fn a_machine_runs_on_when_its_host_refuses_a_block() {
+        struct Refuses;
+        impl BlockHost for Refuses {
+            fn install(&mut self, _module: &[u8]) -> Option<u32> {
+                None
+            }
+            fn run(&mut self, _b: u32, _c: &mut Cpu, _r: u32, _e: u32, _f: u32) -> u32 {
+                unreachable!("nothing was installed")
+            }
+        }
+        let code = [
+            0xb8, 0x01, 0x00, 0x00, 0x00, // 00 top: mov eax, 1
+            0x01, 0xc3, // 05 add ebx, eax
+            0x49, 0x83, 0xef, 0x01, // 07 sub r15, 1
+            0x0f, 0x85, 0xef, 0xff, 0xff, 0xff, // 0b jnz top
+            0xf4, // 11 hlt
+        ];
+        let build = || {
+            let mut cpu = Cpu::new(RAM);
+            cpu.load_at(CODE, &code);
+            cpu.r[RSP] = STACK;
+            cpu.r[15] = 3000;
+            cpu.rflags = 2;
+            cpu
+        };
+        let (mut plain, mut refused) = (build(), build());
+        refused.set_block_host(Some(Box::new(Refuses)));
+        assert_eq!(plain.run(100_000), Halt::Halted);
+        assert_eq!(refused.run(100_000), Halt::Halted);
+        assert_eq!(refused.block_insns(), 0, "nothing ran compiled");
+        assert_eq!((refused.r, refused.insns), (plain.r, plain.insns));
     }
 
     /// Letting every compiled block go mid-run changes nothing the machine
