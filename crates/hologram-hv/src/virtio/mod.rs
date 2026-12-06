@@ -85,7 +85,11 @@ impl Chain {
     /// Bytes the device may write.
     #[must_use]
     pub fn writable_len(&self) -> usize {
-        self.descs.iter().filter(|d| d.write).map(|d| d.len as usize).sum()
+        self.descs
+            .iter()
+            .filter(|d| d.write)
+            .map(|d| d.len as usize)
+            .sum()
     }
 
     /// Write `data` into the device-writable descriptors starting `skip` bytes in; returns how
@@ -94,7 +98,12 @@ impl Chain {
     /// # Errors
     ///
     /// When a descriptor lies outside RAM.
-    pub fn write_at(&self, m: &dyn GuestMem, mut skip: usize, mut data: &[u8]) -> Result<usize, OutOfRange> {
+    pub fn write_at(
+        &self,
+        m: &dyn GuestMem,
+        mut skip: usize,
+        mut data: &[u8],
+    ) -> Result<usize, OutOfRange> {
         let mut done = 0;
         for d in self.descs.iter().filter(|d| d.write) {
             let len = d.len as usize;
@@ -165,7 +174,11 @@ impl Queue {
             let len = u32::from_le_bytes(d[8..12].try_into().map_err(|_| OutOfRange)?);
             let flags = u16::from_le_bytes([d[12], d[13]]);
             let next = u16::from_le_bytes([d[14], d[15]]);
-            descs.push(Desc { addr, len, write: flags & DESC_WRITE != 0 });
+            descs.push(Desc {
+                addr,
+                len,
+                write: flags & DESC_WRITE != 0,
+            });
             if flags & DESC_NEXT == 0 {
                 break;
             }
@@ -208,7 +221,15 @@ impl Queue {
         let used = r.u64().ok()?;
         let next_avail = u16::from_le_bytes(r.take(2).ok()?.try_into().ok()?);
         let next_used = u16::from_le_bytes(r.take(2).ok()?.try_into().ok()?);
-        Some(Self { size, ready, desc, avail, used, next_avail, next_used })
+        Some(Self {
+            size,
+            ready,
+            desc,
+            avail,
+            used,
+            next_avail,
+            next_used,
+        })
     }
 }
 
@@ -301,7 +322,13 @@ impl Transport {
             0x00c => 0x554d_4551,
             0x010 => {
                 let f = self.dev.features();
-                if self.dev_feat_sel == 0 { f as u32 } else if self.dev_feat_sel == 1 { (f >> 32) as u32 } else { 0 }
+                if self.dev_feat_sel == 0 {
+                    f as u32
+                } else if self.dev_feat_sel == 1 {
+                    (f >> 32) as u32
+                } else {
+                    0
+                }
             }
             0x034 => u32::from(if self.q().is_some() { QUEUE_MAX } else { 0 }),
             0x044 => u32::from(self.q().is_some_and(|q| q.ready)),
@@ -353,12 +380,36 @@ impl Transport {
                     self.status = v;
                 }
             }
-            0x080 => { if let Some(q) = self.q() { lo(&mut q.desc, v) } }
-            0x084 => { if let Some(q) = self.q() { hi(&mut q.desc, v) } }
-            0x090 => { if let Some(q) = self.q() { lo(&mut q.avail, v) } }
-            0x094 => { if let Some(q) = self.q() { hi(&mut q.avail, v) } }
-            0x0a0 => { if let Some(q) = self.q() { lo(&mut q.used, v) } }
-            0x0a4 => { if let Some(q) = self.q() { hi(&mut q.used, v) } }
+            0x080 => {
+                if let Some(q) = self.q() {
+                    lo(&mut q.desc, v)
+                }
+            }
+            0x084 => {
+                if let Some(q) = self.q() {
+                    hi(&mut q.desc, v)
+                }
+            }
+            0x090 => {
+                if let Some(q) = self.q() {
+                    lo(&mut q.avail, v)
+                }
+            }
+            0x094 => {
+                if let Some(q) = self.q() {
+                    hi(&mut q.avail, v)
+                }
+            }
+            0x0a0 => {
+                if let Some(q) = self.q() {
+                    lo(&mut q.used, v)
+                }
+            }
+            0x0a4 => {
+                if let Some(q) = self.q() {
+                    hi(&mut q.used, v)
+                }
+            }
             _ => {}
         }
         None
@@ -402,7 +453,14 @@ impl Transport {
     #[must_use]
     pub fn save(&self) -> Vec<u8> {
         let mut o = Vec::new();
-        for v in [self.status, self.dev_feat_sel, self.drv_feat_sel, self.queue_sel, self.isr, self.config_gen] {
+        for v in [
+            self.status,
+            self.dev_feat_sel,
+            self.drv_feat_sel,
+            self.queue_sel,
+            self.isr,
+            self.config_gen,
+        ] {
             o.extend_from_slice(&v.to_le_bytes());
         }
         o.extend_from_slice(&self.drv_features.to_le_bytes());
@@ -449,13 +507,17 @@ pub(crate) mod testmem {
     impl GuestMem for VecMem {
         fn read(&self, gpa: u64, buf: &mut [u8]) -> Result<(), OutOfRange> {
             let m = self.0.lock().map_err(|_| OutOfRange)?;
-            let s = m.get(gpa as usize..gpa as usize + buf.len()).ok_or(OutOfRange)?;
+            let s = m
+                .get(gpa as usize..gpa as usize + buf.len())
+                .ok_or(OutOfRange)?;
             buf.copy_from_slice(s);
             Ok(())
         }
         fn write(&self, gpa: u64, data: &[u8]) -> Result<(), OutOfRange> {
             let mut m = self.0.lock().map_err(|_| OutOfRange)?;
-            m.get_mut(gpa as usize..gpa as usize + data.len()).ok_or(OutOfRange)?.copy_from_slice(data);
+            m.get_mut(gpa as usize..gpa as usize + data.len())
+                .ok_or(OutOfRange)?
+                .copy_from_slice(data);
             Ok(())
         }
     }
@@ -470,7 +532,14 @@ mod tests {
     #[test]
     fn pop_follows_a_chain_and_put_publishes() {
         let m = VecMem(Mutex::new(vec![0; 0x10000]));
-        let mut q = Queue { size: 8, ready: true, desc: 0x1000, avail: 0x2000, used: 0x3000, ..Queue::default() };
+        let mut q = Queue {
+            size: 8,
+            ready: true,
+            desc: 0x1000,
+            avail: 0x2000,
+            used: 0x3000,
+            ..Queue::default()
+        };
         // desc 0 → 1: a readable 16-byte header, then a writable 512-byte buffer.
         let mut d0 = Vec::new();
         d0.extend_from_slice(&0x4000u64.to_le_bytes());
@@ -500,7 +569,14 @@ mod tests {
     #[test]
     fn a_looping_chain_is_refused() {
         let m = VecMem(Mutex::new(vec![0; 0x10000]));
-        let mut q = Queue { size: 4, ready: true, desc: 0x1000, avail: 0x2000, used: 0x3000, ..Queue::default() };
+        let mut q = Queue {
+            size: 4,
+            ready: true,
+            desc: 0x1000,
+            avail: 0x2000,
+            used: 0x3000,
+            ..Queue::default()
+        };
         let mut d0 = Vec::new();
         d0.extend_from_slice(&0x4000u64.to_le_bytes());
         d0.extend_from_slice(&16u32.to_le_bytes());

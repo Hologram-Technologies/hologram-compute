@@ -14,6 +14,9 @@ const LSR_DR: u8 = 0x01;
 const LSR_THRE: u8 = 0x20;
 const LSR_TEMT: u8 = 0x40;
 
+/// Where console output goes as it is written.
+pub type Sink = Box<dyn FnMut(&[u8]) + Send>;
+
 /// The console's kept tail, in bytes.
 pub const TAIL: usize = 64 * 1024;
 
@@ -30,7 +33,7 @@ pub struct Serial {
     input: VecDeque<u8>,
     /// The last [`TAIL`] bytes written.
     pub tail: VecDeque<u8>,
-    sink: Option<Box<dyn FnMut(&[u8]) + Send>>,
+    sink: Option<Sink>,
 }
 
 impl Default for Serial {
@@ -59,12 +62,13 @@ impl Serial {
     }
 
     /// Send every byte the guest writes to `sink` as well.
-    pub fn set_sink(&mut self, sink: Box<dyn FnMut(&[u8]) + Send>) {
+    pub fn set_sink(&mut self, sink: Sink) {
         self.sink = Some(sink);
     }
 
     fn irq_line(&self) -> bool {
-        (self.ier & IER_RDI != 0 && !self.input.is_empty()) || (self.ier & IER_THRI != 0 && self.thre_pending)
+        (self.ier & IER_RDI != 0 && !self.input.is_empty())
+            || (self.ier & IER_THRI != 0 && self.thre_pending)
     }
 
     /// Queue input for the guest; returns whether the interrupt line rose.
@@ -100,7 +104,10 @@ impl Serial {
             6 => {
                 if self.mcr & MCR_LOOP != 0 {
                     // DTR→DSR, RTS→CTS, OUT1→RI, OUT2→DCD.
-                    ((self.mcr & 0x01) << 5) | ((self.mcr & 0x02) << 3) | ((self.mcr & 0x04) << 4) | ((self.mcr & 0x08) << 4)
+                    ((self.mcr & 0x01) << 5)
+                        | ((self.mcr & 0x02) << 3)
+                        | ((self.mcr & 0x04) << 4)
+                        | ((self.mcr & 0x08) << 4)
                 } else {
                     0xb0
                 }
@@ -152,7 +159,16 @@ impl Serial {
     /// Registers and pending input, for a sleep.
     #[must_use]
     pub fn save(&self) -> Vec<u8> {
-        let mut o = vec![self.ier, self.lcr, self.mcr, self.scr, self.fcr, self.dll, self.dlm, u8::from(self.thre_pending)];
+        let mut o = vec![
+            self.ier,
+            self.lcr,
+            self.mcr,
+            self.scr,
+            self.fcr,
+            self.dll,
+            self.dlm,
+            u8::from(self.thre_pending),
+        ];
         let input: Vec<u8> = self.input.iter().copied().collect();
         o.extend_from_slice(&(input.len() as u64).to_le_bytes());
         o.extend_from_slice(&input);

@@ -1,0 +1,3 @@
+# The projected packages are byte-for-byte what `lexlean production build` emitted (their
+# provenance digests cover these bytes), so rustfmt leaves them alone.
+disable_all_formatting = true

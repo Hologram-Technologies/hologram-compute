@@ -11,8 +11,6 @@
 //! and sleeps again. Each prints `key value` lines.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 fn args() -> (String, HashMap<String, String>) {
     let mut it = std::env::args().skip(1);
@@ -42,19 +40,31 @@ TIMEFORMAT=%R; time (head -c 16777216 /dev/zero | sha256sum >/dev/null); time (d
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn main() {
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
     use hologram_hv::kvm::{import, load_base, KvmMachine};
     use hologram_hv::{Config, Machine};
     use hologram_space::KappaLabel71;
 
     let (cmd, a) = args();
-    let get = |k: &str| a.get(k).cloned().unwrap_or_else(|| panic!("--{k} is required"));
+    let get = |k: &str| {
+        a.get(k)
+            .cloned()
+            .unwrap_or_else(|| panic!("--{k} is required"))
+    };
     let label = |s: String| KappaLabel71::from_bytes(s.as_bytes()).expect("a blake3:<hex> label");
     let cfg = || Config {
         mem_mib: a.get("mem").map_or(2048, |v| v.parse().expect("--mem")),
         vcpus: a.get("cpus").map_or(4, |v| v.parse().expect("--cpus")),
         store: PathBuf::from(get("store")),
-        scratch: a.get("scratch").map_or_else(std::env::temp_dir, PathBuf::from),
-        allow: a.get("allow").map(|v| v.split(',').map(str::to_string).collect()).unwrap_or_default(),
+        scratch: a
+            .get("scratch")
+            .map_or_else(std::env::temp_dir, PathBuf::from),
+        allow: a
+            .get("allow")
+            .map(|v| v.split(',').map(str::to_string).collect())
+            .unwrap_or_default(),
         echo_console: a.contains_key("echo"),
     };
     let fail = |e: hologram_hv::MachineError| -> ! {
@@ -62,14 +72,23 @@ fn main() {
         std::process::exit(1)
     };
     let workload = |m: &mut KvmMachine| {
-        m.write_file("bench.sh", WORKLOAD.as_bytes()).unwrap_or_else(|e| fail(e));
+        m.write_file("bench.sh", WORKLOAD.as_bytes())
+            .unwrap_or_else(|e| fail(e));
         let t = Instant::now();
-        let o = m.run("bash /workspace/bench.sh", Duration::from_secs(600)).unwrap_or_else(|e| fail(e));
+        let o = m
+            .run("bash /workspace/bench.sh", Duration::from_secs(600))
+            .unwrap_or_else(|e| fail(e));
         println!("workload_wall_s {:.3}", t.elapsed().as_secs_f64());
         let text = String::from_utf8_lossy(&o.output);
-        let times: Vec<&str> = text.lines().filter(|l| l.contains('.') && l.parse::<f64>().is_ok()).collect();
+        let times: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains('.') && l.parse::<f64>().is_ok())
+            .collect();
         if times.len() >= 4 {
-            println!("workload_first_s {}\nworkload_again_s {}\nsha256_16mb_s {}\ndd_256mb_fsync_s {}", times[0], times[1], times[2], times[3]);
+            println!(
+                "workload_first_s {}\nworkload_again_s {}\nsha256_16mb_s {}\ndd_256mb_fsync_s {}",
+                times[0], times[1], times[2], times[3]
+            );
         }
         println!("workload_ok {}", text.contains("ALL-42-DONE"));
     };
@@ -88,7 +107,13 @@ fn main() {
                 &PathBuf::from(get("disk")),
             )
             .unwrap_or_else(|e| fail(e));
-            println!("base {}\nkernel {}\ninitrd {}\ndisk {}", k.as_str(), base.kernel.as_str(), base.initrd.as_str(), base.disk.as_str());
+            println!(
+                "base {}\nkernel {}\ninitrd {}\ndisk {}",
+                k.as_str(),
+                base.kernel.as_str(),
+                base.initrd.as_str(),
+                base.disk.as_str()
+            );
         }
         "bench" => {
             let cfg = cfg();
@@ -97,7 +122,10 @@ fn main() {
             let mut m = KvmMachine::boot(cfg, &base).unwrap_or_else(|e| fail(e));
             println!("cold_agent_ready_s {:.3}", m.ready_after.as_secs_f64());
             let login = m.wait_console(b"login: ", Duration::from_secs(60));
-            println!("cold_login_prompt_s {:.3} {login}", t0.elapsed().as_secs_f64());
+            println!(
+                "cold_login_prompt_s {:.3} {login}",
+                t0.elapsed().as_secs_f64()
+            );
             m.clear_console();
             m.type_input(b"root\n").unwrap_or_else(|e| fail(e));
             let shell = m.wait_console(b"# ", Duration::from_secs(20));
@@ -114,10 +142,14 @@ fn main() {
         "wake" => {
             let cfg = cfg();
             let t0 = Instant::now();
-            let mut m = KvmMachine::wake(cfg, &label(get("snapshot")), &PathBuf::from(get("disk"))).unwrap_or_else(|e| fail(e));
+            let mut m = KvmMachine::wake(cfg, &label(get("snapshot")), &PathBuf::from(get("disk")))
+                .unwrap_or_else(|e| fail(e));
             println!("wake_agent_ready_s {:.3}", m.ready_after.as_secs_f64());
             let r = m.read_stats();
-            println!("wake_bytes_read_at_ready {}\nwake_pages_fetched_at_ready {}", r.bytes_read, r.pages_fetched);
+            println!(
+                "wake_bytes_read_at_ready {}\nwake_pages_fetched_at_ready {}",
+                r.bytes_read, r.pages_fetched
+            );
             m.clear_console();
             m.type_input(b"\n").unwrap_or_else(|e| fail(e));
             let shell = m.wait_console(b"# ", Duration::from_secs(20));
@@ -127,7 +159,10 @@ fn main() {
             }
             report_rss(&m);
             let r = m.read_stats();
-            println!("bytes_read_since_wake {}\npages_fetched_since_wake {}", r.bytes_read, r.pages_fetched);
+            println!(
+                "bytes_read_since_wake {}\npages_fetched_since_wake {}",
+                r.bytes_read, r.pages_fetched
+            );
             let t = Instant::now();
             let (snap, s) = m.sleep().unwrap_or_else(|e| fail(e));
             println!("sleep_s {:.3}", t.elapsed().as_secs_f64());
@@ -135,8 +170,11 @@ fn main() {
         }
         "run" => {
             let cfg = cfg();
-            let mut m = KvmMachine::wake(cfg, &label(get("snapshot")), &PathBuf::from(get("disk"))).unwrap_or_else(|e| fail(e));
-            let o = m.run(&get("cmd"), Duration::from_secs(600)).unwrap_or_else(|e| fail(e));
+            let mut m = KvmMachine::wake(cfg, &label(get("snapshot")), &PathBuf::from(get("disk")))
+                .unwrap_or_else(|e| fail(e));
+            let o = m
+                .run(&get("cmd"), Duration::from_secs(600))
+                .unwrap_or_else(|e| fail(e));
             print!("{}", String::from_utf8_lossy(&o.output));
             m.stop();
             std::process::exit(o.status);
@@ -148,9 +186,52 @@ fn main() {
     }
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+/// `hv whp --vmlinuz F --initrd F [--mem MiB] [--exits N]`: boot the kernel on the Windows
+/// Hypervisor Platform and print its console (see `whp.rs` for how far that goes today).
+#[cfg(windows)]
+fn main() {
+    let (cmd, a) = args();
+    let _ = WORKLOAD;
+    if cmd != "whp" {
+        eprintln!("usage: hv whp --vmlinuz F --initrd F [--mem MiB] [--exits N]");
+        std::process::exit(2);
+    }
+    let get = |k: &str| {
+        a.get(k)
+            .cloned()
+            .unwrap_or_else(|| panic!("--{k} is required"))
+    };
+    let bz = std::fs::read(get("vmlinuz")).expect("vmlinuz");
+    let elf = hologram_hv::boot::vmlinux_from_bzimage(&bz).expect("a bzImage");
+    let initrd = std::fs::read(get("initrd")).expect("initrd");
+    let mem = a.get("mem").map_or(512, |v| v.parse().expect("--mem")) << 20;
+    let exits = a
+        .get("exits")
+        .map_or(2_000_000, |v| v.parse().expect("--exits"));
+    let t0 = std::time::Instant::now();
+    let mut m = match hologram_hv::whp::WhpMachine::new(mem, &elf, &initrd) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("hv: {e}");
+            std::process::exit(1);
+        }
+    };
+    let out = m.run(exits).unwrap_or_else(|e| {
+        eprintln!("hv: {e}");
+        m.console()
+    });
+    print!("{}", String::from_utf8_lossy(&out));
+    eprintln!(
+        "
+hv: {} console bytes in {:.3} s",
+        out.len(),
+        t0.elapsed().as_secs_f64()
+    );
+}
+
+#[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
 fn main() {
     let _ = (args(), WORKLOAD);
-    eprintln!("hv: the KVM backend runs on Linux x86-64; this build carries the macOS or Windows backend as a library");
+    eprintln!("hv: the KVM backend runs on Linux x86-64 and WHP on Windows; on macOS this crate is a library");
     std::process::exit(2);
 }

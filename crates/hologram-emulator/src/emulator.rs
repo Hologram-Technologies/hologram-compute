@@ -2066,7 +2066,7 @@ pub mod ninep {
         /// Serialize the filesystem into a machine snapshot — every inode (the
         /// `BTreeMap` iterates in id order, and each inode's children in name
         /// order, so the bytes are deterministic and the snapshot κ reproducible,
-        /// Law L1). The dual of [`Fs9p::restore`].
+        /// Law L1). The dual of [`from_snapshot`].
         pub fn snapshot_into(&self, out: &mut Vec<u8>) {
             out.extend_from_slice(&self.next.to_le_bytes());
             out.extend_from_slice(&(self.inodes.len() as u64).to_le_bytes());

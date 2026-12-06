@@ -94,7 +94,8 @@ fn program(role: Role, mismatch: SeccompAction) -> Result<BpfProgram, String> {
             rules.insert(s, Vec::new());
         }
     }
-    let f = SeccompFilter::new(rules, mismatch, SeccompAction::Allow, TargetArch::x86_64).map_err(|e| e.to_string())?;
+    let f = SeccompFilter::new(rules, mismatch, SeccompAction::Allow, TargetArch::x86_64)
+        .map_err(|e| e.to_string())?;
     BpfProgram::try_from(f).map_err(|e| e.to_string())
 }
 

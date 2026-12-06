@@ -2,27 +2,32 @@
 //!
 //! What runs today: the platform probe, a partition with xAPIC emulation, RAM mapped from one
 //! `VirtualAlloc`, the kernel and initrd loaded by the same [`crate::boot`] code as on KVM, the
-//! boot processor entered at the PVH entry, and the run loop serving the console's port exits,
-//! so the kernel's boot log reaches [`WhpMachine::console`]. Not yet: WHP has no in-kernel I/O
-//! APIC or PIT, so the interrupt controller and timer must be modelled in the monitor before
-//! the virtio devices (shared with KVM in [`crate::virtio`]) can be attached; until then a boot
-//! stops when the kernel first waits for a timer interrupt.
+//! boot processor entered at the PVH entry, and a run loop serving the console's port exits.
+//! Measured on this desktop (`hv whp`): the pinned kernel takes the PVH entry, enters long mode
+//! and runs until its first I/O APIC access (a memory-access exit at `0xfec00000`). WHP has no
+//! in-kernel I/O APIC or PIT, and its MMIO exits need an instruction emulator (`WHvEmulator`);
+//! those two are what remain before the virtio devices (shared with KVM in [`crate::virtio`])
+//! can be attached here.
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
 
 use windows::Win32::System::Hypervisor::{
-    WHvCreatePartition, WHvCreateVirtualProcessor, WHvDeletePartition, WHvGetCapability, WHvMapGpaRange,
-    WHvRunVirtualProcessor, WHvSetPartitionProperty, WHvSetVirtualProcessorRegisters, WHvSetupPartition,
-    WHvCapabilityCodeHypervisorPresent, WHvMapGpaRangeFlagExecute, WHvMapGpaRangeFlagRead, WHvMapGpaRangeFlagWrite,
+    WHvCapabilityCodeHypervisorPresent, WHvCreatePartition, WHvCreateVirtualProcessor,
+    WHvDeletePartition, WHvGetCapability, WHvMapGpaRange, WHvMapGpaRangeFlagExecute,
+    WHvMapGpaRangeFlagRead, WHvMapGpaRangeFlagWrite,
     WHvPartitionPropertyCodeLocalApicEmulationMode, WHvPartitionPropertyCodeProcessorCount,
-    WHvRunVpExitReasonX64Halt, WHvRunVpExitReasonX64IoPortAccess, WHvX64LocalApicEmulationModeXApic,
-    WHvX64RegisterCr0, WHvX64RegisterCr4, WHvX64RegisterCs, WHvX64RegisterDs, WHvX64RegisterEfer, WHvX64RegisterEs,
-    WHvX64RegisterFs, WHvX64RegisterGdtr, WHvX64RegisterGs, WHvX64RegisterRax, WHvX64RegisterRbx, WHvX64RegisterRflags,
-    WHvX64RegisterRip, WHvX64RegisterSs, WHvX64RegisterTr, WHV_PARTITION_HANDLE, WHV_REGISTER_NAME, WHV_REGISTER_VALUE,
-    WHV_RUN_VP_EXIT_CONTEXT, WHV_X64_SEGMENT_REGISTER, WHV_X64_TABLE_REGISTER,
+    WHvRunVirtualProcessor, WHvRunVpExitReasonX64Halt, WHvRunVpExitReasonX64IoPortAccess,
+    WHvSetPartitionProperty, WHvSetVirtualProcessorRegisters, WHvSetupPartition,
+    WHvX64LocalApicEmulationModeXApic, WHvX64RegisterCr0, WHvX64RegisterCr4, WHvX64RegisterCs,
+    WHvX64RegisterDs, WHvX64RegisterEfer, WHvX64RegisterEs, WHvX64RegisterFs, WHvX64RegisterGdtr,
+    WHvX64RegisterGs, WHvX64RegisterRax, WHvX64RegisterRbx, WHvX64RegisterRflags,
+    WHvX64RegisterRip, WHvX64RegisterSs, WHvX64RegisterTr, WHV_PARTITION_HANDLE, WHV_REGISTER_NAME,
+    WHV_REGISTER_VALUE, WHV_RUN_VP_EXIT_CONTEXT, WHV_X64_SEGMENT_REGISTER, WHV_X64_TABLE_REGISTER,
 };
-use windows::Win32::System::Memory::{VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE};
+use windows::Win32::System::Memory::{
+    VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
+};
 
 use crate::boot;
 use crate::layout;
@@ -66,17 +71,29 @@ impl WhpMachine {
     /// [`MachineError`].
     pub fn new(mem: u64, elf: &[u8], initrd: &[u8]) -> Result<Self, MachineError> {
         if !available() {
-            return Err(MachineError::NoHypervisor("the Windows Hypervisor Platform is not enabled".into()));
+            return Err(MachineError::NoHypervisor(
+                "the Windows Hypervisor Platform is not enabled".into(),
+            ));
         }
         let kernel = boot::Kernel::parse(elf).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
         // SAFETY: plain WHP calls on a partition we own; buffers are locals of the right size.
         let partition = unsafe { WHvCreatePartition() }.map_err(host("create partition"))?;
-        let mut m = Self { partition, ram: std::ptr::null_mut(), len: mem, serial: Serial::new() };
+        let mut m = Self {
+            partition,
+            ram: std::ptr::null_mut(),
+            len: mem,
+            serial: Serial::new(),
+        };
         let count = 1u32;
         // SAFETY: as above.
         unsafe {
-            WHvSetPartitionProperty(partition, WHvPartitionPropertyCodeProcessorCount, std::ptr::addr_of!(count).cast(), 4)
-                .map_err(host("processor count"))?;
+            WHvSetPartitionProperty(
+                partition,
+                WHvPartitionPropertyCodeProcessorCount,
+                std::ptr::addr_of!(count).cast(),
+                4,
+            )
+            .map_err(host("processor count"))?;
             let mode = WHvX64LocalApicEmulationModeXApic;
             WHvSetPartitionProperty(
                 partition,
@@ -90,8 +107,14 @@ impl WhpMachine {
             if m.ram.is_null() {
                 return Err(MachineError::Host("VirtualAlloc".into()));
             }
-            WHvMapGpaRange(partition, m.ram, 0, mem, WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute)
-                .map_err(host("map ram"))?;
+            WHvMapGpaRange(
+                partition,
+                m.ram,
+                0,
+                mem,
+                WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute,
+            )
+            .map_err(host("map ram"))?;
             WHvCreateVirtualProcessor(partition, 0, 0).map_err(host("create vp"))?;
         }
         for &(paddr, off, n) in &kernel.segments {
@@ -99,7 +122,10 @@ impl WhpMachine {
         }
         let initrd_at = (mem - initrd.len() as u64) & !(layout::PAGE - 1);
         m.write(initrd_at, initrd)?;
-        for (at, b) in boot::start_info(mem, initrd_at, initrd.len() as u64, layout::CMDLINE).into_iter().chain(boot::acpi_tables(1)) {
+        for (at, b) in boot::start_info(mem, initrd_at, initrd.len() as u64, layout::CMDLINE)
+            .into_iter()
+            .chain(boot::acpi_tables(1))
+        {
             m.write(at, &b)?;
         }
         let gdt: Vec<u8> = boot::gdt().iter().flat_map(|g| g.to_le_bytes()).collect();
@@ -109,41 +135,101 @@ impl WhpMachine {
     }
 
     fn write(&self, gpa: u64, data: &[u8]) -> Result<(), MachineError> {
-        if gpa.checked_add(data.len() as u64).is_none_or(|end| end > self.len) {
+        if gpa
+            .checked_add(data.len() as u64)
+            .is_none_or(|end| end > self.len)
+        {
             return Err(MachineError::Boot("outside RAM".into()));
         }
         // SAFETY: inside our allocation (checked above).
-        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.ram.cast::<u8>().add(gpa as usize), data.len()) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                data.as_ptr(),
+                self.ram.cast::<u8>().add(gpa as usize),
+                data.len(),
+            )
+        };
         Ok(())
     }
 
-    fn set(&self, names: &[WHV_REGISTER_NAME], values: &[WHV_REGISTER_VALUE]) -> Result<(), MachineError> {
+    fn set(
+        &self,
+        names: &[WHV_REGISTER_NAME],
+        values: &[WHV_REGISTER_VALUE],
+    ) -> Result<(), MachineError> {
         // SAFETY: two arrays of equal length, alive for the call.
-        unsafe { WHvSetVirtualProcessorRegisters(self.partition, 0, names.as_ptr(), names.len() as u32, values.as_ptr()) }
-            .map_err(host("set registers"))
+        unsafe {
+            WHvSetVirtualProcessorRegisters(
+                self.partition,
+                0,
+                names.as_ptr(),
+                names.len() as u32,
+                values.as_ptr(),
+            )
+        }
+        .map_err(host("set registers"))
     }
 
     fn enter(&self, entry: u32) -> Result<(), MachineError> {
         let seg = |selector: u16, attributes: u16| {
-            let mut s = WHV_X64_SEGMENT_REGISTER { Base: 0, Limit: 0xffff_ffff, Selector: selector, ..Default::default() };
+            let mut s = WHV_X64_SEGMENT_REGISTER {
+                Base: 0,
+                Limit: 0xffff_ffff,
+                Selector: selector,
+                ..Default::default()
+            };
             s.Anonymous.Attributes = attributes;
             WHV_REGISTER_VALUE { Segment: s }
         };
         let r64 = |v: u64| WHV_REGISTER_VALUE { Reg64: v };
         let names = [
-            WHvX64RegisterCs, WHvX64RegisterDs, WHvX64RegisterEs, WHvX64RegisterFs, WHvX64RegisterGs, WHvX64RegisterSs,
-            WHvX64RegisterTr, WHvX64RegisterGdtr, WHvX64RegisterCr0, WHvX64RegisterCr4, WHvX64RegisterEfer,
-            WHvX64RegisterRflags, WHvX64RegisterRbx, WHvX64RegisterRip,
+            WHvX64RegisterCs,
+            WHvX64RegisterDs,
+            WHvX64RegisterEs,
+            WHvX64RegisterFs,
+            WHvX64RegisterGs,
+            WHvX64RegisterSs,
+            WHvX64RegisterTr,
+            WHvX64RegisterGdtr,
+            WHvX64RegisterCr0,
+            WHvX64RegisterCr4,
+            WHvX64RegisterEfer,
+            WHvX64RegisterRflags,
+            WHvX64RegisterRbx,
+            WHvX64RegisterRip,
         ];
         let tr = {
-            let mut s = WHV_X64_SEGMENT_REGISTER { Base: 0, Limit: 0x67, Selector: 0x18, ..Default::default() };
+            let mut s = WHV_X64_SEGMENT_REGISTER {
+                Base: 0,
+                Limit: 0x67,
+                Selector: 0x18,
+                ..Default::default()
+            };
             s.Anonymous.Attributes = 0x8b;
             WHV_REGISTER_VALUE { Segment: s }
         };
-        let gdtr = WHV_REGISTER_VALUE { Table: WHV_X64_TABLE_REGISTER { Pad: [0; 3], Limit: 31, Base: layout::GDT_ADDR } };
+        let gdtr = WHV_REGISTER_VALUE {
+            Table: WHV_X64_TABLE_REGISTER {
+                Pad: [0; 3],
+                Limit: 31,
+                Base: layout::GDT_ADDR,
+            },
+        };
         let values = [
-            seg(0x08, 0xc09b), seg(0x10, 0xc093), seg(0x10, 0xc093), seg(0x10, 0xc093), seg(0x10, 0xc093), seg(0x10, 0xc093),
-            tr, gdtr, r64(0x11), r64(0), r64(0), r64(0x2), r64(layout::START_INFO_ADDR), r64(u64::from(entry)),
+            seg(0x08, 0xc09b),
+            seg(0x10, 0xc093),
+            seg(0x10, 0xc093),
+            seg(0x10, 0xc093),
+            seg(0x10, 0xc093),
+            seg(0x10, 0xc093),
+            tr,
+            gdtr,
+            r64(0x11),
+            r64(0),
+            r64(0),
+            r64(0x2),
+            r64(layout::START_INFO_ADDR),
+            r64(u64::from(entry)),
         ];
         self.set(&names, &values)
     }
@@ -159,7 +245,12 @@ impl WhpMachine {
             let mut exit = WHV_RUN_VP_EXIT_CONTEXT::default();
             // SAFETY: the exit context is written by WHP, sized as it expects.
             unsafe {
-                WHvRunVirtualProcessor(self.partition, 0, std::ptr::addr_of_mut!(exit).cast(), std::mem::size_of_val(&exit) as u32)
+                WHvRunVirtualProcessor(
+                    self.partition,
+                    0,
+                    std::ptr::addr_of_mut!(exit).cast(),
+                    std::mem::size_of_val(&exit) as u32,
+                )
             }
             .map_err(host("run vp"))?;
             match exit.ExitReason {
@@ -175,17 +266,34 @@ impl WhpMachine {
                         if write {
                             self.serial.write(port - layout::COM1_PORT, rax as u8);
                         } else {
-                            rax = (rax & !0xff) | u64::from(self.serial.read(port - layout::COM1_PORT).0);
+                            rax = (rax & !0xff)
+                                | u64::from(self.serial.read(port - layout::COM1_PORT).0);
                         }
                     } else if !write {
                         rax |= 0xff;
                     }
                     let len = u64::from(exit.VpContext._bitfield & 0xf);
                     let rip = exit.VpContext.Rip + len;
-                    self.set(&[WHvX64RegisterRip, WHvX64RegisterRax], &[WHV_REGISTER_VALUE { Reg64: rip }, WHV_REGISTER_VALUE { Reg64: rax }])?;
+                    self.set(
+                        &[WHvX64RegisterRip, WHvX64RegisterRax],
+                        &[
+                            WHV_REGISTER_VALUE { Reg64: rip },
+                            WHV_REGISTER_VALUE { Reg64: rax },
+                        ],
+                    )?;
                 }
                 r if r == WHvRunVpExitReasonX64Halt => break,
-                _ => break,
+                r => {
+                    // SAFETY: for a memory-access exit WHP filled this member; for others the
+                    // value is only printed.
+                    let gpa = unsafe { exit.Anonymous.MemoryAccess.Gpa };
+                    return Err(MachineError::Host(format!(
+                        "exit reason {:#x} at rip {:#x} (gpa {gpa:#x}) after {} console bytes",
+                        r.0,
+                        exit.VpContext.Rip,
+                        self.serial.tail.len()
+                    )));
+                }
             }
         }
         Ok(self.console())

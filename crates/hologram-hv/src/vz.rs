@@ -15,9 +15,10 @@ use objc2::rc::Retained;
 use objc2::AllocAnyThread;
 use objc2_foundation::{NSArray, NSFileHandle, NSString, NSURL};
 use objc2_virtualization::{
-    VZDiskImageStorageDeviceAttachment, VZFileHandleSerialPortAttachment, VZLinuxBootLoader, VZSharedDirectory,
-    VZSingleDirectoryShare, VZVirtioBlockDeviceConfiguration, VZVirtioConsoleDeviceSerialPortConfiguration,
-    VZVirtioFileSystemDeviceConfiguration, VZVirtioSocketDeviceConfiguration, VZVirtualMachineConfiguration,
+    VZDiskImageStorageDeviceAttachment, VZFileHandleSerialPortAttachment, VZLinuxBootLoader,
+    VZSharedDirectory, VZSingleDirectoryShare, VZVirtioBlockDeviceConfiguration,
+    VZVirtioConsoleDeviceSerialPortConfiguration, VZVirtioFileSystemDeviceConfiguration,
+    VZVirtioSocketDeviceConfiguration, VZVirtualMachineConfiguration,
 };
 
 use crate::machine::MachineError;
@@ -40,7 +41,9 @@ pub fn configure(
     vcpus: usize,
     mem_bytes: u64,
 ) -> Result<Retained<VZVirtualMachineConfiguration>, MachineError> {
-    let err = |e: Retained<objc2_foundation::NSError>| MachineError::Boot(e.localizedDescription().to_string());
+    let err = |e: Retained<objc2_foundation::NSError>| {
+        MachineError::Boot(e.localizedDescription().to_string())
+    };
     // SAFETY: plain framework calls on objects created here; none is shared across threads.
     unsafe {
         let boot = VZLinuxBootLoader::initWithKernelURL(VZLinuxBootLoader::alloc(), &url(kernel));
@@ -53,22 +56,34 @@ pub fn configure(
             false,
         )
         .map_err(err)?;
-        let blk = VZVirtioBlockDeviceConfiguration::initWithAttachment(VZVirtioBlockDeviceConfiguration::alloc(), &attachment);
+        let blk = VZVirtioBlockDeviceConfiguration::initWithAttachment(
+            VZVirtioBlockDeviceConfiguration::alloc(),
+            &attachment,
+        );
 
         let console = VZVirtioConsoleDeviceSerialPortConfiguration::new();
         let out = NSFileHandle::fileHandleWithStandardError();
-        let serial = VZFileHandleSerialPortAttachment::initWithFileHandleForReading_fileHandleForWriting(
-            VZFileHandleSerialPortAttachment::alloc(),
-            None,
-            Some(&out),
-        );
+        let serial =
+            VZFileHandleSerialPortAttachment::initWithFileHandleForReading_fileHandleForWriting(
+                VZFileHandleSerialPortAttachment::alloc(),
+                None,
+                Some(&out),
+            );
         console.setAttachment(Some(&serial));
 
         let vsock = VZVirtioSocketDeviceConfiguration::new();
 
-        let shared = VZSharedDirectory::initWithURL_readOnly(VZSharedDirectory::alloc(), &url(workspace), false);
-        let share = VZSingleDirectoryShare::initWithDirectory(VZSingleDirectoryShare::alloc(), &shared);
-        let fs = VZVirtioFileSystemDeviceConfiguration::initWithTag(VZVirtioFileSystemDeviceConfiguration::alloc(), &NSString::from_str("workspace"));
+        let shared = VZSharedDirectory::initWithURL_readOnly(
+            VZSharedDirectory::alloc(),
+            &url(workspace),
+            false,
+        );
+        let share =
+            VZSingleDirectoryShare::initWithDirectory(VZSingleDirectoryShare::alloc(), &shared);
+        let fs = VZVirtioFileSystemDeviceConfiguration::initWithTag(
+            VZVirtioFileSystemDeviceConfiguration::alloc(),
+            &NSString::from_str("workspace"),
+        );
         fs.setShare(Some(&share));
 
         let c = VZVirtualMachineConfiguration::new();
@@ -76,8 +91,12 @@ pub fn configure(
         c.setCPUCount(vcpus);
         c.setMemorySize(mem_bytes);
         c.setStorageDevices(&NSArray::from_retained_slice(&[Retained::into_super(blk)]));
-        c.setSerialPorts(&NSArray::from_retained_slice(&[Retained::into_super(console)]));
-        c.setSocketDevices(&NSArray::from_retained_slice(&[Retained::into_super(vsock)]));
+        c.setSerialPorts(&NSArray::from_retained_slice(&[Retained::into_super(
+            console,
+        )]));
+        c.setSocketDevices(&NSArray::from_retained_slice(&[Retained::into_super(
+            vsock,
+        )]));
         c.setDirectorySharingDevices(&NSArray::from_retained_slice(&[Retained::into_super(fs)]));
         c.validateWithError().map_err(err)?;
         Ok(c)

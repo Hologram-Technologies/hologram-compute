@@ -29,7 +29,10 @@ impl P9 {
     /// A device serving `fs`.
     #[must_use]
     pub fn new(fs: Workspace) -> Self {
-        Self { fs, fids: BTreeMap::new() }
+        Self {
+            fs,
+            fids: BTreeMap::new(),
+        }
     }
 }
 
@@ -82,7 +85,9 @@ impl Device for P9 {
         let Ok(n) = r.u32() else { return };
         self.fids.clear();
         for _ in 0..n {
-            let (Ok(f), Ok(i)) = (r.u32(), r.u64()) else { return };
+            let (Ok(f), Ok(i)) = (r.u32(), r.u64()) else {
+                return;
+            };
             self.fids.insert(f, i);
         }
         let rest = r.take(state.len() - 4 - 12 * n as usize).unwrap_or(&[]);

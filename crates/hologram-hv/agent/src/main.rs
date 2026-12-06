@@ -35,18 +35,35 @@ mod linux {
     fn mount(src: &str, dst: &str, fs: &str, flags: libc::c_ulong, data: &str) -> bool {
         let (src, dst, fs, data) = (c(src), c(dst), c(fs), c(data));
         // SAFETY: every pointer is a valid NUL-terminated string for the duration of the call.
-        let r = unsafe { libc::mount(src.as_ptr(), dst.as_ptr(), fs.as_ptr(), flags, data.as_ptr().cast()) };
+        let r = unsafe {
+            libc::mount(
+                src.as_ptr(),
+                dst.as_ptr(),
+                fs.as_ptr(),
+                flags,
+                data.as_ptr().cast(),
+            )
+        };
         r == 0
     }
 
     fn load_modules() {
         let order = std::fs::read_to_string("/m/order").unwrap_or_default();
         for name in order.lines().filter(|l| !l.is_empty()) {
-            let Ok(f) = File::open(format!("/m/{name}")) else { continue };
+            let Ok(f) = File::open(format!("/m/{name}")) else {
+                continue;
+            };
             let params = c("");
             let fd = std::os::fd::AsRawFd::as_raw_fd(&f);
             // SAFETY: `fd` is open for the call; `params` is a valid empty string.
-            let r = unsafe { libc::syscall(libc::SYS_finit_module, fd, params.as_ptr(), MODULE_INIT_COMPRESSED_FILE) };
+            let r = unsafe {
+                libc::syscall(
+                    libc::SYS_finit_module,
+                    fd,
+                    params.as_ptr(),
+                    MODULE_INIT_COMPRESSED_FILE,
+                )
+            };
             if r != 0 {
                 let e = std::io::Error::last_os_error();
                 if e.raw_os_error() != Some(libc::EEXIST) {
@@ -67,7 +84,10 @@ mod linux {
             std::thread::sleep(Duration::from_millis(2));
         }
         if !mount("/dev/vda", "/newroot", "ext4", 0, "") {
-            say(&format!("cannot mount the root: {}", std::io::Error::last_os_error()));
+            say(&format!(
+                "cannot mount the root: {}",
+                std::io::Error::last_os_error()
+            ));
             loop {
                 std::thread::sleep(Duration::from_secs(3600));
             }
@@ -107,7 +127,13 @@ mod linux {
                 // SAFETY: our copy of the read end.
                 unsafe { libc::close(fds[0]) };
                 for d in ["dev", "proc", "sys"] {
-                    mount(&format!("/{d}"), &format!("/newroot/{d}"), "", libc::MS_MOVE, "");
+                    mount(
+                        &format!("/{d}"),
+                        &format!("/newroot/{d}"),
+                        "",
+                        libc::MS_MOVE,
+                        "",
+                    );
                 }
                 let dot = c(".");
                 let slash = c("/");
@@ -126,7 +152,10 @@ mod linux {
                 let argv = [init.as_ptr(), std::ptr::null()];
                 // SAFETY: a NULL-terminated argv of valid strings.
                 unsafe { libc::execv(init.as_ptr(), argv.as_ptr()) };
-                say(&format!("exec /sbin/init: {}", std::io::Error::last_os_error()));
+                say(&format!(
+                    "exec /sbin/init: {}",
+                    std::io::Error::last_os_error()
+                ));
                 loop {
                     std::thread::sleep(Duration::from_secs(3600));
                 }
@@ -145,7 +174,9 @@ mod linux {
         a[4..8].copy_from_slice(&PORT.to_ne_bytes());
         a[8..12].copy_from_slice(&VMADDR_CID_ANY.to_ne_bytes());
         // SAFETY: `a` is a 16-byte sockaddr_vm.
-        if unsafe { libc::bind(s, a.as_ptr().cast(), 16) } != 0 || unsafe { libc::listen(s, 16) } != 0 {
+        if unsafe { libc::bind(s, a.as_ptr().cast(), 16) } != 0
+            || unsafe { libc::listen(s, 16) } != 0
+        {
             return Err(std::io::Error::last_os_error());
         }
         Ok(s)
@@ -153,7 +184,13 @@ mod linux {
 
     fn serve() -> ! {
         let _ = std::fs::create_dir_all("/workspace");
-        if !mount("hsworkspace", "/workspace", "9p", 0, "trans=virtio,version=9p2000.L,msize=262144") {
+        if !mount(
+            "hsworkspace",
+            "/workspace",
+            "9p",
+            0,
+            "trans=virtio,version=9p2000.L,msize=262144",
+        ) {
             say(&format!("workspace: {}", std::io::Error::last_os_error()));
         }
         let s = loop {
@@ -167,7 +204,14 @@ mod linux {
         };
         loop {
             // SAFETY: accepts on our listening socket; the address is not wanted.
-            let fd = unsafe { libc::accept4(s, std::ptr::null_mut(), std::ptr::null_mut(), libc::SOCK_CLOEXEC) };
+            let fd = unsafe {
+                libc::accept4(
+                    s,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    libc::SOCK_CLOEXEC,
+                )
+            };
             if fd < 0 {
                 continue;
             }
@@ -207,7 +251,10 @@ mod linux {
             .arg("-c")
             .arg(format!("exec 2>&1\n{cmd}"))
             .env_clear()
-            .env("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+            .env(
+                "PATH",
+                "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            )
             .env("HOME", "/root")
             .env("LANG", "C.UTF-8")
             .env("TERM", "dumb")
@@ -217,7 +264,10 @@ mod linux {
         match r {
             Ok(o) => {
                 use std::os::unix::process::ExitStatusExt;
-                let status = o.status.code().unwrap_or_else(|| 128 + o.status.signal().unwrap_or(0));
+                let status = o
+                    .status
+                    .code()
+                    .unwrap_or_else(|| 128 + o.status.signal().unwrap_or(0));
                 (status, o.stdout)
             }
             Err(e) => (127, e.to_string().into_bytes()),

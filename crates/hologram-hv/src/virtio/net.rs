@@ -55,12 +55,16 @@ impl PolicyEgress {
             .spawn(move || {
                 for (host, port, reply) in rx {
                     std::thread::spawn(move || {
-                        let addrs: Vec<SocketAddr> =
-                            (host.as_str(), port).to_socket_addrs().map(Iterator::collect).unwrap_or_default();
+                        let addrs: Vec<SocketAddr> = (host.as_str(), port)
+                            .to_socket_addrs()
+                            .map(Iterator::collect)
+                            .unwrap_or_default();
                         let stream = addrs
                             .into_iter()
                             .filter(|a| policy::egress(a.ip(), a.port(), true).is_ok())
-                            .find_map(|a| TcpStream::connect_timeout(&a, Duration::from_secs(10)).ok());
+                            .find_map(|a| {
+                                TcpStream::connect_timeout(&a, Duration::from_secs(10)).ok()
+                            });
                         if let Some(s) = &stream {
                             let _ = s.set_nonblocking(true);
                             let _ = s.set_nodelay(true);
@@ -70,7 +74,13 @@ impl PolicyEgress {
                 }
             })
             .ok();
-        Self { allow, conns: BTreeMap::new(), next: 1, lookups, refused: Vec::new() }
+        Self {
+            allow,
+            conns: BTreeMap::new(),
+            next: 1,
+            lookups,
+            refused: Vec::new(),
+        }
     }
 
     fn id(&mut self, c: Conn) -> u32 {
@@ -93,7 +103,8 @@ impl Egress for PolicyEgress {
 
     fn connect_host(&mut self, _ip: [u8; 4], host: &str, port: u16) -> u32 {
         if !policy::listed(host, &self.allow) {
-            self.refused.push((host.to_string(), policy::Refusal::NotListed));
+            self.refused
+                .push((host.to_string(), policy::Refusal::NotListed));
             return self.id(Conn::Closed);
         }
         // Resolved and connected off the device thread; every address is judged before use.
@@ -105,7 +116,9 @@ impl Egress for PolicyEgress {
     }
 
     fn status(&mut self, id: u32) -> EgressStatus {
-        let Some(c) = self.conns.get_mut(&id) else { return EgressStatus::Closed };
+        let Some(c) = self.conns.get_mut(&id) else {
+            return EgressStatus::Closed;
+        };
         if let Conn::Resolving(rx) = c {
             match rx.try_recv() {
                 Ok(Some(s)) => *c = Conn::Open { s, out: Vec::new() },
@@ -121,7 +134,9 @@ impl Egress for PolicyEgress {
     }
 
     fn recv(&mut self, id: u32) -> Vec<u8> {
-        let Some(Conn::Open { s, .. }) = self.conns.get_mut(&id) else { return Vec::new() };
+        let Some(Conn::Open { s, .. }) = self.conns.get_mut(&id) else {
+            return Vec::new();
+        };
         let mut buf = vec![0u8; 16384];
         match s.read(&mut buf) {
             Ok(0) => {
@@ -141,7 +156,9 @@ impl Egress for PolicyEgress {
     }
 
     fn send(&mut self, id: u32, data: &[u8]) {
-        let Some(Conn::Open { s, out }) = self.conns.get_mut(&id) else { return };
+        let Some(Conn::Open { s, out }) = self.conns.get_mut(&id) else {
+            return;
+        };
         out.extend_from_slice(data);
         while !out.is_empty() {
             match s.write(out) {
@@ -174,7 +191,11 @@ impl Net {
     /// A device whose traffic leaves through `egress`.
     #[must_use]
     pub fn new(egress: PolicyEgress) -> Self {
-        Self { nat: Nat::new(), egress, pending: VecDeque::new() }
+        Self {
+            nat: Nat::new(),
+            egress,
+            pending: VecDeque::new(),
+        }
     }
 
     fn deliver(&mut self, queues: &mut [Queue], mem: &dyn GuestMem) -> bool {
@@ -189,7 +210,8 @@ impl Net {
             };
             let mut hdr = [0u8; HDR];
             hdr[10] = 1; // num_buffers
-            let n = c.write_at(mem, 0, &hdr).unwrap_or(0) + c.write_at(mem, HDR, frame).unwrap_or(0);
+            let n =
+                c.write_at(mem, 0, &hdr).unwrap_or(0) + c.write_at(mem, HDR, frame).unwrap_or(0);
             let _ = queues[0].put(mem, c.head, n as u32);
             self.pending.pop_front();
             used = true;

@@ -56,14 +56,17 @@ pub fn vmlinux_from_bzimage(bz: &[u8]) -> Result<Vec<u8>, BootError> {
     let pm = (setup_sects + 1) * 512;
     let off = u32_at(bz, 0x248).ok_or(BootError::NotBzImage)? as usize;
     let len = u32_at(bz, 0x24c).ok_or(BootError::NotBzImage)? as usize;
-    let payload = bz.get(pm + off..pm + off + len).ok_or(BootError::NotBzImage)?;
+    let payload = bz
+        .get(pm + off..pm + off + len)
+        .ok_or(BootError::NotBzImage)?;
     if !payload.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
         return Err(BootError::Payload("the payload is not a zstd frame".into()));
     }
     let mut out = Vec::new();
     let mut dec = ruzstd::decoding::StreamingDecoder::new(payload)
         .map_err(|e| BootError::Payload(e.to_string()))?;
-    std::io::Read::read_to_end(&mut dec, &mut out).map_err(|e| BootError::Payload(e.to_string()))?;
+    std::io::Read::read_to_end(&mut dec, &mut out)
+        .map_err(|e| BootError::Payload(e.to_string()))?;
     Ok(out)
 }
 
@@ -112,11 +115,19 @@ impl Kernel {
                     segments.push((paddr, off, filesz));
                     end = end.max(paddr + memsz);
                 }
-                4 => pvh_entry = pvh_entry.or(find_pvh_note(elf.get(off..off + filesz).ok_or(BootError::NotElf)?)),
+                4 => {
+                    pvh_entry = pvh_entry.or(find_pvh_note(
+                        elf.get(off..off + filesz).ok_or(BootError::NotElf)?,
+                    ))
+                }
                 _ => {}
             }
         }
-        Ok(Self { segments, pvh_entry: pvh_entry.ok_or(BootError::NoPvhEntry)?, end })
+        Ok(Self {
+            segments,
+            pvh_entry: pvh_entry.ok_or(BootError::NoPvhEntry)?,
+            end,
+        })
     }
 }
 
@@ -166,11 +177,11 @@ fn cpio_entry(out: &mut Vec<u8>, ino: u32, name: &str, mode: u32, rdev: (u32, u3
     out.extend_from_slice(hdr.as_bytes());
     out.extend_from_slice(name.as_bytes());
     out.push(0);
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
     out.extend_from_slice(data);
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
 }
@@ -193,11 +204,25 @@ pub fn initrd(agent: &[u8], modules: &[(String, Vec<u8>)]) -> Vec<u8> {
     cpio_entry(&mut out, next(), "init", 0o100_755, (0, 0), agent);
     let mut order = String::new();
     for (name, bytes) in modules {
-        cpio_entry(&mut out, next(), &format!("m/{name}"), 0o100_644, (0, 0), bytes);
+        cpio_entry(
+            &mut out,
+            next(),
+            &format!("m/{name}"),
+            0o100_644,
+            (0, 0),
+            bytes,
+        );
         order.push_str(name);
         order.push('\n');
     }
-    cpio_entry(&mut out, next(), "m/order", 0o100_644, (0, 0), order.as_bytes());
+    cpio_entry(
+        &mut out,
+        next(),
+        "m/order",
+        0o100_644,
+        (0, 0),
+        order.as_bytes(),
+    );
     cpio_entry(&mut out, 0, "TRAILER!!!", 0, (0, 0), &[]);
     out
 }
@@ -207,7 +232,11 @@ pub fn initrd(agent: &[u8], modules: &[(String, Vec<u8>)]) -> Vec<u8> {
 pub fn e820(mem_bytes: u64) -> Vec<(u64, u64, u32)> {
     vec![
         (0, layout::EBDA_START, 1),
-        (layout::EBDA_START, layout::HIMEM_START - layout::EBDA_START, 2),
+        (
+            layout::EBDA_START,
+            layout::HIMEM_START - layout::EBDA_START,
+            2,
+        ),
         (layout::HIMEM_START, mem_bytes - layout::HIMEM_START, 1),
     ]
 }
@@ -215,7 +244,12 @@ pub fn e820(mem_bytes: u64) -> Vec<(u64, u64, u32)> {
 /// `hvm_start_info` (version 1) with one module (the initrd), the command line, the RSDP and
 /// the memory map, and the memory map itself. Returns `(address, bytes)` pairs to write.
 #[must_use]
-pub fn start_info(mem_bytes: u64, initrd_at: u64, initrd_len: u64, cmdline: &str) -> Vec<(u64, Vec<u8>)> {
+pub fn start_info(
+    mem_bytes: u64,
+    initrd_at: u64,
+    initrd_len: u64,
+    cmdline: &str,
+) -> Vec<(u64, Vec<u8>)> {
     let map = e820(mem_bytes);
     let mut si = Vec::with_capacity(56);
     si.extend_from_slice(&0x336e_c578u32.to_le_bytes()); // magic
@@ -254,7 +288,12 @@ pub fn start_info(mem_bytes: u64, initrd_at: u64, initrd_len: u64, cmdline: &str
 /// (`0x10`), and a TSS descriptor (`0x18`), as the PVH entry expects to be able to reload.
 #[must_use]
 pub fn gdt() -> [u64; 4] {
-    [0, 0x00cf_9b00_0000_ffff, 0x00cf_9300_0000_ffff, 0x0000_8b00_0000_0067]
+    [
+        0,
+        0x00cf_9b00_0000_ffff,
+        0x00cf_9300_0000_ffff,
+        0x0000_8b00_0000_0067,
+    ]
 }
 
 fn checksum(t: &[u8]) -> u8 {
@@ -345,7 +384,13 @@ pub fn acpi_tables(vcpus: u32) -> Vec<(u64, Vec<u8>)> {
 
     let mut scope = b"\\_SB_".to_vec();
     for (uid, s) in Slot::ALL.iter().enumerate() {
-        scope.extend_from_slice(&aml_device(&s.name(), uid as u8, s.base(), layout::MMIO_SIZE as u32, s.gsi()));
+        scope.extend_from_slice(&aml_device(
+            &s.name(),
+            uid as u8,
+            s.base(),
+            layout::MMIO_SIZE as u32,
+            s.gsi(),
+        ));
     }
     let mut dsdt = header(b"DSDT", 2);
     dsdt.push(0x10); // ScopeOp
@@ -360,8 +405,10 @@ pub fn acpi_tables(vcpus: u32) -> Vec<(u64, Vec<u8>)> {
 
     let mut fadt = header(b"FACP", 6);
     fadt.resize(276, 0);
-    let put32 = |t: &mut Vec<u8>, at: usize, v: u32| t[at..at + 4].copy_from_slice(&v.to_le_bytes());
-    let put64 = |t: &mut Vec<u8>, at: usize, v: u64| t[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    let put32 =
+        |t: &mut Vec<u8>, at: usize, v: u32| t[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let put64 =
+        |t: &mut Vec<u8>, at: usize, v: u64| t[at..at + 8].copy_from_slice(&v.to_le_bytes());
     put32(&mut fadt, 36, facs_at as u32); // FIRMWARE_CTRL
     put32(&mut fadt, 40, dsdt_at as u32); // DSDT
     fadt[46..48].copy_from_slice(&9u16.to_le_bytes()); // SCI_INT
@@ -369,14 +416,14 @@ pub fn acpi_tables(vcpus: u32) -> Vec<(u64, Vec<u8>)> {
     put32(&mut fadt, 64, u32::from(layout::PM1A_CNT_PORT)); // PM1a_CNT_BLK
     fadt[88] = 4; // PM1_EVT_LEN
     fadt[89] = 2; // PM1_CNT_LEN
-    // IAPC_BOOT_ARCH: no VGA, and no CMOS RTC, so the kernel does not spend a second waiting on
-    // an update-in-progress bit that never clears; the wall clock comes from kvm-clock.
+                  // IAPC_BOOT_ARCH: no VGA, and no CMOS RTC, so the kernel does not spend a second waiting on
+                  // an update-in-progress bit that never clears; the wall clock comes from kvm-clock.
     fadt[109..111].copy_from_slice(&0x0024u16.to_le_bytes());
     put32(&mut fadt, 112, (1 << 4) | (1 << 5)); // no power button, no sleep button
     fadt[131] = 0; // FADT minor version
     put64(&mut fadt, 132, facs_at); // X_FIRMWARE_CTRL
     put64(&mut fadt, 140, dsdt_at); // X_DSDT
-    // X_PM1a_EVT_BLK / X_PM1a_CNT_BLK: system I/O space generic addresses.
+                                    // X_PM1a_EVT_BLK / X_PM1a_CNT_BLK: system I/O space generic addresses.
     let gas = |t: &mut Vec<u8>, at: usize, port: u16, bits: u8| {
         t[at] = 1;
         t[at + 1] = bits;
@@ -401,7 +448,14 @@ pub fn acpi_tables(vcpus: u32) -> Vec<(u64, Vec<u8>)> {
     rsdp.extend_from_slice(&(rsdt_at as u32).to_le_bytes());
     rsdp[8] = checksum(&rsdp);
 
-    vec![(rsdp_at, rsdp), (rsdt_at, rsdt), (fadt_at, fadt), (facs_at, facs), (madt_at, madt), (dsdt_at, dsdt)]
+    vec![
+        (rsdp_at, rsdp),
+        (rsdt_at, rsdt),
+        (fadt_at, fadt),
+        (facs_at, facs),
+        (madt_at, madt),
+        (dsdt_at, dsdt),
+    ]
 }
 
 #[cfg(test)]
@@ -415,8 +469,17 @@ mod tests {
             if b.starts_with(b"FACS") {
                 continue;
             }
-            let n = if b.starts_with(b"RSD PTR ") { 20 } else { b.len() };
-            assert_eq!(b[..n].iter().fold(0u8, |a, x| a.wrapping_add(*x)), 0, "{:?}", &b[..4]);
+            let n = if b.starts_with(b"RSD PTR ") {
+                20
+            } else {
+                b.len()
+            };
+            assert_eq!(
+                b[..n].iter().fold(0u8, |a, x| a.wrapping_add(*x)),
+                0,
+                "{:?}",
+                &b[..4]
+            );
             assert!(*at + b.len() as u64 <= layout::HIMEM_START);
         }
         for w in t.windows(2) {

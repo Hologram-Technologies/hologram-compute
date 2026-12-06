@@ -118,7 +118,10 @@ impl GuestRam {
 
     /// The host-written bitmap since the last call, cleared.
     pub fn take_host_dirty(&self) -> Vec<u64> {
-        self.host_dirty.iter().map(|w| w.swap(0, Ordering::Relaxed)).collect()
+        self.host_dirty
+            .iter()
+            .map(|w| w.swap(0, Ordering::Relaxed))
+            .collect()
     }
 
     /// Pages present in the mapping (touched by the guest, a device, the loader or the pager), as
@@ -154,14 +157,18 @@ impl GuestMem for GuestRam {
     fn read(&self, gpa: u64, buf: &mut [u8]) -> Result<(), OutOfRange> {
         self.check(gpa, buf.len())?;
         // SAFETY: the range is inside the mapping (checked above) and `buf` is ours.
-        unsafe { std::ptr::copy_nonoverlapping(self.ptr.add(gpa as usize), buf.as_mut_ptr(), buf.len()) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(self.ptr.add(gpa as usize), buf.as_mut_ptr(), buf.len())
+        };
         Ok(())
     }
 
     fn write(&self, gpa: u64, data: &[u8]) -> Result<(), OutOfRange> {
         self.check(gpa, data.len())?;
         // SAFETY: as for `read`.
-        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr.add(gpa as usize), data.len()) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr.add(gpa as usize), data.len())
+        };
         self.mark(gpa, data.len());
         Ok(())
     }
@@ -239,7 +246,8 @@ pub struct Pager {
 }
 
 fn is_set(f: &[AtomicU64], p: u64) -> bool {
-    f.get((p / 64) as usize).is_some_and(|w| w.load(Ordering::Relaxed) & (1 << (p % 64)) != 0)
+    f.get((p / 64) as usize)
+        .is_some_and(|w| w.load(Ordering::Relaxed) & (1 << (p % 64)) != 0)
 }
 
 fn set_bit(f: &[AtomicU64], p: u64) {
@@ -256,24 +264,43 @@ impl Pager {
     /// The kernel's (no `userfaultfd`, or not permitted).
     pub fn register(ram: &GuestRam) -> io::Result<Self> {
         // SAFETY: a plain syscall returning a new descriptor or -1.
-        let fd = unsafe { libc::syscall(libc::SYS_userfaultfd, libc::O_CLOEXEC | libc::O_NONBLOCK) };
+        let fd =
+            unsafe { libc::syscall(libc::SYS_userfaultfd, libc::O_CLOEXEC | libc::O_NONBLOCK) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: `fd` was just returned and is owned by nothing else.
         let uffd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
-        let mut api = UffdioApi { api: UFFD_API, features: 0, ioctls: 0 };
+        let mut api = UffdioApi {
+            api: UFFD_API,
+            features: 0,
+            ioctls: 0,
+        };
         // SAFETY: the ioctl reads and writes exactly this struct.
         if unsafe { libc::ioctl(uffd.as_raw_fd(), UFFDIO_API, &mut api) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut reg = UffdioRegister { start: ram.host_addr(), len: ram.len(), mode: UFFDIO_REGISTER_MODE_MISSING, ioctls: 0 };
+        let mut reg = UffdioRegister {
+            start: ram.host_addr(),
+            len: ram.len(),
+            mode: UFFDIO_REGISTER_MODE_MISSING,
+            ioctls: 0,
+        };
         // SAFETY: as above; the range is our own mapping.
         if unsafe { libc::ioctl(uffd.as_raw_fd(), UFFDIO_REGISTER, &mut reg) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        let filled = Arc::new((0..ram.len().div_ceil(PAGE).div_ceil(64)).map(|_| AtomicU64::new(0)).collect());
-        Ok(Self { uffd, stop: Arc::new(AtomicBool::new(false)), filled, stats: Arc::new(PagerStats::default()) })
+        let filled = Arc::new(
+            (0..ram.len().div_ceil(PAGE).div_ceil(64))
+                .map(|_| AtomicU64::new(0))
+                .collect(),
+        );
+        Ok(Self {
+            uffd,
+            stop: Arc::new(AtomicBool::new(false)),
+            filled,
+            stats: Arc::new(PagerStats::default()),
+        })
     }
 
     /// Serve faults on a thread until [`Pager::stop`]. A named page is read from `store` at its
@@ -287,85 +314,124 @@ impl Pager {
     /// # Errors
     ///
     /// When the thread cannot start.
-    pub fn serve(&self, base: u64, len: u64, names: Arc<Vec<(u64, [u8; 32], u64)>>, store: Arc<PackStore>) -> io::Result<std::thread::JoinHandle<()>> {
+    pub fn serve(
+        &self,
+        base: u64,
+        len: u64,
+        names: Arc<Vec<(u64, [u8; 32], u64)>>,
+        store: Arc<PackStore>,
+    ) -> io::Result<std::thread::JoinHandle<()>> {
         let fd = self.uffd.try_clone()?;
         let stop = self.stop.clone();
         let stats = self.stats.clone();
         let filled = self.filled.clone();
         let pages = len / PAGE;
-        std::thread::Builder::new().name("hv-pager".into()).stack_size(256 << 10).spawn(move || {
-            crate::kvm::seccomp::confine(crate::kvm::seccomp::Role::Pager);
-            let is = |f: &[AtomicU64], p: u64| is_set(f, p);
-            let set = |f: &[AtomicU64], p: u64| set_bit(f, p);
-            let mut msg = [0u8; 32];
-            let mut page = Box::new([0u8; PAGE as usize]);
-            while !stop.load(Ordering::Relaxed) {
-                let mut pfd = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-                // SAFETY: one pollfd, ours.
-                if unsafe { libc::poll(&mut pfd, 1, 100) } <= 0 {
-                    continue;
-                }
-                // SAFETY: reads at most 32 bytes into `msg`.
-                let n = unsafe { libc::read(fd.as_raw_fd(), msg.as_mut_ptr().cast(), msg.len()) };
-                if n != 32 || msg[0] != UFFD_EVENT_PAGEFAULT {
-                    continue;
-                }
-                let addr = u64::from_le_bytes(msg[16..24].try_into().unwrap_or_default()) & !(PAGE - 1);
-                let index = (addr - base) / PAGE;
-                match names.binary_search_by_key(&index, |n| n.0) {
-                    Ok(at) => {
-                        // This page and the named, unfilled pages right after it.
-                        let mut i = at;
-                        while i < names.len() && i < at + READ_AROUND && (i == at || !is(&filled, names[i].0)) {
-                            let (p, d, off) = names[i];
-                            if is(&filled, p) {
+        std::thread::Builder::new()
+            .name("hv-pager".into())
+            .stack_size(256 << 10)
+            .spawn(move || {
+                crate::kvm::seccomp::confine(crate::kvm::seccomp::Role::Pager);
+                let is = |f: &[AtomicU64], p: u64| is_set(f, p);
+                let set = |f: &[AtomicU64], p: u64| set_bit(f, p);
+                let mut msg = [0u8; 32];
+                let mut page = Box::new([0u8; PAGE as usize]);
+                while !stop.load(Ordering::Relaxed) {
+                    let mut pfd = libc::pollfd {
+                        fd: fd.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    // SAFETY: one pollfd, ours.
+                    if unsafe { libc::poll(&mut pfd, 1, 100) } <= 0 {
+                        continue;
+                    }
+                    // SAFETY: reads at most 32 bytes into `msg`.
+                    let n =
+                        unsafe { libc::read(fd.as_raw_fd(), msg.as_mut_ptr().cast(), msg.len()) };
+                    if n != 32 || msg[0] != UFFD_EVENT_PAGEFAULT {
+                        continue;
+                    }
+                    let addr = u64::from_le_bytes(msg[16..24].try_into().unwrap_or_default())
+                        & !(PAGE - 1);
+                    let index = (addr - base) / PAGE;
+                    match names.binary_search_by_key(&index, |n| n.0) {
+                        Ok(at) => {
+                            // This page and the named, unfilled pages right after it.
+                            let mut i = at;
+                            while i < names.len()
+                                && i < at + READ_AROUND
+                                && (i == at || !is(&filled, names[i].0))
+                            {
+                                let (p, d, off) = names[i];
+                                if is(&filled, p) {
+                                    i += 1;
+                                    continue;
+                                }
+                                let ok = store.read_into(off, &mut page[..]).is_ok()
+                                    && kappa::digest(&page[..]) == d;
+                                if !ok {
+                                    // A missing or corrupt piece: the guest gets zeros, and the run is marked.
+                                    page.fill(0);
+                                    let _ = stats.failed.compare_exchange(
+                                        0,
+                                        p + 1,
+                                        Ordering::Relaxed,
+                                        Ordering::Relaxed,
+                                    );
+                                }
+                                let mut c = UffdioCopy {
+                                    dst: base + p * PAGE,
+                                    src: page.as_ptr() as u64,
+                                    len: PAGE,
+                                    mode: 0,
+                                    copy: 0,
+                                };
+                                // SAFETY: copies one page from our buffer into the registered range.
+                                unsafe { libc::ioctl(fd.as_raw_fd(), UFFDIO_COPY, &mut c) };
+                                set(&filled, p);
+                                stats.fetched.fetch_add(1, Ordering::Relaxed);
+                                stats.bytes.fetch_add(PAGE, Ordering::Relaxed);
                                 i += 1;
-                                continue;
                             }
-                            let ok = store.read_into(off, &mut page[..]).is_ok() && kappa::digest(&page[..]) == d;
-                            if !ok {
-                                // A missing or corrupt piece: the guest gets zeros, and the run is marked.
-                                page.fill(0);
-                                let _ = stats.failed.compare_exchange(0, p + 1, Ordering::Relaxed, Ordering::Relaxed);
+                        }
+                        Err(at) => {
+                            // The run of unnamed pages between the named neighbours, within 2 MiB.
+                            let lo_named = if at == 0 { 0 } else { names[at - 1].0 + 1 };
+                            let hi_named = names.get(at).map_or(pages, |n| n.0);
+                            let window = index & !511;
+                            let (mut lo, mut hi) = (index, index + 1);
+                            while lo > lo_named.max(window) && !is(&filled, lo - 1) {
+                                lo -= 1;
                             }
-                            let mut c = UffdioCopy { dst: base + p * PAGE, src: page.as_ptr() as u64, len: PAGE, mode: 0, copy: 0 };
-                            // SAFETY: copies one page from our buffer into the registered range.
-                            unsafe { libc::ioctl(fd.as_raw_fd(), UFFDIO_COPY, &mut c) };
-                            set(&filled, p);
-                            stats.fetched.fetch_add(1, Ordering::Relaxed);
-                            stats.bytes.fetch_add(PAGE, Ordering::Relaxed);
-                            i += 1;
+                            while hi < hi_named.min(window + 512) && !is(&filled, hi) {
+                                hi += 1;
+                            }
+                            let mut z = UffdioZeropage {
+                                start: base + lo * PAGE,
+                                len: (hi - lo) * PAGE,
+                                mode: 0,
+                                zeropage: 0,
+                            };
+                            // SAFETY: maps zero pages over a range of the registered mapping.
+                            unsafe { libc::ioctl(fd.as_raw_fd(), UFFDIO_ZEROPAGE, &mut z) };
+                            for p in lo..hi {
+                                set(&filled, p);
+                            }
+                            stats.zeroed.fetch_add(hi - lo, Ordering::Relaxed);
                         }
-                    }
-                    Err(at) => {
-                        // The run of unnamed pages between the named neighbours, within 2 MiB.
-                        let lo_named = if at == 0 { 0 } else { names[at - 1].0 + 1 };
-                        let hi_named = names.get(at).map_or(pages, |n| n.0);
-                        let window = index & !511;
-                        let (mut lo, mut hi) = (index, index + 1);
-                        while lo > lo_named.max(window) && !is(&filled, lo - 1) {
-                            lo -= 1;
-                        }
-                        while hi < hi_named.min(window + 512) && !is(&filled, hi) {
-                            hi += 1;
-                        }
-                        let mut z = UffdioZeropage { start: base + lo * PAGE, len: (hi - lo) * PAGE, mode: 0, zeropage: 0 };
-                        // SAFETY: maps zero pages over a range of the registered mapping.
-                        unsafe { libc::ioctl(fd.as_raw_fd(), UFFDIO_ZEROPAGE, &mut z) };
-                        for p in lo..hi {
-                            set(&filled, p);
-                        }
-                        stats.zeroed.fetch_add(hi - lo, Ordering::Relaxed);
                     }
                 }
-            }
-        })
+            })
     }
 
     /// Named pages already in RAM: the working set so far.
     #[must_use]
     pub fn filled_named(&self, names: &[(u64, [u8; 32], u64)]) -> Vec<u64> {
-        names.iter().filter(|n| is_set(&self.filled, n.0)).map(|n| n.0).collect()
+        names
+            .iter()
+            .filter(|n| is_set(&self.filled, n.0))
+            .map(|n| n.0)
+            .collect()
     }
 
     /// Bring `hot` (pages a previous wake touched before its guest was ready) in ahead of the
@@ -375,48 +441,73 @@ impl Pager {
     /// # Errors
     ///
     /// When the thread cannot start.
-    pub fn prefetch(&self, base: u64, names: Arc<Vec<(u64, [u8; 32], u64)>>, hot: Vec<u64>, store: Arc<PackStore>) -> io::Result<std::thread::JoinHandle<()>> {
+    pub fn prefetch(
+        &self,
+        base: u64,
+        names: Arc<Vec<(u64, [u8; 32], u64)>>,
+        hot: Vec<u64>,
+        store: Arc<PackStore>,
+    ) -> io::Result<std::thread::JoinHandle<()>> {
         let fd = self.uffd.try_clone()?;
         let stats = self.stats.clone();
         let filled = self.filled.clone();
-        std::thread::Builder::new().name("hv-prefetch".into()).stack_size(256 << 10).spawn(move || {
-            crate::kvm::seccomp::confine(crate::kvm::seccomp::Role::Pager);
-            let mut want: Vec<(u64, [u8; 32], u64)> =
-                hot.iter().filter_map(|p| names.binary_search_by_key(p, |n| n.0).ok().map(|i| names[i])).collect();
-            want.sort_unstable_by_key(|n| n.2);
-            const STRIDE: u64 = PAGE + 36;
-            let mut buf = vec![0u8; (64 * STRIDE) as usize];
-            let mut i = 0;
-            while i < want.len() {
-                // A run of pieces laid out back to back in the pack.
-                let mut j = i + 1;
-                while j < want.len() && j - i < 64 && want[j].2 == want[j - 1].2 + STRIDE {
-                    j += 1;
-                }
-                let span = ((j - i) as u64 - 1) * STRIDE + PAGE;
-                if store.read_into(want[i].2, &mut buf[..span as usize]).is_ok() {
-                    for (k, (p, d, _)) in want[i..j].iter().enumerate() {
-                        if is_set(&filled, *p) {
-                            continue;
-                        }
-                        let at = k * STRIDE as usize;
-                        let page = &buf[at..at + PAGE as usize];
-                        if kappa::digest(page) != *d {
-                            continue;
-                        }
-                        let mut c = UffdioCopy { dst: base + p * PAGE, src: page.as_ptr() as u64, len: PAGE, mode: 0, copy: 0 };
-                        // SAFETY: copies one page from our buffer into the registered range; a
-                        // page the fault thread filled first is refused with EEXIST, harmlessly.
-                        if unsafe { libc::ioctl(fd.as_raw_fd(), UFFDIO_COPY, &mut c) } == 0 {
-                            set_bit(&filled, *p);
-                            stats.fetched.fetch_add(1, Ordering::Relaxed);
-                            stats.bytes.fetch_add(PAGE, Ordering::Relaxed);
+        std::thread::Builder::new()
+            .name("hv-prefetch".into())
+            .stack_size(256 << 10)
+            .spawn(move || {
+                crate::kvm::seccomp::confine(crate::kvm::seccomp::Role::Pager);
+                let mut want: Vec<(u64, [u8; 32], u64)> = hot
+                    .iter()
+                    .filter_map(|p| {
+                        names
+                            .binary_search_by_key(p, |n| n.0)
+                            .ok()
+                            .map(|i| names[i])
+                    })
+                    .collect();
+                want.sort_unstable_by_key(|n| n.2);
+                const STRIDE: u64 = PAGE + 36;
+                let mut buf = vec![0u8; (64 * STRIDE) as usize];
+                let mut i = 0;
+                while i < want.len() {
+                    // A run of pieces laid out back to back in the pack.
+                    let mut j = i + 1;
+                    while j < want.len() && j - i < 64 && want[j].2 == want[j - 1].2 + STRIDE {
+                        j += 1;
+                    }
+                    let span = ((j - i) as u64 - 1) * STRIDE + PAGE;
+                    if store
+                        .read_into(want[i].2, &mut buf[..span as usize])
+                        .is_ok()
+                    {
+                        for (k, (p, d, _)) in want[i..j].iter().enumerate() {
+                            if is_set(&filled, *p) {
+                                continue;
+                            }
+                            let at = k * STRIDE as usize;
+                            let page = &buf[at..at + PAGE as usize];
+                            if kappa::digest(page) != *d {
+                                continue;
+                            }
+                            let mut c = UffdioCopy {
+                                dst: base + p * PAGE,
+                                src: page.as_ptr() as u64,
+                                len: PAGE,
+                                mode: 0,
+                                copy: 0,
+                            };
+                            // SAFETY: copies one page from our buffer into the registered range; a
+                            // page the fault thread filled first is refused with EEXIST, harmlessly.
+                            if unsafe { libc::ioctl(fd.as_raw_fd(), UFFDIO_COPY, &mut c) } == 0 {
+                                set_bit(&filled, *p);
+                                stats.fetched.fetch_add(1, Ordering::Relaxed);
+                                stats.bytes.fetch_add(PAGE, Ordering::Relaxed);
+                            }
                         }
                     }
+                    i = j;
                 }
-                i = j;
-            }
-        })
+            })
     }
 
     /// End the serving thread.

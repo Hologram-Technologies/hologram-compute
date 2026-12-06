@@ -5,8 +5,8 @@
 //! the raw bytes of its KVM struct through the `zerocopy` derives `kvm-bindings` provides.
 
 use kvm_bindings::{
-    kvm_debugregs, kvm_fpu, kvm_lapic_state, kvm_mp_state, kvm_msr_entry, kvm_regs, kvm_segment, kvm_sregs,
-    kvm_vcpu_events, kvm_xcrs, kvm_xsave, CpuId, Msrs,
+    kvm_debugregs, kvm_fpu, kvm_lapic_state, kvm_mp_state, kvm_msr_entry, kvm_regs, kvm_segment,
+    kvm_sregs, kvm_vcpu_events, kvm_xcrs, kvm_xsave, CpuId, Msrs,
 };
 use kvm_ioctls::{Kvm, VcpuFd};
 use zerocopy::{AsBytes, FromBytes};
@@ -35,7 +35,9 @@ fn e(what: &str) -> impl Fn(kvm_ioctls::Error) -> String + '_ {
 ///
 /// KVM's.
 pub fn cpuid(kvm: &Kvm, id: u32, n: u32) -> Res<CpuId> {
-    let mut c = kvm.get_supported_cpuid(MAX_CPUID).map_err(e("supported cpuid"))?;
+    let mut c = kvm
+        .get_supported_cpuid(MAX_CPUID)
+        .map_err(e("supported cpuid"))?;
     for ent in c.as_mut_slice() {
         match ent.function {
             1 => {
@@ -86,7 +88,11 @@ pub fn msr_list(kvm: &Kvm, probe: &VcpuFd) -> Res<Vec<u32>> {
     let all = kvm.get_msr_index_list().map_err(e("msr index list"))?;
     let mut keep = Vec::new();
     for &index in all.as_slice() {
-        let mut one = Msrs::from_entries(&[kvm_msr_entry { index, ..Default::default() }]).map_err(|x| format!("{x:?}"))?;
+        let mut one = Msrs::from_entries(&[kvm_msr_entry {
+            index,
+            ..Default::default()
+        }])
+        .map_err(|x| format!("{x:?}"))?;
         if matches!(probe.get_msrs(&mut one), Ok(1)) {
             keep.push(index);
         }
@@ -99,7 +105,11 @@ fn set_msrs(v: &VcpuFd, entries: &[kvm_msr_entry]) -> Res<()> {
         let m = Msrs::from_entries(chunk).map_err(|x| format!("{x:?}"))?;
         let n = v.set_msrs(&m).map_err(e("set msrs"))?;
         if n != chunk.len() {
-            return Err(format!("set msrs: {n} of {} (index {:#x} refused)", chunk.len(), chunk[n].index));
+            return Err(format!(
+                "set msrs: {n} of {} (index {:#x} refused)",
+                chunk.len(),
+                chunk[n].index
+            ));
         }
     }
     Ok(())
@@ -137,7 +147,11 @@ fn boot_msrs() -> Vec<kvm_msr_entry> {
         (MSR_MTRR_DEF_TYPE, (1 << 11) | 6),
     ]
     .into_iter()
-    .map(|(index, data)| kvm_msr_entry { index, data, ..Default::default() })
+    .map(|(index, data)| kvm_msr_entry {
+        index,
+        data,
+        ..Default::default()
+    })
     .collect()
 }
 
@@ -150,7 +164,12 @@ fn boot_msrs() -> Vec<kvm_msr_entry> {
 pub fn setup(v: &VcpuFd, cpuid: &CpuId, bsp: Option<u32>) -> Res<()> {
     v.set_cpuid2(cpuid).map_err(e("set cpuid"))?;
     set_msrs(v, &boot_msrs())?;
-    v.set_fpu(&kvm_fpu { fcw: 0x37f, mxcsr: 0x1f80, ..Default::default() }).map_err(e("set fpu"))?;
+    v.set_fpu(&kvm_fpu {
+        fcw: 0x37f,
+        mxcsr: 0x1f80,
+        ..Default::default()
+    })
+    .map_err(e("set fpu"))?;
     set_lint(v)?;
     let Some(entry) = bsp else { return Ok(()) };
     let mut s = v.get_sregs().map_err(e("get sregs"))?;
@@ -173,7 +192,15 @@ pub fn setup(v: &VcpuFd, cpuid: &CpuId, bsp: Option<u32>) -> Res<()> {
     s.fs = s.ds;
     s.gs = s.ds;
     s.ss = s.ds;
-    s.tr = kvm_segment { base: 0, limit: 0x67, selector: 0x18, type_: 0xb, present: 1, s: 0, ..Default::default() };
+    s.tr = kvm_segment {
+        base: 0,
+        limit: 0x67,
+        selector: 0x18,
+        type_: 0xb,
+        present: 1,
+        s: 0,
+        ..Default::default()
+    };
     s.gdt.base = layout::GDT_ADDR;
     s.gdt.limit = 31;
     s.idt.base = 0;
@@ -183,7 +210,12 @@ pub fn setup(v: &VcpuFd, cpuid: &CpuId, bsp: Option<u32>) -> Res<()> {
     s.cr4 = 0;
     s.efer = 0;
     v.set_sregs(&s).map_err(e("set sregs"))?;
-    let r = kvm_regs { rflags: 0x2, rip: u64::from(entry), rbx: layout::START_INFO_ADDR, ..Default::default() };
+    let r = kvm_regs {
+        rflags: 0x2,
+        rip: u64::from(entry),
+        rbx: layout::START_INFO_ADDR,
+        ..Default::default()
+    };
     v.set_regs(&r).map_err(e("set regs"))
 }
 
@@ -208,9 +240,18 @@ pub fn save(v: &VcpuFd, msrs: &[u32]) -> Res<Vec<u8>> {
     put(&mut o, v.get_sregs().map_err(e("get sregs"))?.as_bytes());
     put(&mut o, v.get_xsave().map_err(e("get xsave"))?.as_bytes());
     put(&mut o, v.get_xcrs().map_err(e("get xcrs"))?.as_bytes());
-    put(&mut o, v.get_debug_regs().map_err(e("get debugregs"))?.as_bytes());
+    put(
+        &mut o,
+        v.get_debug_regs().map_err(e("get debugregs"))?.as_bytes(),
+    );
     put(&mut o, v.get_lapic().map_err(e("get lapic"))?.as_bytes());
-    let mut entries: Vec<kvm_msr_entry> = msrs.iter().map(|&index| kvm_msr_entry { index, ..Default::default() }).collect();
+    let mut entries: Vec<kvm_msr_entry> = msrs
+        .iter()
+        .map(|&index| kvm_msr_entry {
+            index,
+            ..Default::default()
+        })
+        .collect();
     for chunk in entries.chunks_mut(64) {
         let mut m = Msrs::from_entries(chunk).map_err(|x| format!("{x:?}"))?;
         let n = v.get_msrs(&mut m).map_err(e("get msrs"))?;
@@ -224,8 +265,14 @@ pub fn save(v: &VcpuFd, msrs: &[u32]) -> Res<Vec<u8>> {
         o.extend_from_slice(&m.index.to_le_bytes());
         o.extend_from_slice(&m.data.to_le_bytes());
     }
-    put(&mut o, v.get_vcpu_events().map_err(e("get events"))?.as_bytes());
-    put(&mut o, v.get_mp_state().map_err(e("get mp state"))?.as_bytes());
+    put(
+        &mut o,
+        v.get_vcpu_events().map_err(e("get events"))?.as_bytes(),
+    );
+    put(
+        &mut o,
+        v.get_mp_state().map_err(e("get mp state"))?.as_bytes(),
+    );
     Ok(o)
 }
 
@@ -247,7 +294,11 @@ pub fn restore(v: &VcpuFd, cpuid: &CpuId, bytes: &[u8]) -> Res<()> {
     for _ in 0..n {
         let index = r.u32().map_err(|_| "msrs cut short")?;
         let data = r.u64().map_err(|_| "msrs cut short")?;
-        msrs.push(kvm_msr_entry { index, data, ..Default::default() });
+        msrs.push(kvm_msr_entry {
+            index,
+            data,
+            ..Default::default()
+        });
     }
     let events: kvm_vcpu_events = get(&mut r)?;
     let mp: kvm_mp_state = get(&mut r)?;

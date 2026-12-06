@@ -112,7 +112,11 @@ impl<'a> Reader<'a> {
     ///
     /// When cut short.
     pub fn u32(&mut self) -> Result<u32, ManifestError> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().map_err(|_| ManifestError::Malformed)?))
+        Ok(u32::from_le_bytes(
+            self.take(4)?
+                .try_into()
+                .map_err(|_| ManifestError::Malformed)?,
+        ))
     }
     /// A little-endian `u64`.
     ///
@@ -120,7 +124,11 @@ impl<'a> Reader<'a> {
     ///
     /// When cut short.
     pub fn u64(&mut self) -> Result<u64, ManifestError> {
-        Ok(u64::from_le_bytes(self.take(8)?.try_into().map_err(|_| ManifestError::Malformed)?))
+        Ok(u64::from_le_bytes(
+            self.take(8)?
+                .try_into()
+                .map_err(|_| ManifestError::Malformed)?,
+        ))
     }
     /// A length-prefixed byte string.
     ///
@@ -151,11 +159,16 @@ impl<'a> Reader<'a> {
         let mut out = Vec::with_capacity(n as usize);
         let mut next = 0u64;
         for _ in 0..n {
-            let i = next.checked_add(self.leb()?).ok_or(ManifestError::Malformed)?;
+            let i = next
+                .checked_add(self.leb()?)
+                .ok_or(ManifestError::Malformed)?;
             if i >= limit {
                 return Err(ManifestError::Malformed);
             }
-            let d: [u8; 32] = self.take(32)?.try_into().map_err(|_| ManifestError::Malformed)?;
+            let d: [u8; 32] = self
+                .take(32)?
+                .try_into()
+                .map_err(|_| ManifestError::Malformed)?;
             out.push((i, d));
             next = i + 1;
         }
@@ -170,7 +183,9 @@ impl Manifest {
     /// The manifest as bytes. The same machine always gives the same bytes.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut o = Vec::with_capacity(64 + self.machine.len() + 40 * (self.ram.len() + self.disk_blocks.len()));
+        let mut o = Vec::with_capacity(
+            64 + self.machine.len() + 40 * (self.ram.len() + self.disk_blocks.len()),
+        );
         o.extend_from_slice(MAGIC);
         o.extend_from_slice(&VERSION.to_le_bytes());
         o.extend_from_slice(&self.mem_bytes.to_le_bytes());
@@ -210,7 +225,18 @@ impl Manifest {
         if !r.b.is_empty() {
             return Err(ManifestError::Malformed);
         }
-        Ok(Self { mem_bytes, vcpus, backend, machine, devices, disk_base, disk_tree, disk_bytes, disk_blocks, ram })
+        Ok(Self {
+            mem_bytes,
+            vcpus,
+            backend,
+            machine,
+            devices,
+            disk_base,
+            disk_tree,
+            disk_bytes,
+            disk_blocks,
+            ram,
+        })
     }
 }
 
@@ -249,7 +275,10 @@ mod tests {
         };
         let b = m.encode();
         assert_eq!(Manifest::decode(&b).unwrap(), m);
-        assert_eq!(Manifest::decode(&b[..b.len() - 1]), Err(ManifestError::Malformed));
+        assert_eq!(
+            Manifest::decode(&b[..b.len() - 1]),
+            Err(ManifestError::Malformed)
+        );
         let mut bad = b.clone();
         bad[0] = b'X';
         assert_eq!(Manifest::decode(&bad), Err(ManifestError::NotManifest));

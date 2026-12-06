@@ -58,7 +58,9 @@ impl Bits {
         Self(vec![0; n.div_ceil(64) as usize])
     }
     fn get(&self, i: u64) -> bool {
-        self.0.get((i / 64) as usize).is_some_and(|w| w & (1 << (i % 64)) != 0)
+        self.0
+            .get((i / 64) as usize)
+            .is_some_and(|w| w & (1 << (i % 64)) != 0)
     }
     fn set(&mut self, i: u64) {
         if let Some(w) = self.0.get_mut((i / 64) as usize) {
@@ -71,7 +73,9 @@ impl Bits {
     fn ones(&self) -> impl Iterator<Item = u64> + '_ {
         self.0.iter().enumerate().flat_map(|(i, w)| {
             let w = *w;
-            (0..64).filter(move |b| w & (1 << b) != 0).map(move |b| i as u64 * 64 + b)
+            (0..64)
+                .filter(move |b| w & (1 << b) != 0)
+                .map(move |b| i as u64 * 64 + b)
         })
     }
 }
@@ -135,6 +139,7 @@ impl KappaDisk {
     /// # Errors
     ///
     /// [`DiskError::Mismatch`] when the table does not hash to the blob's κ.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         base: File,
         base_kappa: KappaLabel71,
@@ -153,7 +158,8 @@ impl KappaDisk {
             };
             map.push((*b, *d, off));
         }
-        tree.verify_root(&base_kappa).map_err(|_| DiskError::Mismatch(u64::MAX))?;
+        tree.verify_root(&base_kappa)
+            .map_err(|_| DiskError::Mismatch(u64::MAX))?;
         let blocks = tree.len().div_ceil(BLOCK);
         overlay.set_len(tree.len())?;
         Ok(Self {
@@ -187,10 +193,15 @@ impl KappaDisk {
         if self.verified.get(piece) {
             return Ok(());
         }
-        let r = self.tree.piece_range(piece).map_err(|_| DiskError::OutOfRange)?;
+        let r = self
+            .tree
+            .piece_range(piece)
+            .map_err(|_| DiskError::OutOfRange)?;
         let mut buf = vec![0u8; (r.end - r.start) as usize];
         pread(&self.base, &mut buf, r.start)?;
-        self.tree.verify_piece(piece, &buf).map_err(|_| DiskError::Mismatch(piece))?;
+        self.tree
+            .verify_piece(piece, &buf)
+            .map_err(|_| DiskError::Mismatch(piece))?;
         self.verified.set(piece);
         self.stats.pieces_verified += 1;
         self.stats.base_bytes_read += buf.len() as u64;
@@ -204,7 +215,9 @@ impl KappaDisk {
             return Ok(());
         }
         if let Some((d, off)) = self.named_at(b) {
-            self.store.read_into(off, out).map_err(|_| DiskError::Missing(b))?;
+            self.store
+                .read_into(off, out)
+                .map_err(|_| DiskError::Missing(b))?;
             if kappa::digest(out) != d {
                 return Err(DiskError::Mismatch(b));
             }
@@ -225,7 +238,9 @@ impl KappaDisk {
     ///
     /// [`DiskError`].
     pub fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), DiskError> {
-        let end = offset.checked_add(buf.len() as u64).ok_or(DiskError::OutOfRange)?;
+        let end = offset
+            .checked_add(buf.len() as u64)
+            .ok_or(DiskError::OutOfRange)?;
         if end > self.len() {
             return Err(DiskError::OutOfRange);
         }
@@ -244,7 +259,9 @@ impl KappaDisk {
                 }
                 let run_end = ((last + 1) * BLOCK).min(offset + buf.len() as u64);
                 let n = (run_end - pos) as usize;
-                for piece in pos / hologram_space::PIECE_LEN..=(run_end - 1) / hologram_space::PIECE_LEN {
+                for piece in
+                    pos / hologram_space::PIECE_LEN..=(run_end - 1) / hologram_space::PIECE_LEN
+                {
                     self.ensure_piece(piece)?;
                 }
                 pread(&self.base, &mut buf[done..done + n], pos)?;
@@ -264,7 +281,10 @@ impl KappaDisk {
     }
 
     fn named_at(&self, b: u64) -> Option<([u8; 32], u64)> {
-        self.named.binary_search_by_key(&b, |n| n.0).ok().map(|i| (self.named[i].1, self.named[i].2))
+        self.named
+            .binary_search_by_key(&b, |n| n.0)
+            .ok()
+            .map(|i| (self.named[i].1, self.named[i].2))
     }
 
     /// Write `data` at `offset`.
@@ -273,7 +293,9 @@ impl KappaDisk {
     ///
     /// [`DiskError`].
     pub fn write(&mut self, offset: u64, data: &[u8]) -> Result<(), DiskError> {
-        let end = offset.checked_add(data.len() as u64).ok_or(DiskError::OutOfRange)?;
+        let end = offset
+            .checked_add(data.len() as u64)
+            .ok_or(DiskError::OutOfRange)?;
         if end > self.len() {
             return Err(DiskError::OutOfRange);
         }
@@ -372,7 +394,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let img: Vec<u8> = (0..(3 << 20) + 4096).map(|i| (i % 251) as u8).collect();
-        File::create(dir.join("img")).unwrap().write_all(&img).unwrap();
+        File::create(dir.join("img"))
+            .unwrap()
+            .write_all(&img)
+            .unwrap();
         let tree = PieceTree::from_bytes(&img);
         let base_kappa = hologram_space::kappa::address_bytes(&img);
         let store = Arc::new(PackStore::open(dir.join("store")).unwrap());
@@ -382,7 +407,13 @@ mod tests {
                 base_kappa,
                 tree.clone(),
                 base_kappa,
-                std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(dir.join(ov)).unwrap(),
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(true)
+                    .read(true)
+                    .write(true)
+                    .open(dir.join(ov))
+                    .unwrap(),
                 named,
                 None,
                 store.clone(),

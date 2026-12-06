@@ -122,13 +122,18 @@ impl PackStore {
         let dir = dir.as_ref().to_path_buf();
         fs::create_dir_all(&dir)?;
         let path = dir.join("pack");
-        let append = OpenOptions::new().create(true).append(true).read(true).open(&path)?;
+        let append = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .read(true)
+            .open(&path)?;
         let pack = File::open(&path)?;
         let end = append.metadata()?.len();
         let covered = fs::File::open(dir.join("index")).ok().and_then(|mut f| {
             let mut h = [0u8; 16];
             f.read_exact(&mut h).ok()?;
-            (&h[..8] == INDEX_MAGIC).then(|| u64::from_le_bytes(h[8..16].try_into().unwrap_or_default()))
+            (&h[..8] == INDEX_MAGIC)
+                .then(|| u64::from_le_bytes(h[8..16].try_into().unwrap_or_default()))
         });
         let (index, good) = if covered == Some(end) {
             (None, end)
@@ -154,16 +159,32 @@ impl PackStore {
 
     fn with_index<T>(&self, f: impl FnOnce(&Index) -> T) -> Result<T, StoreError> {
         {
-            let g = self.index.read().map_err(|_| StoreError::BackendFailure("pack"))?;
+            let g = self
+                .index
+                .read()
+                .map_err(|_| StoreError::BackendFailure("pack"))?;
             if let Some(i) = g.as_ref() {
                 return Ok(f(i));
             }
         }
-        let mut g = self.index.write().map_err(|_| StoreError::BackendFailure("pack"))?;
+        let mut g = self
+            .index
+            .write()
+            .map_err(|_| StoreError::BackendFailure("pack"))?;
         if g.is_none() {
-            let end = self.append.lock().map_err(|_| StoreError::BackendFailure("pack"))?.1;
-            let (mut i, _) = load_index(&self.dir, &self.dir.join("pack"), end).map_err(|e| io_err(&e))?;
-            for (d, off, len) in self.recent.lock().map_err(|_| StoreError::BackendFailure("pack"))?.iter() {
+            let end = self
+                .append
+                .lock()
+                .map_err(|_| StoreError::BackendFailure("pack"))?
+                .1;
+            let (mut i, _) =
+                load_index(&self.dir, &self.dir.join("pack"), end).map_err(|e| io_err(&e))?;
+            for (d, off, len) in self
+                .recent
+                .lock()
+                .map_err(|_| StoreError::BackendFailure("pack"))?
+                .iter()
+            {
                 i.insert(*d, (*off, *len));
             }
             *g = Some(i);
@@ -186,7 +207,10 @@ impl PackStore {
     /// The filesystem's.
     pub fn flush(&self) -> io::Result<()> {
         let end = {
-            let g = self.append.lock().map_err(|_| io::Error::other("poisoned"))?;
+            let g = self
+                .append
+                .lock()
+                .map_err(|_| io::Error::other("poisoned"))?;
             g.0.sync_data()?;
             g.1
         };
@@ -244,7 +268,10 @@ impl PackStore {
             return Ok((off, false));
         }
         let len = u32::try_from(bytes.len()).map_err(|_| StoreError::OutOfRange)?;
-        let mut g = self.append.lock().map_err(|_| StoreError::BackendFailure("pack"))?;
+        let mut g = self
+            .append
+            .lock()
+            .map_err(|_| StoreError::BackendFailure("pack"))?;
         // Another thread may have put it between the check and the lock.
         if let Some((off, _)) = self.locate(digest) {
             return Ok((off, false));
@@ -259,14 +286,20 @@ impl PackStore {
         self.with_index_mut(|i| {
             i.insert(*digest, (off, len));
         })?;
-        self.recent.lock().map_err(|_| StoreError::BackendFailure("pack"))?.push((*digest, off, len));
+        self.recent
+            .lock()
+            .map_err(|_| StoreError::BackendFailure("pack"))?
+            .push((*digest, off, len));
         self.written.fetch_add(u64::from(len), Ordering::Relaxed);
         Ok((off, true))
     }
 
     fn with_index_mut(&self, f: impl FnOnce(&mut Index)) -> Result<(), StoreError> {
         self.with_index(|_| ())?;
-        let mut g = self.index.write().map_err(|_| StoreError::BackendFailure("pack"))?;
+        let mut g = self
+            .index
+            .write()
+            .map_err(|_| StoreError::BackendFailure("pack"))?;
         if let Some(i) = g.as_mut() {
             f(i);
         }
@@ -308,7 +341,9 @@ impl PackStore {
     }
 
     fn locator_path(&self, manifest: &KappaLabel71) -> PathBuf {
-        self.dir.join("loc").join(manifest.as_str().replacen(':', "-", 1))
+        self.dir
+            .join("loc")
+            .join(manifest.as_str().replacen(':', "-", 1))
     }
 
     /// Record where a manifest and its named pieces sit in this pack (`offsets` in manifest
@@ -318,12 +353,24 @@ impl PackStore {
     /// # Errors
     ///
     /// The filesystem's.
-    pub fn write_locator(&self, manifest: &KappaLabel71, offsets: &[u64], hot: &[u64]) -> io::Result<()> {
-        let (moff, mlen) = self.locate(&blake3_digest(manifest).map_err(|_| io::Error::other("label"))?).ok_or_else(|| io::Error::other("manifest not stored"))?;
+    pub fn write_locator(
+        &self,
+        manifest: &KappaLabel71,
+        offsets: &[u64],
+        hot: &[u64],
+    ) -> io::Result<()> {
+        let (moff, mlen) = self
+            .locate(&blake3_digest(manifest).map_err(|_| io::Error::other("label"))?)
+            .ok_or_else(|| io::Error::other("manifest not stored"))?;
         let p = self.locator_path(manifest);
         fs::create_dir_all(p.parent().unwrap_or(&self.dir))?;
         let mut b = Vec::with_capacity(8 * (4 + offsets.len() + hot.len()));
-        for v in [moff, u64::from(mlen), offsets.len() as u64].into_iter().chain(offsets.iter().copied()).chain([hot.len() as u64]).chain(hot.iter().copied()) {
+        for v in [moff, u64::from(mlen), offsets.len() as u64]
+            .into_iter()
+            .chain(offsets.iter().copied())
+            .chain([hot.len() as u64])
+            .chain(hot.iter().copied())
+        {
             b.extend_from_slice(&v.to_le_bytes());
         }
         fs::write(p, b)
@@ -334,7 +381,10 @@ impl PackStore {
     #[must_use]
     pub fn read_locator(&self, manifest: &KappaLabel71) -> Option<(Vec<u8>, Vec<u64>, Vec<u64>)> {
         let b = fs::read(self.locator_path(manifest)).ok()?;
-        let v: Vec<u64> = b.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap_or_default())).collect();
+        let v: Vec<u64> = b
+            .chunks_exact(8)
+            .map(|c| u64::from_le_bytes(c.try_into().unwrap_or_default()))
+            .collect();
         let (moff, mlen, n) = (*v.first()?, *v.get(1)?, *v.get(2)? as usize);
         let offsets = v.get(3..3 + n)?.to_vec();
         let h = *v.get(3 + n)? as usize;
@@ -365,13 +415,21 @@ impl KappaStore for PackStore {
 
     fn pin(&self, kappa: &KappaLabel71) -> Result<(), StoreError> {
         let d = blake3_digest(kappa).map_err(|_| StoreError::UnknownAxis)?;
-        self.pins.lock().map_err(|_| StoreError::BackendFailure("pack"))?.insert(d);
+        self.pins
+            .lock()
+            .map_err(|_| StoreError::BackendFailure("pack"))?
+            .insert(d);
         Ok(())
     }
 
     fn unpin(&self, kappa: &KappaLabel71) -> Result<(), StoreError> {
         let d = blake3_digest(kappa).map_err(|_| StoreError::UnknownAxis)?;
-        if self.pins.lock().map_err(|_| StoreError::BackendFailure("pack"))?.remove(&d) {
+        if self
+            .pins
+            .lock()
+            .map_err(|_| StoreError::BackendFailure("pack"))?
+            .remove(&d)
+        {
             Ok(())
         } else {
             Err(StoreError::NotPinned)
@@ -379,7 +437,8 @@ impl KappaStore for PackStore {
     }
 
     fn iterate(&self) -> Vec<KappaLabel71> {
-        self.with_index(|i| i.keys().map(blake3_kappa).collect()).unwrap_or_default()
+        self.with_index(|i| i.keys().map(blake3_kappa).collect())
+            .unwrap_or_default()
     }
 
     fn pinned_roots(&self) -> Vec<KappaLabel71> {
@@ -414,18 +473,30 @@ mod tests {
             assert_eq!(s.put("blake3", b"one page").unwrap(), k1);
             assert_eq!(s.bytes_written(), 8);
             s.flush().unwrap();
-            off = s.put_hashed(blake3::hash(b"after the index").as_bytes(), b"after the index").unwrap().0;
+            off = s
+                .put_hashed(
+                    blake3::hash(b"after the index").as_bytes(),
+                    b"after the index",
+                )
+                .unwrap()
+                .0;
             s.write_locator(&k1, &[off], &[7]).unwrap();
         }
         // A clean reopen reads no index; a lookup by name loads it.
         {
             let s = PackStore::open(&dir).unwrap();
-            assert_eq!(s.read_locator(&k1), Some((b"one page".to_vec(), vec![off], vec![7])));
+            assert_eq!(
+                s.read_locator(&k1),
+                Some((b"one page".to_vec(), vec![off], vec![7]))
+            );
             assert_eq!(s.get_at(off, 15).unwrap(), b"after the index");
         }
         // A torn record at the end is cut; the good one after the index is recovered.
         {
-            let mut f = OpenOptions::new().append(true).open(dir.join("pack")).unwrap();
+            let mut f = OpenOptions::new()
+                .append(true)
+                .open(dir.join("pack"))
+                .unwrap();
             f.write_all(&[1, 2, 3]).unwrap();
         }
         let s = PackStore::open(&dir).unwrap();

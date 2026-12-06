@@ -55,7 +55,10 @@ impl Hdr {
         b
     }
     fn decode(b: &[u8]) -> Option<(Self, u64)> {
-        let u32_at = |i: usize| b.get(i..i + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
+        let u32_at = |i: usize| {
+            b.get(i..i + 4)
+                .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+        };
         let src_cid = u64::from_le_bytes(b.get(0..8)?.try_into().ok()?);
         Some((
             Self {
@@ -155,11 +158,21 @@ impl VsockHost {
                     fwd_told: 0,
                 },
             );
-            s.ctrl.push_back(Hdr { src_port: key.0, dst_port: key.1, op: OP_REQUEST, ..Hdr::default() });
+            s.ctrl.push_back(Hdr {
+                src_port: key.0,
+                dst_port: key.1,
+                op: OP_REQUEST,
+                ..Hdr::default()
+            });
             key
         };
         self.kick();
-        Some(Stream { host: self.clone(), key, rx, buf: VecDeque::new() })
+        Some(Stream {
+            host: self.clone(),
+            key,
+            rx,
+            buf: VecDeque::new(),
+        })
     }
 
     /// Drop every connection (a sleep: the streams are the host's, not the machine's).
@@ -218,7 +231,13 @@ impl Drop for Stream {
     fn drop(&mut self) {
         if let Ok(mut s) = self.host.0.lock() {
             if s.conns.remove(&self.key).is_some() {
-                s.ctrl.push_back(Hdr { src_port: self.key.0, dst_port: self.key.1, op: OP_SHUTDOWN, flags: 3, ..Hdr::default() });
+                s.ctrl.push_back(Hdr {
+                    src_port: self.key.0,
+                    dst_port: self.key.1,
+                    op: OP_SHUTDOWN,
+                    flags: 3,
+                    ..Hdr::default()
+                });
             }
         }
         self.host.kick();
@@ -238,12 +257,17 @@ impl Vsock {
     }
 
     fn rx(&self, queues: &mut [Queue], mem: &dyn GuestMem) -> bool {
-        let Ok(mut s) = self.host.0.lock() else { return false };
+        let Ok(mut s) = self.host.0.lock() else {
+            return false;
+        };
         let mut used = false;
         loop {
             // Control packets first, then data in credit.
             let (hdr, payload) = if let Some(h) = s.ctrl.pop_front() {
-                let fwd = s.conns.get(&(h.src_port, h.dst_port)).map_or(0, |c| c.fwd_cnt);
+                let fwd = s
+                    .conns
+                    .get(&(h.src_port, h.dst_port))
+                    .map_or(0, |c| c.fwd_cnt);
                 if let Some(c) = s.conns.get_mut(&(h.src_port, h.dst_port)) {
                     c.fwd_told = c.fwd_cnt;
                 }
@@ -265,7 +289,13 @@ impl Vsock {
                 let Some((k, n)) = found else { break };
                 let c = s.conns.get_mut(&k).expect("found above");
                 let payload: Vec<u8> = c.to_guest.iter().take(n).copied().collect();
-                let h = Hdr { src_port: k.0, dst_port: k.1, op: OP_RW, len: n as u32, ..Hdr::default() };
+                let h = Hdr {
+                    src_port: k.0,
+                    dst_port: k.1,
+                    op: OP_RW,
+                    len: n as u32,
+                    ..Hdr::default()
+                };
                 c.fwd_told = c.fwd_cnt;
                 (h.encode(c.fwd_cnt), payload)
             };
@@ -290,7 +320,8 @@ impl Vsock {
             let payload = &payload[..payload.len().min(room)];
             let mut hdr = hdr;
             hdr[24..28].copy_from_slice(&(payload.len() as u32).to_le_bytes());
-            let n = c.write_at(mem, 0, &hdr).unwrap_or(0) + c.write_at(mem, HDR, payload).unwrap_or(0);
+            let n =
+                c.write_at(mem, 0, &hdr).unwrap_or(0) + c.write_at(mem, HDR, payload).unwrap_or(0);
             let _ = queues[0].put(mem, c.head, n as u32);
             if !payload.is_empty() {
                 let (h, _) = Hdr::decode(&hdr).expect("encoded above");
@@ -310,14 +341,23 @@ impl Vsock {
             used = true;
             let pkt = c.read_all(mem, HDR + MAX_PAYLOAD).unwrap_or_default();
             let _ = queues[1].put(mem, c.head, 0);
-            let Some((h, src_cid)) = Hdr::decode(&pkt) else { continue };
+            let Some((h, src_cid)) = Hdr::decode(&pkt) else {
+                continue;
+            };
             if src_cid != GUEST_CID {
                 continue;
             }
-            let Ok(mut s) = self.host.0.lock() else { continue };
+            let Ok(mut s) = self.host.0.lock() else {
+                continue;
+            };
             // The guest's (src, dst) is the host's (dst, src).
             let key = (h.dst_port, h.src_port);
-            let reset = Hdr { src_port: key.0, dst_port: key.1, op: OP_RST, ..Hdr::default() };
+            let reset = Hdr {
+                src_port: key.0,
+                dst_port: key.1,
+                op: OP_RST,
+                ..Hdr::default()
+            };
             let Some(conn) = s.conns.get_mut(&key) else {
                 if h.op != OP_RST {
                     s.ctrl.push_back(reset);
@@ -333,11 +373,21 @@ impl Vsock {
                     conn.fwd_cnt = conn.fwd_cnt.wrapping_add(data.len() as u32);
                     let _ = conn.from_guest.send(data);
                     if conn.fwd_cnt.wrapping_sub(conn.fwd_told) > BUF_ALLOC / 2 {
-                        s.ctrl.push_back(Hdr { src_port: key.0, dst_port: key.1, op: OP_CREDIT_UPDATE, ..Hdr::default() });
+                        s.ctrl.push_back(Hdr {
+                            src_port: key.0,
+                            dst_port: key.1,
+                            op: OP_CREDIT_UPDATE,
+                            ..Hdr::default()
+                        });
                     }
                 }
                 OP_CREDIT_REQUEST => {
-                    s.ctrl.push_back(Hdr { src_port: key.0, dst_port: key.1, op: OP_CREDIT_UPDATE, ..Hdr::default() });
+                    s.ctrl.push_back(Hdr {
+                        src_port: key.0,
+                        dst_port: key.1,
+                        op: OP_CREDIT_UPDATE,
+                        ..Hdr::default()
+                    });
                 }
                 OP_CREDIT_UPDATE => {}
                 OP_SHUTDOWN | OP_RST => {

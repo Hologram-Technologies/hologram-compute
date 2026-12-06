@@ -19,8 +19,9 @@ use std::time::{Duration, Instant};
 
 use hologram_space::{KappaLabel71, KappaStore, PieceTree};
 use kvm_bindings::{
-    kvm_clock_data, kvm_irqchip, kvm_pit_config, kvm_pit_state2, kvm_userspace_memory_region, CpuId,
-    KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE, KVM_MEM_LOG_DIRTY_PAGES, KVM_PIT_SPEAKER_DUMMY,
+    kvm_clock_data, kvm_irqchip, kvm_pit_config, kvm_pit_state2, kvm_userspace_memory_region,
+    CpuId, KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE,
+    KVM_MEM_LOG_DIRTY_PAGES, KVM_PIT_SPEAKER_DUMMY,
 };
 use kvm_ioctls::{Kvm, VcpuExit, VcpuFd, VmFd};
 use vmm_sys_util::eventfd::EventFd;
@@ -43,6 +44,9 @@ use crate::virtio::{GuestMem, Transport};
 use mem::{GuestRam, Pager};
 
 const BACKEND: &[u8] = b"kvm-x86_64";
+
+/// A page looked at by a sleep: its index and, unless it is zero, its digest and pack offset.
+type Looked = (u64, Option<([u8; 32], u64)>);
 
 fn host<E: std::fmt::Display>(what: &'static str) -> impl Fn(E) -> MachineError {
     move |e| MachineError::Host(format!("{what}: {e}"))
@@ -79,12 +83,20 @@ impl Bus {
     fn pio_out(&self, port: u16, data: &[u8]) {
         let v = data.first().copied().unwrap_or(0);
         if (layout::COM1_PORT..layout::COM1_PORT + 8).contains(&port) {
-            let rose = self.serial.lock().map(|mut s| s.write(port - layout::COM1_PORT, v)).unwrap_or(false);
+            let rose = self
+                .serial
+                .lock()
+                .map(|mut s| s.write(port - layout::COM1_PORT, v))
+                .unwrap_or(false);
             if rose {
                 let _ = self.com1.write(1);
             }
         } else if port == layout::PM1A_CNT_PORT || port == layout::PM1A_CNT_PORT + 1 {
-            let w = if data.len() >= 2 { u16::from_le_bytes([data[0], data[1]]) } else { u16::from(v) << ((port - layout::PM1A_CNT_PORT) * 8) };
+            let w = if data.len() >= 2 {
+                u16::from_le_bytes([data[0], data[1]])
+            } else {
+                u16::from(v) << ((port - layout::PM1A_CNT_PORT) * 8)
+            };
             if w & (1 << 13) != 0 {
                 self.halt("poweroff");
             }
@@ -95,7 +107,11 @@ impl Bus {
 
     fn pio_in(&self, port: u16, data: &mut [u8]) {
         if (layout::COM1_PORT..layout::COM1_PORT + 8).contains(&port) {
-            let (v, rose) = self.serial.lock().map(|mut s| s.read(port - layout::COM1_PORT)).unwrap_or((0xff, false));
+            let (v, rose) = self
+                .serial
+                .lock()
+                .map(|mut s| s.read(port - layout::COM1_PORT))
+                .unwrap_or((0xff, false));
             data.fill(0);
             data[0] = v;
             if rose {
@@ -127,8 +143,12 @@ impl Bus {
     }
 
     fn mmio_write(&self, addr: u64, data: &[u8]) {
-        let Some((i, off)) = Self::slot(addr) else { return };
-        let Ok(mut t) = self.transports[i].lock() else { return };
+        let Some((i, off)) = Self::slot(addr) else {
+            return;
+        };
+        let Ok(mut t) = self.transports[i].lock() else {
+            return;
+        };
         let Some(q) = t.write(off, data) else { return };
         let slot = Slot::ALL[i];
         if matches!(slot, Slot::Net | Slot::Vsock) {
@@ -174,7 +194,13 @@ fn kick_thread(h: &JoinHandle<()>) {
     unsafe { libc::pthread_kill(h.as_pthread_t(), kick_signal()) };
 }
 
-fn run_vcpu(mut v: VcpuFd, bus: Arc<Bus>, ctl: Arc<Ctl>, msrs: Arc<Vec<u32>>, ready: Arc<std::sync::Barrier>) {
+fn run_vcpu(
+    mut v: VcpuFd,
+    bus: Arc<Bus>,
+    ctl: Arc<Ctl>,
+    msrs: Arc<Vec<u32>>,
+    ready: Arc<std::sync::Barrier>,
+) {
     seccomp::confine(seccomp::Role::Vcpu);
     ready.wait();
     loop {
@@ -182,12 +208,18 @@ fn run_vcpu(mut v: VcpuFd, bus: Arc<Bus>, ctl: Arc<Ctl>, msrs: Arc<Vec<u32>>, re
             return;
         }
         {
-            let mut s = ctl.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut s = ctl
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if s.pause {
                 s.saved = Some(vcpu::save(&v, &msrs));
                 ctl.cv.notify_all();
                 while s.pause && !bus.stop.load(Ordering::SeqCst) {
-                    s = ctl.cv.wait(s).unwrap_or_else(std::sync::PoisonError::into_inner);
+                    s = ctl
+                        .cv
+                        .wait(s)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
                 continue;
             }
@@ -199,7 +231,9 @@ fn run_vcpu(mut v: VcpuFd, bus: Arc<Bus>, ctl: Arc<Ctl>, msrs: Arc<Vec<u32>>, re
             Ok(VcpuExit::MmioWrite(addr, data)) => bus.mmio_write(addr, data),
             Ok(VcpuExit::Shutdown) => bus.halt("shutdown (triple fault or reboot)"),
             Ok(VcpuExit::SystemEvent(t, _)) => bus.halt(&format!("system event {t}")),
-            Ok(VcpuExit::FailEntry(r, c)) => bus.halt(&format!("entry failed: reason {r:#x} cpu {c}")),
+            Ok(VcpuExit::FailEntry(r, c)) => {
+                bus.halt(&format!("entry failed: reason {r:#x} cpu {c}"))
+            }
             Ok(VcpuExit::InternalError) => bus.halt("KVM internal error"),
             Ok(_) => {}
             Err(e) if e.errno() == libc::EINTR || e.errno() == libc::EAGAIN => {}
@@ -250,17 +284,27 @@ impl KvmMachine {
         Kvm::new().is_ok()
     }
 
-    fn assemble(cfg: Config, store: Arc<PackStore>, p: Parts, vcpus: u32) -> Result<(Self, Vec<VcpuFd>, Vec<u32>), MachineError> {
+    fn assemble(
+        cfg: Config,
+        store: Arc<PackStore>,
+        p: Parts,
+        vcpus: u32,
+    ) -> Result<(Self, Vec<VcpuFd>, Vec<u32>), MachineError> {
         let kvm = Kvm::new().map_err(|e| MachineError::NoHypervisor(e.to_string()))?;
         let dirty_log = std::env::var("HV_DIRTY_LOG").is_ok_and(|v| v == "1");
         let vm = kvm.create_vm().map_err(host("create vm"))?;
         vm.set_tss_address(0xfffb_d000).map_err(host("tss"))?;
         vm.create_irq_chip().map_err(host("irqchip"))?;
-        vm.create_pit2(kvm_pit_config { flags: KVM_PIT_SPEAKER_DUMMY, ..Default::default() }).map_err(host("pit"))?;
+        vm.create_pit2(kvm_pit_config {
+            flags: KVM_PIT_SPEAKER_DUMMY,
+            ..Default::default()
+        })
+        .map_err(host("pit"))?;
         set_memory(&vm, &p.ram, dirty_log)?;
 
         let com1 = EventFd::new(libc::EFD_NONBLOCK).map_err(host("eventfd"))?;
-        vm.register_irqfd(&com1, layout::COM1_GSI).map_err(host("irqfd"))?;
+        vm.register_irqfd(&com1, layout::COM1_GSI)
+            .map_err(host("irqfd"))?;
         let mut irqs = Vec::new();
         for s in Slot::ALL {
             let fd = EventFd::new(libc::EFD_NONBLOCK).map_err(host("eventfd"))?;
@@ -273,7 +317,9 @@ impl KvmMachine {
         let transports = vec![
             Mutex::new(Transport::new(Box::new(Blk::new(disk.clone())))),
             Mutex::new(Transport::new(Box::new(P9::new(p.workspace.clone())))),
-            Mutex::new(Transport::new(Box::new(Net::new(PolicyEgress::new(cfg.allow.clone()))))),
+            Mutex::new(Transport::new(Box::new(Net::new(PolicyEgress::new(
+                cfg.allow.clone(),
+            ))))),
             Mutex::new(Transport::new(Box::new(Vsock::new(vsock.clone())))),
         ];
         let mut serial = Serial::new();
@@ -340,7 +386,12 @@ impl KvmMachine {
         let msrs = Arc::new(msrs);
         let ready = Arc::new(std::sync::Barrier::new(fds.len() + 1));
         for (i, v) in fds.into_iter().enumerate() {
-            let (bus, ctl, msrs, ready) = (self.bus.clone(), Arc::new(Ctl::default()), msrs.clone(), ready.clone());
+            let (bus, ctl, msrs, ready) = (
+                self.bus.clone(),
+                Arc::new(Ctl::default()),
+                msrs.clone(),
+                ready.clone(),
+            );
             let c = ctl.clone();
             let handle = std::thread::Builder::new()
                 .name(format!("hv-vcpu{i}"))
@@ -381,7 +432,12 @@ impl KvmMachine {
     }
 
     fn why(&self) -> String {
-        self.bus.why.lock().ok().and_then(|w| w.clone()).unwrap_or_else(|| "stopped".into())
+        self.bus
+            .why
+            .lock()
+            .ok()
+            .and_then(|w| w.clone())
+            .unwrap_or_else(|| "stopped".into())
     }
 
     /// Boot `base` cold: the kernel at its PVH entry, the initrd, the published disk.
@@ -394,7 +450,11 @@ impl KvmMachine {
         mem::tune_allocator();
         let store = Arc::new(PackStore::open(&cfg.store).map_err(store_err("open store"))?);
         let get = |k: &KappaLabel71, what: &'static str| -> Result<Vec<u8>, MachineError> {
-            store.get(k).map_err(store_err(what))?.map(|b| b.to_vec()).ok_or_else(|| MachineError::Store(format!("{what} not in the store")))
+            store
+                .get(k)
+                .map_err(store_err(what))?
+                .map(|b| b.to_vec())
+                .ok_or_else(|| MachineError::Store(format!("{what} not in the store")))
         };
         let elf = get(&base.kernel, "kernel")?;
         let kernel = boot::Kernel::parse(&elf).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
@@ -402,30 +462,58 @@ impl KvmMachine {
         let mem = (cfg.mem_mib << 20).min(layout::MAX_RAM);
         let ram = Arc::new(GuestRam::new(mem).map_err(host("map ram"))?);
         for &(paddr, off, n) in &kernel.segments {
-            ram.write(paddr, &elf[off..off + n]).map_err(|_| MachineError::Boot("kernel segment outside RAM".into()))?;
+            ram.write(paddr, &elf[off..off + n])
+                .map_err(|_| MachineError::Boot("kernel segment outside RAM".into()))?;
         }
         let initrd_at = (mem - initrd.len() as u64) & !(PAGE - 1);
         if initrd_at < kernel.end {
-            return Err(MachineError::Boot("the initrd does not fit above the kernel".into()));
+            return Err(MachineError::Boot(
+                "the initrd does not fit above the kernel".into(),
+            ));
         }
-        ram.write(initrd_at, &initrd).map_err(|_| MachineError::Boot("initrd".into()))?;
+        ram.write(initrd_at, &initrd)
+            .map_err(|_| MachineError::Boot("initrd".into()))?;
         let writes = boot::start_info(mem, initrd_at, initrd.len() as u64, layout::CMDLINE)
             .into_iter()
             .chain(boot::acpi_tables(cfg.vcpus))
-            .chain(std::iter::once((layout::GDT_ADDR, boot::gdt().iter().flat_map(|g| g.to_le_bytes()).collect())));
+            .chain(std::iter::once((
+                layout::GDT_ADDR,
+                boot::gdt().iter().flat_map(|g| g.to_le_bytes()).collect(),
+            )));
         for (at, b) in writes {
-            ram.write(at, &b).map_err(|_| MachineError::Boot("boot structures".into()))?;
+            ram.write(at, &b)
+                .map_err(|_| MachineError::Boot("boot structures".into()))?;
         }
         drop(elf);
         drop(initrd);
-        let disk = open_disk(&cfg, &store, base.disk, base.disk_tree, &base.disk_path, &Vec::new(), None)?;
+        let disk = open_disk(
+            &cfg,
+            &store,
+            base.disk,
+            base.disk_tree,
+            &base.disk_path,
+            &Vec::new(),
+            None,
+        )?;
         // Everything else this machine reads, it reads by offset: the index can go.
         store.forget_index();
-        let workspace: Workspace = Arc::new(Mutex::new(hologram_emulator::emulator::ninep::Fs9p::new()));
+        let workspace: Workspace =
+            Arc::new(Mutex::new(hologram_emulator::emulator::ninep::Fs9p::new()));
         let vcpus = cfg.vcpus;
-        let (mut m, fds, msrs) = Self::assemble(cfg, store, Parts { ram, disk, workspace, pager: None }, vcpus)?;
+        let (mut m, fds, msrs) = Self::assemble(
+            cfg,
+            store,
+            Parts {
+                ram,
+                disk,
+                workspace,
+                pager: None,
+            },
+            vcpus,
+        )?;
         for (i, v) in fds.iter().enumerate() {
-            vcpu::setup(v, &m.cpuids[i], (i == 0).then_some(kernel.pvh_entry)).map_err(MachineError::Host)?;
+            vcpu::setup(v, &m.cpuids[i], (i == 0).then_some(kernel.pvh_entry))
+                .map_err(MachineError::Host)?;
         }
         m.life.on(Event::Wake);
         m.start(fds, msrs)?;
@@ -450,46 +538,88 @@ impl KvmMachine {
         let located = store.read_locator(snapshot);
         let bytes = match &located {
             Some((m, _, _)) => m.clone(),
-            None => store.get(snapshot).map_err(store_err("manifest"))?.ok_or_else(|| MachineError::Store("manifest not in the store".into()))?.to_vec(),
+            None => store
+                .get(snapshot)
+                .map_err(store_err("manifest"))?
+                .ok_or_else(|| MachineError::Store("manifest not in the store".into()))?
+                .to_vec(),
         };
         if hologram_space::kappa::address_bytes(&bytes) != *snapshot {
-            return Err(MachineError::Store("the manifest is not what its name names".into()));
+            return Err(MachineError::Store(
+                "the manifest is not what its name names".into(),
+            ));
         }
         let man = Manifest::decode(&bytes).map_err(store_err("manifest"))?;
         drop(bytes);
         if man.backend != BACKEND {
-            return Err(MachineError::Boot(format!("a {} manifest", String::from_utf8_lossy(&man.backend))));
+            return Err(MachineError::Boot(format!(
+                "a {} manifest",
+                String::from_utf8_lossy(&man.backend)
+            )));
         }
-        let (offsets, hot) = match located.filter(|(_, o, _)| o.len() == man.ram.len() + man.disk_blocks.len()) {
-            Some((_, o, h)) => (o, h),
-            None => (
-                man.ram
-                    .iter()
-                    .chain(&man.disk_blocks)
-                    .map(|(_, d)| store.locate(d).map(|l| l.0).ok_or_else(|| MachineError::Store("a named piece is not in the store".into())))
-                    .collect::<Result<_, _>>()?,
-                Vec::new(),
-            ),
-        };
+        let (offsets, hot) =
+            match located.filter(|(_, o, _)| o.len() == man.ram.len() + man.disk_blocks.len()) {
+                Some((_, o, h)) => (o, h),
+                None => (
+                    man.ram
+                        .iter()
+                        .chain(&man.disk_blocks)
+                        .map(|(_, d)| {
+                            store.locate(d).map(|l| l.0).ok_or_else(|| {
+                                MachineError::Store("a named piece is not in the store".into())
+                            })
+                        })
+                        .collect::<Result<_, _>>()?,
+                    Vec::new(),
+                ),
+            };
         rss_trace("manifest decoded");
         let (ram_off, disk_off) = offsets.split_at(man.ram.len());
-        let names: Vec<(u64, [u8; 32], u64)> = man.ram.iter().zip(ram_off).map(|((p, d), o)| (*p, *d, *o)).collect();
+        let names: Vec<(u64, [u8; 32], u64)> = man
+            .ram
+            .iter()
+            .zip(ram_off)
+            .map(|((p, d), o)| (*p, *d, *o))
+            .collect();
         let ram = Arc::new(GuestRam::new(man.mem_bytes).map_err(host("map ram"))?);
         let pager = Pager::register(&ram).map_err(host("userfaultfd"))?;
         let names = Arc::new(names);
-        pager.serve(ram.host_addr(), ram.len(), names.clone(), store.clone()).map_err(host("pager"))?;
+        pager
+            .serve(ram.host_addr(), ram.len(), names.clone(), store.clone())
+            .map_err(host("pager"))?;
         // Measured here without gain (the hot pages are scattered across the pack), so off unless asked.
         if !hot.is_empty() && std::env::var("HV_PREFETCH").is_ok_and(|v| v == "1") {
-            pager.prefetch(ram.host_addr(), names.clone(), hot, store.clone()).map_err(host("prefetch"))?;
+            pager
+                .prefetch(ram.host_addr(), names.clone(), hot, store.clone())
+                .map_err(host("prefetch"))?;
         }
-        let disk = open_disk(&cfg, &store, man.disk_base, man.disk_tree, disk_path, &man.disk_blocks, Some(disk_off))?;
+        let disk = open_disk(
+            &cfg,
+            &store,
+            man.disk_base,
+            man.disk_tree,
+            disk_path,
+            &man.disk_blocks,
+            Some(disk_off),
+        )?;
         store.forget_index();
         rss_trace("disk opened");
-        let workspace: Workspace = Arc::new(Mutex::new(hologram_emulator::emulator::ninep::Fs9p::new()));
+        let workspace: Workspace =
+            Arc::new(Mutex::new(hologram_emulator::emulator::ninep::Fs9p::new()));
         let mut cfg = cfg;
         cfg.mem_mib = man.mem_bytes >> 20;
         cfg.vcpus = man.vcpus;
-        let (mut m, fds, msrs) = Self::assemble(cfg, store, Parts { ram, disk, workspace, pager: Some(pager) }, man.vcpus)?;
+        let (mut m, fds, msrs) = Self::assemble(
+            cfg,
+            store,
+            Parts {
+                ram,
+                disk,
+                workspace,
+                pager: Some(pager),
+            },
+            man.vcpus,
+        )?;
         rss_trace("assembled");
         m.names = names;
         m.restore_machine(&man.machine, &fds)?;
@@ -503,14 +633,22 @@ impl KvmMachine {
         m.wait_agent(t0, Duration::from_secs(30))?;
         rss_trace("ready");
         // What the guest needed to get here: the next wake brings it in ahead of the guest.
-        m.hot = m.pager.as_ref().map(|p| p.filled_named(&m.names)).unwrap_or_default();
+        m.hot = m
+            .pager
+            .as_ref()
+            .map(|p| p.filled_named(&m.names))
+            .unwrap_or_default();
         Ok(m)
     }
 
     fn restore_machine(&self, b: &[u8], fds: &[VcpuFd]) -> Result<(), MachineError> {
         let bad = || MachineError::Store("machine state".into());
         let mut r = Reader::new(b);
-        for id in [KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE, KVM_IRQCHIP_IOAPIC] {
+        for id in [
+            KVM_IRQCHIP_PIC_MASTER,
+            KVM_IRQCHIP_PIC_SLAVE,
+            KVM_IRQCHIP_IOAPIC,
+        ] {
             let mut c = kvm_irqchip::read_from(r.bytes().map_err(|_| bad())?).ok_or_else(bad)?;
             c.chip_id = id;
             self.vm.set_irqchip(&c).map_err(host("set irqchip"))?;
@@ -521,7 +659,8 @@ impl KvmMachine {
         clock.flags = 0;
         self.vm.set_clock(&clock).map_err(host("set clock"))?;
         for (i, v) in fds.iter().enumerate() {
-            vcpu::restore(v, &self.cpuids[i], r.bytes().map_err(|_| bad())?).map_err(MachineError::Host)?;
+            vcpu::restore(v, &self.cpuids[i], r.bytes().map_err(|_| bad())?)
+                .map_err(MachineError::Host)?;
         }
         Ok(())
     }
@@ -529,24 +668,44 @@ impl KvmMachine {
     fn restore_devices(&self, b: &[u8]) -> Result<(), MachineError> {
         let bad = || MachineError::Store("device state".into());
         let mut r = Reader::new(b);
-        self.bus.serial.lock().map_err(|_| bad())?.restore(&mut r).ok_or_else(bad)?;
+        self.bus
+            .serial
+            .lock()
+            .map_err(|_| bad())?
+            .restore(&mut r)
+            .ok_or_else(bad)?;
         for t in &self.bus.transports {
-            t.lock().map_err(|_| bad())?.restore(&mut r).ok_or_else(bad)?;
+            t.lock()
+                .map_err(|_| bad())?
+                .restore(&mut r)
+                .ok_or_else(bad)?;
         }
         Ok(())
     }
 
     fn pause(&self) -> Result<Vec<Vec<u8>>, MachineError> {
         for t in &self.vcpus {
-            t.ctl.state.lock().map_err(|_| MachineError::Host("poisoned".into()))?.pause = true;
+            t.ctl
+                .state
+                .lock()
+                .map_err(|_| MachineError::Host("poisoned".into()))?
+                .pause = true;
         }
         let mut out = Vec::new();
         for t in &self.vcpus {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 kick_thread(&t.handle);
-                let s = t.ctl.state.lock().map_err(|_| MachineError::Host("poisoned".into()))?;
-                let (mut s, _) = t.ctl.cv.wait_timeout(s, Duration::from_millis(1)).map_err(|_| MachineError::Host("poisoned".into()))?;
+                let s = t
+                    .ctl
+                    .state
+                    .lock()
+                    .map_err(|_| MachineError::Host("poisoned".into()))?;
+                let (mut s, _) = t
+                    .ctl
+                    .cv
+                    .wait_timeout(s, Duration::from_millis(1))
+                    .map_err(|_| MachineError::Host("poisoned".into()))?;
                 if let Some(r) = s.saved.take() {
                     out.push(r.map_err(MachineError::Host)?);
                     break;
@@ -635,7 +794,10 @@ impl KvmMachine {
     pub fn read_stats(&self) -> Stats {
         let d = self.disk.lock().map(|d| d.stats).unwrap_or_default();
         let (fetched, pbytes) = self.pager.as_ref().map_or((0, 0), |p| {
-            (p.stats.fetched.load(Ordering::Relaxed), p.stats.bytes.load(Ordering::Relaxed))
+            (
+                p.stats.fetched.load(Ordering::Relaxed),
+                p.stats.bytes.load(Ordering::Relaxed),
+            )
         });
         Stats {
             pages_fetched: fetched,
@@ -664,22 +826,49 @@ fn open_disk(
     named: &kappa::Names,
     offsets: Option<&[u64]>,
 ) -> Result<KappaDisk, MachineError> {
-    let tree_bytes = store.get(&tree_k).map_err(store_err("disk tree"))?.ok_or_else(|| MachineError::Store("disk tree not in the store".into()))?;
+    let tree_bytes = store
+        .get(&tree_k)
+        .map_err(store_err("disk tree"))?
+        .ok_or_else(|| MachineError::Store("disk tree not in the store".into()))?;
     let tree = PieceTree::decode(&tree_bytes).map_err(store_err("disk tree"))?;
     let file = File::open(path).map_err(host("open base disk"))?;
     std::fs::create_dir_all(&cfg.scratch).map_err(host("scratch"))?;
-    let ov_path = cfg.scratch.join(format!("hv-overlay-{}-{}", std::process::id(), Instant::now().elapsed().as_nanos()));
-    let overlay = OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&ov_path).map_err(host("overlay"))?;
+    let ov_path = cfg.scratch.join(format!(
+        "hv-overlay-{}-{}",
+        std::process::id(),
+        Instant::now().elapsed().as_nanos()
+    ));
+    let overlay = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .read(true)
+        .write(true)
+        .open(&ov_path)
+        .map_err(host("overlay"))?;
     // The overlay is the machine's alone: unlinked now, it disappears with the process.
     let _ = std::fs::remove_file(&ov_path);
-    KappaDisk::new(file, base, tree, tree_k, overlay, named, offsets, store.clone()).map_err(|e| MachineError::Store(format!("disk: {e:?}")))
+    KappaDisk::new(
+        file,
+        base,
+        tree,
+        tree_k,
+        overlay,
+        named,
+        offsets,
+        store.clone(),
+    )
+    .map_err(|e| MachineError::Store(format!("disk: {e:?}")))
 }
 
 #[allow(unsafe_code)]
 fn set_memory(vm: &VmFd, ram: &GuestRam, dirty_log: bool) -> Result<(), MachineError> {
     let region = kvm_userspace_memory_region {
         slot: 0,
-        flags: if dirty_log { KVM_MEM_LOG_DIRTY_PAGES } else { 0 },
+        flags: if dirty_log {
+            KVM_MEM_LOG_DIRTY_PAGES
+        } else {
+            0
+        },
         guest_phys_addr: 0,
         memory_size: ram.len(),
         userspace_addr: ram.host_addr(),
@@ -698,13 +887,19 @@ fn device_loop(bus: &Bus) {
     let net = Slot::Net as usize;
     let vs = Slot::Vsock as usize;
     while !bus.stop.load(Ordering::SeqCst) {
-        let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let mut p = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
         #[allow(unsafe_code)]
         // SAFETY: one pollfd, ours, for at most 2 ms.
         let _ = unsafe { libc::poll(&mut p, 1, 2) };
         let _ = bus.kick.read();
         for i in [net, vs] {
-            let raised = bus.transports[i].lock().is_ok_and(|mut t| t.notify(1, &*bus.ram) | t.poll(&*bus.ram));
+            let raised = bus.transports[i]
+                .lock()
+                .is_ok_and(|mut t| t.notify(1, &*bus.ram) | t.poll(&*bus.ram));
             if raised {
                 bus.raise(i);
             }
@@ -722,7 +917,10 @@ impl Machine for KvmMachine {
         if self.agent.is_none() {
             self.agent = self.vsock.connect(agent_proto::PORT);
         }
-        let s = self.agent.as_mut().ok_or_else(|| MachineError::Agent("no stream".into()))?;
+        let s = self
+            .agent
+            .as_mut()
+            .ok_or_else(|| MachineError::Agent("no stream".into()))?;
         match agent_proto::call(s, cmd, timeout) {
             Some(o) => Ok(o),
             None => {
@@ -734,7 +932,12 @@ impl Machine for KvmMachine {
 
     fn type_input(&mut self, bytes: &[u8]) -> Result<(), MachineError> {
         self.life.check(Call::Type)?;
-        let rose = self.bus.serial.lock().map(|mut s| s.push_input(bytes)).unwrap_or(false);
+        let rose = self
+            .bus
+            .serial
+            .lock()
+            .map(|mut s| s.push_input(bytes))
+            .unwrap_or(false);
         if rose {
             let _ = self.bus.com1.write(1);
         }
@@ -743,12 +946,21 @@ impl Machine for KvmMachine {
 
     fn console(&self) -> Result<Vec<u8>, MachineError> {
         self.life.check(Call::Console)?;
-        Ok(self.bus.serial.lock().map(|s| s.tail.iter().copied().collect()).unwrap_or_default())
+        Ok(self
+            .bus
+            .serial
+            .lock()
+            .map(|s| s.tail.iter().copied().collect())
+            .unwrap_or_default())
     }
 
     fn read_file(&self, path: &str) -> Result<Option<Vec<u8>>, MachineError> {
         self.life.check(Call::Files)?;
-        Ok(self.workspace.lock().ok().and_then(|w| w.read_path(path).map(<[u8]>::to_vec)))
+        Ok(self
+            .workspace
+            .lock()
+            .ok()
+            .and_then(|w| w.read_path(path).map(<[u8]>::to_vec)))
     }
 
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), MachineError> {
@@ -796,13 +1008,26 @@ impl KvmMachine {
             o.extend_from_slice(&(b.len() as u64).to_le_bytes());
             o.extend_from_slice(b);
         };
-        for id in [KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE, KVM_IRQCHIP_IOAPIC] {
-            let mut c = kvm_irqchip { chip_id: id, ..Default::default() };
+        for id in [
+            KVM_IRQCHIP_PIC_MASTER,
+            KVM_IRQCHIP_PIC_SLAVE,
+            KVM_IRQCHIP_IOAPIC,
+        ] {
+            let mut c = kvm_irqchip {
+                chip_id: id,
+                ..Default::default()
+            };
             self.vm.get_irqchip(&mut c).map_err(host("get irqchip"))?;
             put(&mut machine, c.as_bytes());
         }
-        put(&mut machine, self.vm.get_pit2().map_err(host("get pit"))?.as_bytes());
-        put(&mut machine, self.vm.get_clock().map_err(host("get clock"))?.as_bytes());
+        put(
+            &mut machine,
+            self.vm.get_pit2().map_err(host("get pit"))?.as_bytes(),
+        );
+        put(
+            &mut machine,
+            self.vm.get_clock().map_err(host("get clock"))?.as_bytes(),
+        );
         for s in &vcpu_states {
             put(&mut machine, s);
         }
@@ -812,7 +1037,10 @@ impl KvmMachine {
         let ram = self.bus.ram.clone();
         let host_dirty = ram.take_host_dirty();
         let dirty = if self.dirty_log {
-            let mut d = self.vm.get_dirty_log(0, ram.len() as usize).map_err(host("dirty log"))?;
+            let mut d = self
+                .vm
+                .get_dirty_log(0, ram.len() as usize)
+                .map_err(host("dirty log"))?;
             for (w, h) in d.iter_mut().zip(host_dirty) {
                 *w |= h;
             }
@@ -825,14 +1053,18 @@ impl KvmMachine {
             .enumerate()
             .flat_map(|(i, w)| {
                 let w = *w;
-                (0..64).filter(move |b| w & (1 << b) != 0).map(move |b| i as u64 * 64 + b)
+                (0..64)
+                    .filter(move |b| w & (1 << b) != 0)
+                    .map(move |b| i as u64 * 64 + b)
             })
             .collect();
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+        let threads = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .min(8);
         let chunk = pages.len().div_ceil(threads).max(1);
         let store = self.store.clone();
         let old = self.names.clone();
-        let results: Vec<Vec<(u64, Option<([u8; 32], u64)>)>> = std::thread::scope(|sc| {
+        let results: Vec<Vec<Looked>> = std::thread::scope(|sc| {
             let hs: Vec<_> = pages
                 .chunks(chunk)
                 .map(|part| {
@@ -861,11 +1093,13 @@ impl KvmMachine {
                     })
                 })
                 .collect();
-            hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+            hs.into_iter()
+                .map(|h| h.join().unwrap_or_default())
+                .collect()
         });
         // Merge: the old names of pages not looked at, and the new name (or none) of each page
         // that was. Both lists ascend.
-        let new: Vec<(u64, Option<([u8; 32], u64)>)> = results.into_iter().flatten().collect();
+        let new: Vec<Looked> = results.into_iter().flatten().collect();
         let mut merged = Vec::with_capacity(old.len() + new.len() / 2);
         let (mut i, mut j) = (0, 0);
         while i < old.len() || j < new.len() {
@@ -888,16 +1122,33 @@ impl KvmMachine {
             return Err(MachineError::Store("a page could not be stored".into()));
         }
 
-        let (blocks, block_offsets, hashed) = self.disk.lock().map_err(|_| MachineError::Host("disk".into()))?.sleep_names().map_err(store_err("disk"))?;
+        let (blocks, block_offsets, hashed) = self
+            .disk
+            .lock()
+            .map_err(|_| MachineError::Host("disk".into()))?
+            .sleep_names()
+            .map_err(store_err("disk"))?;
         stats.blocks_hashed = hashed;
 
-        let mut devices = self.bus.serial.lock().map_err(|_| MachineError::Host("serial".into()))?.save();
+        let mut devices = self
+            .bus
+            .serial
+            .lock()
+            .map_err(|_| MachineError::Host("serial".into()))?
+            .save();
         for t in &self.bus.transports {
-            devices.extend_from_slice(&t.lock().map_err(|_| MachineError::Host("device".into()))?.save());
+            devices.extend_from_slice(
+                &t.lock()
+                    .map_err(|_| MachineError::Host("device".into()))?
+                    .save(),
+            );
         }
 
         let (base, tree, disk_bytes) = {
-            let d = self.disk.lock().map_err(|_| MachineError::Host("disk".into()))?;
+            let d = self
+                .disk
+                .lock()
+                .map_err(|_| MachineError::Host("disk".into()))?;
             (d.base_kappa, d.tree_kappa, d.len())
         };
         let man = Manifest {
@@ -913,9 +1164,19 @@ impl KvmMachine {
             ram: self.names.iter().map(|(i, d, _)| (*i, *d)).collect(),
         };
         let bytes = man.encode();
-        let k = self.store.put("blake3", &bytes).map_err(store_err("manifest"))?;
-        let offsets: Vec<u64> = self.names.iter().map(|n| n.2).chain(block_offsets).collect();
-        self.store.write_locator(&k, &offsets, &self.hot).map_err(host("locator"))?;
+        let k = self
+            .store
+            .put("blake3", &bytes)
+            .map_err(store_err("manifest"))?;
+        let offsets: Vec<u64> = self
+            .names
+            .iter()
+            .map(|n| n.2)
+            .chain(block_offsets)
+            .collect();
+        self.store
+            .write_locator(&k, &offsets, &self.hot)
+            .map_err(host("locator"))?;
         self.store.flush().map_err(store_err("flush"))?;
         self.store.forget_index();
         stats.pages_named = man.ram.len() as u64;
@@ -941,7 +1202,13 @@ impl Drop for KvmMachine {
 /// # Errors
 ///
 /// [`MachineError`].
-pub fn import(store_dir: &Path, vmlinuz: &Path, agent: &Path, modules: &Path, disk: &Path) -> Result<(KappaLabel71, Base), MachineError> {
+pub fn import(
+    store_dir: &Path,
+    vmlinuz: &Path,
+    agent: &Path,
+    modules: &Path,
+    disk: &Path,
+) -> Result<(KappaLabel71, Base), MachineError> {
     let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
     let bz = std::fs::read(vmlinuz).map_err(host("read vmlinuz"))?;
     let elf = boot::vmlinux_from_bzimage(&bz).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
@@ -954,7 +1221,9 @@ pub fn import(store_dir: &Path, vmlinuz: &Path, agent: &Path, modules: &Path, di
         let name = m.rsplit('/').next().unwrap_or(m).to_string();
         mods.push((name, b));
     }
-    let initrd = store.put("blake3", &boot::initrd(&agent, &mods)).map_err(store_err("initrd"))?;
+    let initrd = store
+        .put("blake3", &boot::initrd(&agent, &mods))
+        .map_err(store_err("initrd"))?;
     let mut f = File::open(disk).map_err(host("open disk"))?;
     let mut b = hologram_space::PieceTreeBuilder::new();
     let mut buf = vec![0u8; 1 << 20];
@@ -967,9 +1236,19 @@ pub fn import(store_dir: &Path, vmlinuz: &Path, agent: &Path, modules: &Path, di
     }
     let tree = b.finish();
     let disk_k = tree.kappa();
-    let disk_tree = store.put("blake3", &tree.encode()).map_err(store_err("tree"))?;
-    let base = Base { kernel, initrd, disk: disk_k, disk_tree, disk_path: disk.to_path_buf() };
-    let bk = store.put("blake3", &base.encode()).map_err(store_err("base"))?;
+    let disk_tree = store
+        .put("blake3", &tree.encode())
+        .map_err(store_err("tree"))?;
+    let base = Base {
+        kernel,
+        initrd,
+        disk: disk_k,
+        disk_tree,
+        disk_path: disk.to_path_buf(),
+    };
+    let bk = store
+        .put("blake3", &base.encode())
+        .map_err(store_err("base"))?;
     store.flush().map_err(store_err("flush"))?;
     Ok((bk, base))
 }
@@ -981,6 +1260,9 @@ pub fn import(store_dir: &Path, vmlinuz: &Path, agent: &Path, modules: &Path, di
 /// [`MachineError::Store`].
 pub fn load_base(store_dir: &Path, k: &KappaLabel71) -> Result<Base, MachineError> {
     let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
-    let b = store.get(k).map_err(store_err("base"))?.ok_or_else(|| MachineError::Store("base not in the store".into()))?;
+    let b = store
+        .get(k)
+        .map_err(store_err("base"))?
+        .ok_or_else(|| MachineError::Store("base not in the store".into()))?;
     Base::decode(&b).ok_or_else(|| MachineError::Store("not a base record".into()))
 }

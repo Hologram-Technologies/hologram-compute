@@ -35,7 +35,11 @@ impl Blk {
     #[must_use]
     pub fn new(disk: Arc<Mutex<KappaDisk>>) -> Self {
         let capacity = disk.lock().map(|d| d.len() / 512).unwrap_or(0);
-        Self { disk, capacity, buf: vec![0u8; CHUNK] }
+        Self {
+            disk,
+            capacity,
+            buf: vec![0u8; CHUNK],
+        }
     }
 
     /// The data segments of a request: for a read, the writable descriptors less the final
@@ -66,12 +70,16 @@ impl Blk {
 
     fn serve(&mut self, mem: &dyn GuestMem, c: &super::Chain) -> (u8, u32) {
         let mut hdr = [0u8; 16];
-        if c.descs.first().is_none_or(|d| d.write || d.len < 16) || mem.read(c.descs[0].addr, &mut hdr).is_err() {
+        if c.descs.first().is_none_or(|d| d.write || d.len < 16)
+            || mem.read(c.descs[0].addr, &mut hdr).is_err()
+        {
             return (S_IOERR, 0);
         }
         let ty = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
         let sector = u64::from_le_bytes(hdr[8..16].try_into().unwrap_or_default());
-        let Ok(mut disk) = self.disk.lock() else { return (S_IOERR, 0) };
+        let Ok(mut disk) = self.disk.lock() else {
+            return (S_IOERR, 0);
+        };
         match ty {
             T_IN | T_OUT => {
                 let write = ty == T_OUT;
@@ -133,12 +141,8 @@ impl Device for Blk {
     }
     fn notify(&mut self, _q: usize, queues: &mut [Queue], mem: &dyn GuestMem) -> bool {
         let mut used = false;
-        loop {
-            let c = match queues[0].pop(mem) {
-                Ok(Some(c)) => c,
-                // A malformed chain was consumed; rings outside RAM end the pass.
-                Ok(None) | Err(_) => break,
-            };
+        // A malformed chain was consumed; rings outside RAM end the pass.
+        while let Ok(Some(c)) = queues[0].pop(mem) {
             let (status, written) = self.serve(mem, &c);
             // The status byte is the last writable byte of the chain.
             let at = c.writable_len().saturating_sub(1);

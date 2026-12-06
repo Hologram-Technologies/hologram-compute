@@ -160,7 +160,12 @@ pub fn egress(addr: IpAddr, port: u16, listed: bool) -> Result<(), Refusal> {
                 return egress(IpAddr::V4(v4), port, listed);
             }
             let s = a.segments();
-            egress_answer(hv_egress6::run(u64::from(s[0]), u64::from(s[1]), u64::from(port), u64::from(listed)))
+            egress_answer(hv_egress6::run(
+                u64::from(s[0]),
+                u64::from(s[1]),
+                u64::from(port),
+                u64::from(listed),
+            ))
         }
     }
 }
@@ -200,12 +205,39 @@ mod tests {
         assert_eq!(egress(pub4, 443, true), Ok(()));
         assert_eq!(egress(pub4, 443, false), Err(Refusal::NotListed));
         assert_eq!(egress(pub4, 22, true), Err(Refusal::Port));
-        for p in ["10.1.2.3", "127.0.0.1", "192.168.1.1", "172.20.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1"] {
-            assert_eq!(egress(p.parse().unwrap(), 443, true), Err(Refusal::Private), "{p}");
+        for p in [
+            "10.1.2.3",
+            "127.0.0.1",
+            "192.168.1.1",
+            "172.20.0.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+        ] {
+            assert_eq!(
+                egress(p.parse().unwrap(), 443, true),
+                Err(Refusal::Private),
+                "{p}"
+            );
         }
-        assert_eq!(egress("2606:4700::1111".parse().unwrap(), 443, true), Ok(()));
-        for p in ["::1", "fe80::1", "fd00::1", "2001:db8::1", "::ffff:10.0.0.1", "2002::1"] {
-            assert_eq!(egress(p.parse().unwrap(), 443, true), Err(Refusal::Private), "{p}");
+        assert_eq!(
+            egress("2606:4700::1111".parse().unwrap(), 443, true),
+            Ok(())
+        );
+        for p in [
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "2001:db8::1",
+            "::ffff:10.0.0.1",
+            "2002::1",
+        ] {
+            assert_eq!(
+                egress(p.parse().unwrap(), 443, true),
+                Err(Refusal::Private),
+                "{p}"
+            );
         }
     }
 }
