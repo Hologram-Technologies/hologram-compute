@@ -23,7 +23,7 @@ The handle's methods are what the desktop app's `machine` plugin calls; the plug
 | Path | What |
 |---|---|
 | `model/src/Policy.lex.tex`, `PolicyProofs.lex.tex` | the LexLean model and its proofs |
-| `policy/` | the Rust packages `lexlean production build` projected from it (do not edit; rebuild with `lexlean production build --request model/production-request.json`) |
+| `../hologram-hv-policy` | the Rust words `lexlean production build --request model/production-request.json` projected from it, carried unedited and held to their provenance digests |
 | `src/policy.rs` | the only bridge to the projected words |
 | `src/boot.rs` | vmlinuz → ELF, the PVH entry, the initrd (agent + modules), ACPI tables, `hvm_start_info` |
 | `src/virtio/` | virtio-mmio, split queues, the 16550 console, blk, 9p, net, vsock (shared by every backend) |

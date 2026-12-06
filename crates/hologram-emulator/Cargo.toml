@@ -1,7 +1,5 @@
 [package]
 name = "hologram-emulator"
-# Not part of the 0.14.0 crates.io release set (see CHANGELOG 0.14.0). Publishing it later is purely additive.
-publish = false
 description = "Hologram system emulator — deterministic RISC-V/x86-64/aarch64 cores that boot an OS on the substrate (ADR-009)."
 version.workspace = true
 edition.workspace = true
