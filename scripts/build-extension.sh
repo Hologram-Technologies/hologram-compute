@@ -25,6 +25,10 @@ assert set(m["icons"].keys()) == {"16", "48", "128"}, "icons 16/48/128 required"
 # access; the egress role needs none. Keep the rest minimal: no broad
 # `permissions` block, and never tabs/storage/scripting/webRequest.
 assert not m.get("permissions"), "no broad permissions block (content role uses host_permissions)"
+# Only https origins ship; local development origins (localhost, 127.0.0.1) belong in an unpacked dev copy.
+origins = m["externally_connectable"]["matches"] + [p for cs in m.get("content_scripts", []) for p in cs["matches"]]
+assert all(o.startswith("https://") and "localhost" not in o and "127.0.0.1" not in o for o in origins), \
+    f"only public https origins ship: {origins}"
 assert len(m.get("name", "")) <= 75 and len(m.get("description", "")) <= 132, "store name/description limits"
 print(m["version"])
 PY
