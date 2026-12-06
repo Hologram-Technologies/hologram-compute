@@ -455,9 +455,10 @@ fn p9_service_chain(mem: &mut GuestRam, dev: &mut Virtio9p, head: u16) -> u32 {
         if flags & VIRTQ_DESC_F_WRITE != 0 {
             writable.push((addr, len));
         } else {
-            for i in 0..u64::from(len) {
-                readable.push(mem.rd8(addr + i));
-            }
+            // One bulk copy a descriptor (and one pager check), not one a byte.
+            let at = readable.len();
+            readable.resize(at + len as usize, 0);
+            mem.read_bytes(addr, &mut readable[at..]);
         }
         guard += 1;
         if flags & VIRTQ_DESC_F_NEXT == 0 || guard > dev.queue_num {
@@ -474,12 +475,10 @@ fn p9_service_chain(mem: &mut GuestRam, dev: &mut Virtio9p, head: u16) -> u32 {
         if pos >= reply.len() {
             break;
         }
-        let n = ((*len as usize).min(reply.len() - pos)) as u32;
-        for i in 0..n {
-            mem.wr8(addr + u64::from(i), reply[pos + i as usize]);
-        }
-        pos += n as usize;
-        written += n;
+        let n = (*len as usize).min(reply.len() - pos);
+        mem.write_bytes(*addr, &reply[pos..pos + n]);
+        pos += n;
+        written += n as u32;
     }
     written
 }
