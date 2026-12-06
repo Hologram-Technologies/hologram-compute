@@ -16,6 +16,8 @@
     "matches": ["https://gethologram.ai/*", "https://hologram-technologies.github.io/*"]
   },
 
+  "permissions": ["declarativeNetRequest"],
+
   "host_permissions": ["*://*/*"],
 
   "content_scripts": [
@@ -23,6 +25,12 @@
       "matches": ["https://gethologram.ai/*", "https://hologram-technologies.github.io/*"],
       "js": ["content.js"],
       "run_at": "document_start"
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["hands.js"],
+      "all_frames": true,
+      "run_at": "document_idle"
     }
   ]
 }

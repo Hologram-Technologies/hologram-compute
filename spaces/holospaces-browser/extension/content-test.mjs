@@ -12,7 +12,12 @@ const check = (ok, msg) => { console.log((ok ? "  ✓ " : "  ✗ ") + msg); if (
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const connectHandlers = [];
-globalThis.chrome = { runtime: { onConnectExternal: { addListener: (h) => connectHandlers.push(h) }, onMessageExternal: { addListener: () => {} } } };
+const sessionRules = []; // what the live view asks declarativeNetRequest for
+const lifecycle = { addListener: () => {} };
+globalThis.chrome = {
+  runtime: { onConnectExternal: { addListener: (h) => connectHandlers.push(h) }, onMessageExternal: { addListener: () => {} }, onInstalled: lifecycle, onStartup: lifecycle },
+  declarativeNetRequest: { updateSessionRules: async (u) => { sessionRules.push(u); } },
+};
 const calls = [];
 let answer = null; // (url, init) -> Response-like
 globalThis.fetch = async (url, init) => { calls.push({ url, init }); return answer(url, init); };
@@ -102,5 +107,16 @@ disconnect();
 check(signal?.aborted === true, "a page that goes away aborts its fetches");
 
 check(calls.length > 0 && calls.every((c) => c.init.credentials === "omit"), `every fetch the extension made for a page (${calls.length}) had credentials "omit"`);
+// The live view: one session rule that takes the framing headers off frames Hologram's public origins open, and
+// nothing else (no top-level page, no other site's frames, no local origin).
+const rule = sessionRules.at(-1)?.addRules?.[0];
+check(sessionRules.length > 0 && sessionRules.at(-1).removeRuleIds?.[0] === 4201 && rule?.id === 4201, "the live view installs session rule 4201, replacing any earlier copy");
+check(JSON.stringify(rule?.condition?.resourceTypes) === '["sub_frame"]', "the live-view rule touches sub-frames only");
+check(JSON.stringify(rule?.condition?.initiatorDomains) === '["gethologram.ai","hologram-technologies.github.io"]',
+  "the live-view rule applies only to frames Hologram's public origins open (no localhost, no 127.0.0.1)");
+check(rule?.action?.type === "modifyHeaders" && !rule.action.requestHeaders &&
+  JSON.stringify(rule.action.responseHeaders.map((h) => [h.header, h.operation]).sort()) === '[["content-security-policy","remove"],["x-frame-options","remove"]]',
+  "the live-view rule removes exactly x-frame-options and content-security-policy from responses");
+
 console.log(failed ? "EXTENSION-CONTENT-TEST: FAILED" : "EXTENSION-CONTENT-TEST: PASS");
 process.exit(failed ? 1 : 0);
