@@ -3,7 +3,7 @@
 //! state change goes through `policy::next`, so a backend cannot run a command on a machine that
 //! is not awake or wake one that is.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hologram_space::KappaLabel71;
@@ -416,4 +416,54 @@ pub trait Machine {
     fn unforward(&mut self, _window: Window, _host_port: u16) -> Result<bool, MachineError> {
         Err(MachineError::Host("this backend forwards no ports".into()))
     }
+}
+
+/// What a hypervisor backend gives the handle ([`crate::native::NativeMachine`]): a running
+/// machine, booted cold or woken from a snapshot. The handle asks the model before each call;
+/// an engine only carries the call out.
+pub trait Engine: Sized {
+    /// Boot `base` cold.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn boot(cfg: Config, base: &Base) -> Result<Self, MachineError>;
+    /// Wake the machine named by `snapshot`; its base disk's bytes are at `disk_path`.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn wake(cfg: Config, snapshot: &Snapshot, disk_path: &Path) -> Result<Self, MachineError>;
+    /// Run `cmd` in `cwd` through the guest agent.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError::Agent`] when the agent does not answer.
+    fn run_cmd(&mut self, cmd: &str, cwd: &str, timeout: Duration) -> Result<Output, MachineError>;
+    /// Type into the serial console.
+    fn type_bytes(&self, bytes: &[u8]);
+    /// The console's recent output.
+    fn console_tail(&self) -> Vec<u8>;
+    /// The workspace.
+    fn workspace(&self) -> crate::virtio::fs::Workspace;
+    /// Replace the workspace with one saved in the emulator's encoding.
+    fn adopt_workspace(&self, saved: &[u8]);
+    /// Sleep now.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn sleep_now(&mut self) -> Result<(Snapshot, Stats), MachineError>;
+    /// Power off now, keeping nothing.
+    fn power_off(&mut self);
+    /// The screen's host side.
+    fn display(&self) -> crate::virtio::gpu::Display;
+    /// The rectangles of the screen that changed since the last look (`whole`: all of it).
+    fn look(&self, whole: bool) -> Frame;
+    /// Offer the guest a screen of another size.
+    fn resize(&self, width: u32, height: u32);
+    /// Deliver `input` now; `false` when the guest is taking none.
+    fn send_input(&self, input: Input) -> bool;
+    /// The ports forwarded to the guest.
+    fn forwards(&self) -> crate::virtio::net::Forwards;
 }
