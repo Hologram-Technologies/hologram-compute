@@ -61,15 +61,31 @@ pub enum Slot {
     Net = 2,
     /// virtio-vsock: the guest agent's channel (native only; the emulator has none).
     Vsock = 3,
+    /// virtio-gpu: the screen (native only).
+    Gpu = 4,
+    /// virtio-input: the keyboard (native only).
+    Keys = 5,
+    /// virtio-input: the absolute pointer (native only).
+    Pointer = 6,
 }
 
 impl Slot {
     /// Every slot, in window order.
-    pub const ALL: [Slot; 4] = [Slot::Blk, Slot::Fs, Slot::Net, Slot::Vsock];
+    pub const ALL: [Slot; 7] = [
+        Slot::Blk,
+        Slot::Fs,
+        Slot::Net,
+        Slot::Vsock,
+        Slot::Gpu,
+        Slot::Keys,
+        Slot::Pointer,
+    ];
     /// The ACPI device name.
     #[must_use]
     pub fn name(self) -> [u8; 4] {
-        [*b"VBLK", *b"V9PF", *b"VNET", *b"VSCK"][self as usize]
+        [
+            *b"VBLK", *b"V9PF", *b"VNET", *b"VSCK", *b"VGPU", *b"VKBD", *b"VPTR",
+        ][self as usize]
     }
     /// The slot's MMIO window.
     #[must_use]
@@ -77,9 +93,11 @@ impl Slot {
         MMIO_BASE + self as u64 * MMIO_SIZE
     }
     /// The slot's interrupt line: an ISA-numbered GSI, edge, active high, as in the emulator.
+    /// The screen, keyboard and pointer, which the emulator does not have, take lines of the
+    /// I/O APIC that no ISA device can claim.
     #[must_use]
     pub fn gsi(self) -> u32 {
-        [11, 10, 12, 13][self as usize]
+        [11, 10, 12, 13, 16, 17, 18][self as usize]
     }
 }
 

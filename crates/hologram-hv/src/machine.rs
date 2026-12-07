@@ -10,6 +10,8 @@ use hologram_space::KappaLabel71;
 
 pub use crate::agent_proto::Output;
 use crate::policy::{self, Answer, Call, Event, State, Window};
+pub use crate::virtio::gpu::{Frame, Pointer, Rect};
+pub use crate::virtio::input::Input;
 
 /// How to run a machine.
 #[derive(Clone, Debug)]
@@ -28,6 +30,8 @@ pub struct Config {
     pub echo_console: bool,
     /// Who hears the console as it is written (shared across wakes).
     pub listeners: Listeners,
+    /// The screen's size in pixels; `None` is a machine with no screen.
+    pub display: Option<(u32, u32)>,
 }
 
 impl Default for Config {
@@ -40,6 +44,7 @@ impl Default for Config {
             allow: Vec::new(),
             echo_console: false,
             listeners: Listeners::default(),
+            display: None,
         }
     }
 }
@@ -211,6 +216,9 @@ pub enum MachineError {
     Host(String),
     /// The guest agent did not answer.
     Agent(String),
+    /// The model refuses what the call carries: a screen size, an input event or a port
+    /// outside what the machine offers.
+    Outside(&'static str),
 }
 
 impl MachineError {
@@ -220,6 +228,7 @@ impl MachineError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Refused(a) => a.code().unwrap_or("machine.failed"),
+            Self::Outside(_) => "machine.call",
             _ => "machine.failed",
         }
     }
@@ -351,4 +360,60 @@ pub trait Machine {
     ///
     /// [`MachineError::Refused`].
     fn stop(&mut self, window: Window) -> Result<(), MachineError>;
+    /// The screen: the rectangles that changed since this window last looked, and their pixels
+    /// (`whole`: all of it). A machine with no screen returns a frame of no size.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn look(&mut self, _window: Window, _whole: bool) -> Result<Frame, MachineError> {
+        Err(MachineError::Host("this backend has no screen".into()))
+    }
+    /// The pointer's image, 64 by 64 pixels of B8G8R8A8 (see [`Frame::pointer`]).
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn pointer_image(&mut self, _window: Window) -> Result<Vec<u8>, MachineError> {
+        Err(MachineError::Host("this backend has no screen".into()))
+    }
+    /// Set the screen's size; the guest lays itself out again.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`]; [`MachineError::Outside`] for a size the model does not offer.
+    fn screen(&mut self, _window: Window, _width: u32, _height: u32) -> Result<(), MachineError> {
+        Err(MachineError::Host("this backend has no screen".into()))
+    }
+    /// Deliver a key, pointer or wheel event now.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`]; [`MachineError::Outside`] for an event the model does not deliver.
+    fn input(&mut self, _window: Window, _input: Input) -> Result<(), MachineError> {
+        Err(MachineError::Host("this backend has no keyboard".into()))
+    }
+    /// Forward `127.0.0.1:host_port` (0: any free port) to the guest's `guest_port`; returns
+    /// the host port. Nothing is forwarded until this is called, and a forward ends with the
+    /// machine's sleep.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`]; [`MachineError::Outside`] for ports the model refuses.
+    fn forward(
+        &mut self,
+        _window: Window,
+        _guest_port: u16,
+        _host_port: u16,
+    ) -> Result<u16, MachineError> {
+        Err(MachineError::Host("this backend forwards no ports".into()))
+    }
+    /// Stop forwarding `host_port`; returns whether it was forwarded.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn unforward(&mut self, _window: Window, _host_port: u16) -> Result<bool, MachineError> {
+        Err(MachineError::Host("this backend forwards no ports".into()))
+    }
 }

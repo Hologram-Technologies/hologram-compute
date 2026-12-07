@@ -6,6 +6,8 @@
 
 pub mod blk;
 pub mod fs;
+pub mod gpu;
+pub mod input;
 pub mod net;
 pub mod serial;
 pub mod vsock;
@@ -243,6 +245,12 @@ pub trait Device: Send {
     fn queues(&self) -> usize;
     /// The configuration space.
     fn config(&self) -> Vec<u8>;
+    /// The driver wrote `data` at `off` of the configuration space.
+    fn config_write(&mut self, _off: usize, _data: &[u8]) {}
+    /// Whether the configuration changed since this was last asked (the driver is then told).
+    fn config_changed(&mut self) -> bool {
+        false
+    }
     /// The driver notified queue `q`. Returns whether a used buffer was added.
     fn notify(&mut self, q: usize, queues: &mut [Queue], mem: &dyn GuestMem) -> bool;
     /// Work arriving from the host side (network frames, agent bytes). Returns whether a used
@@ -334,6 +342,10 @@ impl Transport {
             0x044 => u32::from(self.q().is_some_and(|q| q.ready)),
             0x060 => self.isr,
             0x070 => self.status,
+            // No device has a shared memory region: every one reads as absent (length and
+            // base all ones, virtio 1.2 §4.2.2.1), which is what a driver checks before it
+            // claims the region.
+            0x0b0..=0x0bf => u32::MAX,
             0x0fc => self.config_gen,
             _ => 0,
         };
@@ -344,6 +356,10 @@ impl Transport {
 
     /// A register write at `off`. Returns the queue the driver notified, if it did.
     pub fn write(&mut self, off: u64, data: &[u8]) -> Option<usize> {
+        if off >= 0x100 {
+            self.dev.config_write((off - 0x100) as usize, data);
+            return None;
+        }
         let mut b = [0u8; 4];
         let n = data.len().min(4);
         b[..n].copy_from_slice(&data[..n]);
@@ -434,7 +450,17 @@ impl Transport {
         if used {
             self.isr |= 1;
         }
-        used
+        used | self.config_event()
+    }
+
+    /// Tell the driver of a configuration change, if there is one (interrupt status bit 1).
+    fn config_event(&mut self) -> bool {
+        let changed = self.dev.config_changed();
+        if changed {
+            self.isr |= 2;
+            self.config_gen = self.config_gen.wrapping_add(1);
+        }
+        changed
     }
 
     /// Let the device take host-side work; returns whether the guest must be interrupted.
@@ -446,7 +472,7 @@ impl Transport {
         if used {
             self.isr |= 1;
         }
-        used
+        used | self.config_event()
     }
 
     /// The transport's and the device's state.

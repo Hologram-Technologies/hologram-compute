@@ -3,7 +3,8 @@
 //! The vCPU threads (every MMIO and port exit, virtio-blk and virtio-9p requests), the device
 //! thread (network and vsock) and the pager may make only the system calls their work needs. None
 //! may open a file, so a compromised device cannot reach the host's filesystem; only the device
-//! thread may use sockets, and only on descriptors the proxy opened for it. Name resolution runs on
+//! thread may use sockets, and only on descriptors the proxy opened for it or accepted from a
+//! forwarded port's listener (which it cannot open: it has neither `bind` nor `listen`). Name resolution runs on
 //! a thread started before confinement (`virtio::net::PolicyEgress::new`), which resolves only
 //! names the model listed.
 //!
@@ -70,6 +71,8 @@ const COMMON: &[i64] = &[
 const DEVICE: &[i64] = &[
     libc::SYS_socket,
     libc::SYS_connect,
+    // A forwarded port: connections to a listener the owner's thread opened.
+    libc::SYS_accept4,
     libc::SYS_sendto,
     libc::SYS_recvfrom,
     libc::SYS_sendmsg,

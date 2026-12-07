@@ -486,7 +486,10 @@ mod tests {
             assert!(w[0].0 + w[0].1.len() as u64 <= w[1].0, "tables overlap");
         }
         let dsdt = &t.last().unwrap().1;
-        assert_eq!(dsdt.windows(8).filter(|w| w == b"LNRO0005").count(), 4);
+        assert_eq!(
+            dsdt.windows(8).filter(|w| w == b"LNRO0005").count(),
+            Slot::ALL.len()
+        );
     }
 
     #[test]

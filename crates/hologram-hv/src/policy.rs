@@ -18,6 +18,10 @@
 //!   name, never to a private, loopback or link-local address, and over IPv6 only to global
 //!   unicast.
 //! - `subdomainListed`, `caseFolded`, `lookalikeRefused`, `emptyListRefuses`: how names match.
+//! - `screenBounded`: a screen is at least 320 by 200 and at most 7680 by 4320.
+//! - `inputBounded`: only the four kinds of event are delivered, each within its range.
+//! - `forwardNeverPrivileged`: a forward is to a real guest port and never to a host port
+//!   below 1024.
 
 use std::net::IpAddr;
 
@@ -85,6 +89,31 @@ pub enum Call {
     Files = 5,
     /// Power off, keeping nothing.
     Stop = 6,
+    /// Read the screen: the rectangles that changed.
+    Look = 7,
+    /// Deliver a key, pointer or wheel event.
+    Input = 8,
+    /// Forward a guest port to this computer, or stop.
+    Forward = 9,
+    /// Set the screen's size.
+    Screen = 10,
+}
+
+impl Call {
+    /// Every call.
+    pub const ALL: [Call; 11] = [
+        Call::Wake,
+        Call::Sleep,
+        Call::Run,
+        Call::Type,
+        Call::Console,
+        Call::Files,
+        Call::Stop,
+        Call::Look,
+        Call::Input,
+        Call::Forward,
+        Call::Screen,
+    ];
 }
 
 /// The lifecycle's events.
@@ -172,6 +201,44 @@ pub fn next(state: State, event: Event) -> State {
     State::from_word(hologram_hv_policy::hv_next::run(state as u64, event as u64))
 }
 
+/// `hvScreen`: whether the machine offers a screen of `width` by `height` pixels (320 by 200 up
+/// to 7680 by 4320).
+#[must_use]
+pub fn screen(width: u32, height: u32) -> bool {
+    hologram_hv_policy::hv_screen::run(u64::from(width), u64::from(height))
+}
+
+/// `hvInput`: whether the machine delivers this event. `kind` is 0 for a key (`a` its evdev
+/// code, `b` up or down), 1 for a pointer position (`a`, `b` in 0..=32767), 2 for a pointer
+/// button, 3 for the wheel (`a`, `b` the sizes of the horizontal and vertical steps).
+#[must_use]
+pub fn input(kind: u8, a: u32, b: u32) -> bool {
+    hologram_hv_policy::hv_input::run(u64::from(kind), u64::from(a), u64::from(b))
+}
+
+/// Why a forward was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoForward {
+    /// Not a port a guest can listen on.
+    GuestPort,
+    /// A host port below 1024 (0 asks for any free port).
+    HostPort,
+}
+
+/// `hvForward`: whether guest port `guest` may be forwarded to host port `host` (0: any free
+/// port). The listener's address is not the model's to choose: it is always `127.0.0.1`.
+///
+/// # Errors
+///
+/// The model's [`NoForward`].
+pub fn forward(guest: u16, host: u16) -> Result<(), NoForward> {
+    match hologram_hv_policy::hv_forward::run(u64::from(guest), u64::from(host)) {
+        0 => Ok(()),
+        1 => Err(NoForward::GuestPort),
+        _ => Err(NoForward::HostPort),
+    }
+}
+
 /// Why traffic was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -256,7 +323,7 @@ mod tests {
         assert_eq!(engine(true, false, true), Engine::Emulator);
 
         use Call::*;
-        for c in [Wake, Sleep, Run, Type, Console, Files, Stop] {
+        for c in Call::ALL {
             assert_eq!(answer(Window::Other, State::Awake, c), Answer::NoGrant);
             assert!(!granted(Window::Other, c));
             assert!(granted(Window::Own, c));
@@ -276,6 +343,20 @@ mod tests {
         assert_eq!(answer(Window::Own, State::Sleeping, Files), Answer::Busy);
         assert_eq!(answer(Window::Own, State::Waking, Console), Answer::Allow);
         assert_eq!(Answer::Busy.code(), Some("machine.busy"));
+        for c in [Look, Input, Forward, Screen] {
+            assert_eq!(answer(Window::Own, State::Asleep, c), Answer::WakeFirst);
+            assert_eq!(answer(Window::Own, State::Awake, c), Answer::Allow);
+            assert_eq!(answer(Window::Own, State::Waking, c), Answer::Busy);
+        }
+        assert!(screen(1920, 1080) && screen(7680, 4320) && screen(320, 200));
+        assert!(!screen(7681, 4320) && !screen(1920, 4321) && !screen(319, 200) && !screen(0, 0));
+        assert!(input(0, 30, 1) && input(1, 32767, 0) && input(2, 272, 1) && input(3, 120, 0));
+        assert!(!input(0, 0, 1) && !input(0, 300, 1) && !input(1, 32768, 0) && !input(2, 30, 1));
+        assert!(!input(4, 1, 1) && !input(3, 12001, 0) && !input(0, 30, 2));
+        assert_eq!(forward(22, 0), Ok(()));
+        assert_eq!(forward(22, 2222), Ok(()));
+        assert_eq!(forward(0, 2222), Err(NoForward::GuestPort));
+        assert_eq!(forward(22, 22), Err(NoForward::HostPort));
 
         let mut s = State::Asleep;
         for e in [Event::Wake, Event::Ready, Event::Sleep, Event::Slept] {

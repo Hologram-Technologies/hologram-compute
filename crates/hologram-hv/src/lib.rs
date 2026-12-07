@@ -39,6 +39,7 @@ pub mod vz;
 pub mod whp;
 
 pub use machine::{
-    Base, Config, Entry, Listener, Machine, MachineError, Output, Slept, Snapshot, Stats, Woke,
+    Base, Config, Entry, Frame, Input, Listener, Machine, MachineError, Output, Pointer, Rect,
+    Slept, Snapshot, Stats, Woke,
 };
 pub use policy::{Answer, Window};

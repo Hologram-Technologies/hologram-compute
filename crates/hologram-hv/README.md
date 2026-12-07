@@ -26,7 +26,7 @@ The handle's methods are what the desktop app's `machine` plugin calls; the plug
 | `../hologram-hv-policy` | the Rust words `lexlean production build --request model/production-request.json` projected from it, carried unedited and held to their provenance digests |
 | `src/policy.rs` | the only bridge to the projected words |
 | `src/boot.rs` | vmlinuz → ELF, the PVH entry, the initrd (agent + modules), ACPI tables, `hvm_start_info` |
-| `src/virtio/` | virtio-mmio, split queues, the 16550 console, blk, 9p, net, vsock (shared by every backend) |
+| `src/virtio/` | virtio-mmio, split queues, the 16550 console, blk, 9p, net (with forwarded ports), vsock, gpu (the screen, 2D), input (keyboard and pointer), shared by every backend |
 | `src/disk.rs` | the published κ disk under a copy-on-write overlay |
 | `src/kappa.rs`, `src/pack.rs` | the sleep manifest; the pack store for small pieces |
 | `src/kvm/` | the Linux backend: VM, vCPUs, exits, dirty logging, the userfaultfd pager, seccomp |
@@ -41,6 +41,9 @@ The handle's methods are what the desktop app's `machine` plugin calls; the plug
 - The guest sees no host directory at all. `/workspace` is an in-memory 9P tree, the same code and snapshot format as the tab's.
 - The network ends in a userspace NAT. TCP leaves only through the policy proxy: the name must be listed, every resolved address must pass the model's rule (no private, loopback, link-local or reserved ranges; ports 80 and 443 only), and a bare IP is never listed.
 - vsock is host-initiated only, and a guest connection request is reset.
+- The screen keeps no copy of the guest's pixels: a look copies the rectangles the guest flushed, straight from guest memory. Sizes, resources and backing lists are bounded, and a command past a bound is answered with an error.
+- A key or pointer event is in the guest's buffer when the call that brought it returns. Nothing reaches the guest from outside until a port is forwarded; a forward listens on `127.0.0.1` only and ends with the machine's sleep.
+- Screen sizes, input events and forwarded ports are each judged by a projected word (`hvScreen`, `hvInput`, `hvForward`) before the machine acts.
 
 ## Snapshot portability
 
