@@ -87,6 +87,11 @@ Ready on this kernel is not run here. The first program copies the kernel's
 configuration to `/boot/config-<release>` in the root, where the check reads
 it on a machine.
 
+Five of the names (`CRYPTO_AEAD`, `CRYPTO_GCM`, `CRYPTO_GHASH`,
+`CRYPTO_SEQIV`, `XFRM_ALGO`) are modules in Debian's kernel and built in here:
+other built-in code of v6.12's default configuration selects them, and the
+check takes either.
+
 Cpusets need a kernel built for many processors, so the oracle is now built
 with `CONFIG_SMP=y`. One processor is the machine's: the emulator has one.
 
