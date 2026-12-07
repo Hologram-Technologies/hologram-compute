@@ -833,6 +833,15 @@ pub const WASM_CONTRACT_CORE_V1: &str = "hologram:guest/core-wasm@1";
 /// It is never an alias of [`WASM_CONTRACT_CORE_V1`]: a `@1` reader must refuse it.
 pub const WASM_CONTRACT_CORE_V2: &str = "hologram:guest/core-wasm@2";
 
+/// Canonical guest-contract selector for the core-Wasm checkpoint world.
+///
+/// The session world with its state made addressable: the guest exports `memory`, `holo_alloc`,
+/// the entry `holo_step`, `holo_state` (which locates the resident state's bytes) and
+/// `holo_restore` (which installs a state in a fresh instance). PrismPM builds holos for it
+/// (its `CORE_WASM_CHECKPOINT`). It is never an alias of [`WASM_CONTRACT_CORE_V1`] or
+/// [`WASM_CONTRACT_CORE_V2`]: a reader of either must refuse it.
+pub const WASM_CONTRACT_CORE_V3: &str = "hologram:guest/core-wasm@3";
+
 /// Canonical guest-contract selector for the import-free Component Model ABI.
 pub const WASM_CONTRACT_COMPONENT_V1: &str = "hologram:guest/component@1";
 
@@ -897,7 +906,8 @@ impl Layer {
     }
     /// A wasm layer with an explicit canonical guest-contract selector.
     ///
-    /// [`WASM_CONTRACT_CORE_V1`], [`WASM_CONTRACT_CORE_V2`], [`WASM_CONTRACT_COMPONENT_V1`],
+    /// [`WASM_CONTRACT_CORE_V1`], [`WASM_CONTRACT_CORE_V2`], [`WASM_CONTRACT_CORE_V3`],
+    /// [`WASM_CONTRACT_COMPONENT_V1`],
     /// [`WASM_CONTRACT_COMPONENT_STORE_READ_V1`],
     /// [`WASM_CONTRACT_COMPONENT_STORE_GRAPH_READ_V1`],
     /// [`WASM_CONTRACT_COMPONENT_STORE_WRITE_V1`],
@@ -993,6 +1003,16 @@ pub enum ManifestError {
     DuplicateLayerEntry,
 }
 
+/// One layer of a PrismPM holo v6 manifest, as its manifest states it (see
+/// [`AppManifest::from_prism_v6`]): the layer's `kappa`, its `entry`, and its tag, which is the
+/// `contract` for the guest layer and the `surface` for the view layer.
+#[derive(Clone, Copy, Debug)]
+pub struct PrismV6Layer<'a> {
+    pub kappa: KappaLabel71,
+    pub entry: &'a str,
+    pub tag: &'a str,
+}
+
 /// `https://hologram.foundation/realization/app-manifest` — a `.holo` v3 application (spec 03).
 /// **One format**: the manifest embeds every layer κ, every child `(app κ, caps κ)`, and the
 /// required-capabilities κ as operands, so [`references`](crate::Realization::references) yields the
@@ -1033,6 +1053,54 @@ impl AppManifest {
             layers: alloc::vec![Layer::tensor(content, entry)],
             children: Vec::new(),
         }
+    }
+
+    /// The Hologram application a PrismPM holo v6 is, from its manifest alone.
+    ///
+    /// A Prism holo v6 (`prism/holo/6`, PrismPM ADR-018) states its application in its manifest
+    /// object: `requires` (the capability-set κ) and two layers, the guest (`kind: "wasm"`,
+    /// `kappa`, `entry`, `contract`) and the view (`kind: "view"`, `kappa`, `entry`, `surface`).
+    /// Its objects are stored under the same `blake3:` κ-labels Hologram uses, so the projection is
+    /// these fields in this order: the wasm layer first and primary, then the view, and no
+    /// children. It is a pure function of the stated fields, with no store lookup, clock or tool
+    /// choice in it, so every tool gives one app one κ. For a stateless app it is byte-identical
+    /// to the 356-byte application manifest of the same app's holo v4.
+    ///
+    /// The guest must name one of PrismPM's core-Wasm worlds ([`WASM_CONTRACT_CORE_V1`],
+    /// [`WASM_CONTRACT_CORE_V2`], [`WASM_CONTRACT_CORE_V3`]); anything else is refused as
+    /// [`ManifestError::UnsupportedWasmContract`]. The result is validated like any manifest.
+    pub fn from_prism_v6(
+        requires: KappaLabel71,
+        guest: PrismV6Layer<'_>,
+        view: PrismV6Layer<'_>,
+    ) -> Result<Self, ManifestError> {
+        if !matches!(
+            guest.tag,
+            WASM_CONTRACT_CORE_V1 | WASM_CONTRACT_CORE_V2 | WASM_CONTRACT_CORE_V3
+        ) {
+            return Err(ManifestError::UnsupportedWasmContract);
+        }
+        let manifest = AppManifest {
+            primary: Some(0),
+            requires,
+            layers: alloc::vec![
+                Layer {
+                    kind: LayerKind::WasmCodemodule,
+                    content: guest.kappa,
+                    entry: guest.entry.into(),
+                    aux: guest.tag.into(),
+                },
+                Layer {
+                    kind: LayerKind::View,
+                    content: view.kappa,
+                    entry: view.entry.into(),
+                    aux: view.tag.into(),
+                },
+            ],
+            children: Vec::new(),
+        };
+        manifest.validate()?;
+        Ok(manifest)
     }
 
     /// Validate the manifest's execution invariants (spec 03 §Encoding decisions). Called at load,
@@ -1158,6 +1226,7 @@ fn validate_layer_descriptor(layer: &Layer) -> Result<(), ManifestError> {
                 layer.aux.as_str(),
                 "" | WASM_CONTRACT_CORE_V1
                     | WASM_CONTRACT_CORE_V2
+                    | WASM_CONTRACT_CORE_V3
                     | WASM_CONTRACT_COMPONENT_V1
                     | WASM_CONTRACT_COMPONENT_STORE_READ_V1
                     | WASM_CONTRACT_COMPONENT_STORE_GRAPH_READ_V1
@@ -2396,6 +2465,7 @@ mod tests {
         for contract in [
             WASM_CONTRACT_CORE_V1,
             WASM_CONTRACT_CORE_V2,
+            WASM_CONTRACT_CORE_V3,
             WASM_CONTRACT_COMPONENT_V1,
             WASM_CONTRACT_COMPONENT_STORE_READ_V1,
             WASM_CONTRACT_COMPONENT_STORE_GRAPH_READ_V1,
@@ -2419,6 +2489,122 @@ mod tests {
             assert_eq!(decoded.layers, manifest.layers);
             assert_eq!(decoded.children, manifest.children);
         }
+    }
+
+    // PrismPM's conformance vectors (prismpm/hologram-app-manifest-vectors/1): a holo v6 and the
+    // AppManifest it is, byte for byte. Calculator's equals the AppManifest section of the same
+    // app's holo v4. The three κ are the v6 manifest's `requires`, `layers[0].kappa`, `layers[1].kappa`.
+    const PRISM_V6_VECTORS: &[(&str, &str, &str, &str, &str, &str)] = &[
+        (
+            "Calculator",
+            "blake3:cf46eb3028b50fde0444a1a648f5ce7cba94013f541c86537df54adf5d203e1c",
+            "blake3:2adca3e7ca42d7415a5227a20002baad90047d087249cbb9ea36e557f5a4a380",
+            "blake3:9860e7054e3f3a8e6ab79c26bcda06bc65778ebdda211160ea66871142b7c808",
+            "68747470733a2f2f686f6c6f6772616d2e666f756e646174696f6e2f7265616c697a6174696f6e2f6170702d6d616e69666573740003000000626c616b65333a63663436656233303238623530666465303434346131613634386635636537636261393430313366353431633836353337646635346164663564323033653163626c616b65333a32616463613365376361343264373431356135323237613230303032626161643930303437643038373234396362623965613336653535376635613461333830626c616b65333a393836306537303534653366336138653661623739633236626364613036626336353737386562646461323131313630656136363837313134326237633830385200000000000000020000000008000000686f6c6f5f72756e1a000000686f6c6f6772616d3a67756573742f636f72652d7761736d4031030a000000696e6465782e68746d6c08000000706f727461626c6500000000",
+            "blake3:4ed201e5a4b5f463686bcbc8d70c1512632183d54cc417778a71e9ef00a40583",
+        ),
+        (
+            "loan (writer-built)",
+            "blake3:cf46eb3028b50fde0444a1a648f5ce7cba94013f541c86537df54adf5d203e1c",
+            "blake3:5381b1f616d804b50d7a01aa3a3368175d222e208588eb2f1ce357295d4a7f4e",
+            "blake3:dbc72087bfefaad97da3c7ab4461b4b525fb5eee854a682a4a9332d935682250",
+            "68747470733a2f2f686f6c6f6772616d2e666f756e646174696f6e2f7265616c697a6174696f6e2f6170702d6d616e69666573740003000000626c616b65333a63663436656233303238623530666465303434346131613634386635636537636261393430313366353431633836353337646635346164663564323033653163626c616b65333a35333831623166363136643830346235306437613031616133613333363831373564323232653230383538386562326631636533353732393564346137663465626c616b65333a646263373230383762666566616164393764613363376162343436316234623532356662356565653835346136383261346139333332643933353638323235305200000000000000020000000008000000686f6c6f5f72756e1a000000686f6c6f6772616d3a67756573742f636f72652d7761736d4031030a000000696e6465782e68746d6c08000000706f727461626c6500000000",
+            "blake3:351f09fcc6f2830b9d308a2d771c9925f7d8026998d7267dbf63298c15bfb855",
+        ),
+    ];
+
+    fn label(text: &str) -> KappaLabel71 {
+        KappaLabel71::from_bytes(text.as_bytes()).expect("a 71-byte blake3 κ-label")
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    fn prism_v6(
+        caps: &str,
+        guest: &str,
+        view: &str,
+        contract: &str,
+    ) -> Result<AppManifest, ManifestError> {
+        AppManifest::from_prism_v6(
+            label(caps),
+            PrismV6Layer {
+                kappa: label(guest),
+                entry: "holo_run",
+                tag: contract,
+            },
+            PrismV6Layer {
+                kappa: label(view),
+                entry: "index.html",
+                tag: "portable",
+            },
+        )
+    }
+
+    #[test]
+    fn prism_v6_projects_to_the_vectors_app_manifest_byte_for_byte() {
+        for (name, caps, guest, view, hex, kappa) in PRISM_V6_VECTORS {
+            let manifest = prism_v6(caps, guest, view, WASM_CONTRACT_CORE_V1).unwrap();
+            let bytes = manifest.canonicalize();
+            assert_eq!(
+                bytes.len(),
+                356,
+                "{name}: a stateless Prism app is 356 bytes"
+            );
+            assert_eq!(bytes, unhex(hex), "{name}: canonical bytes");
+            assert_eq!(manifest.kappa(), label(kappa), "{name}: κ");
+            // And it decodes back to the same application.
+            let decoded = AppManifest::decode(&bytes).unwrap();
+            assert_eq!(decoded.layers, manifest.layers, "{name}: layers");
+            assert_eq!(decoded.requires, manifest.requires, "{name}: requires");
+        }
+    }
+
+    #[test]
+    fn prism_v6_admits_the_three_core_wasm_worlds_and_nothing_else() {
+        let (_, caps, guest, view, _, _) = PRISM_V6_VECTORS[0];
+        for world in [
+            WASM_CONTRACT_CORE_V1,
+            WASM_CONTRACT_CORE_V2,
+            WASM_CONTRACT_CORE_V3,
+        ] {
+            let manifest = prism_v6(caps, guest, view, world).unwrap();
+            assert_eq!(manifest.layers[0].aux, world);
+        }
+        for other in [
+            "",
+            WASM_CONTRACT_COMPONENT_V1,
+            "hologram:guest/core-wasm@4",
+            "prism:guest/core-wasm@1",
+        ] {
+            assert_eq!(
+                prism_v6(caps, guest, view, other).err(),
+                Some(ManifestError::UnsupportedWasmContract),
+                "{other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn prism_v6_worlds_give_distinct_apps() {
+        let (_, caps, guest, view, _, _) = PRISM_V6_VECTORS[0];
+        let one = prism_v6(caps, guest, view, WASM_CONTRACT_CORE_V1)
+            .unwrap()
+            .kappa();
+        let two = prism_v6(caps, guest, view, WASM_CONTRACT_CORE_V2)
+            .unwrap()
+            .kappa();
+        let three = prism_v6(caps, guest, view, WASM_CONTRACT_CORE_V3)
+            .unwrap()
+            .kappa();
+        assert!(
+            one != two && two != three && one != three,
+            "the world is part of the app's identity"
+        );
     }
 
     #[test]
