@@ -69,13 +69,14 @@ def send(line):
 def step(name, command, limit=900):
     # The marker is typed as NAME-""$? so that the echo of the line is not the marker.
     send(command + '; echo %s-""$?' % name)
-    status = wait(r"\n%s-(\d+)" % name, limit).group(1).decode()
+    # Up to the line's end: a chunk that ends inside the number would otherwise cut it short.
+    status = wait(r"\n%s-(\d+)\r?\n" % name, limit).group(1).decode()
     results.write("%s %s\n" % (name, status))
     results.flush()
     return status
 
 
-units = wait(r"UNITS-LOADED (\d+)", 1800).group(1).decode()
+units = wait(r"UNITS-LOADED (\d+)\r?\n", 1800).group(1).decode()
 results.write("units-loaded %s\n" % units)
 wait(r"login: ", 3600)
 results.write("boot-seconds %d\n" % (time.time() - start))
