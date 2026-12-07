@@ -1,4 +1,4 @@
-# Boot the distribution on the kernel under test, exercise the watched unit, power off.
+# Boot the distribution (Alpine: OpenRC, musl, busybox) on the kernel under test, exercise the watched unit, power off.
 # A marker is typed as MADE-""$? so that the terminal's echo of the line is not the marker;
 # the marker expected is the one a command that succeeded prints.
 expect UNIT-LOADING
@@ -10,17 +10,17 @@ send go
 expect login:
 send root
 expect :~#
-send systemctl is-system-running --wait; systemd-analyze time; free -k; grep -E '^(MemTotal|MemAvailable|Slab):' /proc/meminfo; echo RELEASE $(uname -r); echo CONFIG-AT $(ls /boot/config-$(uname -r)); echo MEASURED-""done
+send echo UPTIME $(cut -d' ' -f1 /proc/uptime); free -k; grep -E '^(MemTotal|MemAvailable|Slab):' /proc/meminfo; echo RELEASE $(uname -r); echo CONFIG-AT $(ls /boot/config-$(uname -r)); echo MEASURED-""done
 expect MEASURED-done
 send mke2fs -q -t ext4 -O ^metadata_csum,uninit_bg -U 0f0e0d0c-0b0a-4908-8706-050403020101 -E hash_seed=0f0e0d0c-0b0a-4908-8706-050403020101 /root/unit.img 32M; echo MADE-""$?
 expect MADE-0
 send mkdir -p /mnt/u; mount -o loop /root/unit.img /mnt/u; echo MOUNTED-""$?
 expect MOUNTED-0
-send cp -a /usr/share/common-licenses /etc /mnt/u/ ; sync; ls /mnt/u | wc -l; umount /mnt/u; echo WROTE-""$?
+send cp -a /etc /lib /usr/share /mnt/u/ ; sync; ls /mnt/u | wc -l; umount /mnt/u; echo WROTE-""$?
 expect WROTE-0
 send e2fsck -fn /root/unit.img; echo CHECKED-""$?
 expect CHECKED-0
-send sha256sum /root/unit.img; systemctl is-system-running; echo EXERCISED-""done
+send sha256sum /root/unit.img; echo EXERCISED-""done
 expect EXERCISED-done
-send systemctl poweroff
+send poweroff
 halt

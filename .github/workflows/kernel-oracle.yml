@@ -22,16 +22,23 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # torvalds/linux at v6.12 (owner decision K13: default).
-  LINUX_COMMIT: adc218676eef25575469234709c2d87185ca223a
+  # torvalds/linux at v7.3, unpatched: the upstream release Alpine 3.25's kernel package
+  # (linux-lts 7.3.7-r1) descends from. 7.3.7 is a stable point release and is not in torvalds/linux.
+  LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
+  # Alpine, by version and by the bytes of its mini root file system.
+  ALPINE_VERSION: "3.25.0"
+  ALPINE_MINIROOTFS_SHA256: 2ca566adec81d9e0002c2a50366c3a139236bfc9b5763165fd02809613bab568
+  # Alpine's small (virt) kernel configuration: aports by commit, the file by its bytes.
+  APORTS_COMMIT: 7ba5de4f8939d233176ea71e74de166f78c13dcd
+  ALPINE_CONFIG_SHA256: 76cbddcb8ea40f95f7f64971d855c4cc40c6e15441c146a68cbe63ef8485fdd4
   # Debian's archive at one instant: the toolchain's packages are exactly these.
   DEBIAN_SNAPSHOT: 20261201T000000Z
   # The model that states the configuration, and the prism-code that reads it.
   MODEL_REPOSITORY: ${{ github.repository_owner }}/holo-linux
-  MODEL_REF: phase1/crc16-model
+  MODEL_REF: phase1/alpine-base
   PRISM_CODE: "0.11.14"
   # Raise when the build steps below change: what is built is kept under a name made of its inputs.
-  ORACLE_RECIPE: "4"
+  ORACLE_RECIPE: "5"
   # k3s v1.37.3+k3s1: the script `k3s check-config` runs, by commit and by its bytes.
   K3S_COMMIT: 77c474604bef328a4fd421fd5161c9ab3acedf32
   K3S_CHECK_SHA256: 6bcb732ad5185b8e6589d38b2d21a67c677b45336e418dddba027283ebfea5d4
@@ -80,11 +87,17 @@ jobs:
           print(len(lines), "options")
           PY
           cat fragment.config
+      - name: Alpine's virt configuration, by its bytes
+        run: |
+          set -eu
+          curl -fsSL --retry 5 -o alpine-virt.config "https://gitlab.alpinelinux.org/alpine/aports/-/raw/$APORTS_COMMIT/main/linux-lts/virt.x86_64.config"
+          echo "$ALPINE_CONFIG_SHA256  alpine-virt.config" | sha256sum -c -
       - uses: actions/upload-artifact@v4
         with:
           name: configuration
           path: |
             fragment.config
+            alpine-virt.config
             model-commit.txt
 
   build:
@@ -141,7 +154,9 @@ jobs:
         run: |
           set -eu
           cd linux
-          make LLVM=1 LOCALVERSION= x86_64_defconfig kvm_guest.config
+          # Alpine's virt configuration is the start; the model's options go on top of it.
+          cp ../configuration/alpine-virt.config .config
+          make LLVM=1 LOCALVERSION= olddefconfig
           while IFS='=' read -r option value; do
             case "$value" in
               y) scripts/config --file .config --enable "$option" ;;
@@ -182,7 +197,7 @@ jobs:
           head -3 ../out/kappa-${{ matrix.leg }}.txt
           cp /toolchain.txt ../out/toolchain-${{ matrix.leg }}.txt
           # The 17 units of the machine, each a module in this build.
-          for unit in crc32c_generic crc16 mbcache jbd2 ext4 virtio_mmio virtio_blk vsock \
+          for unit in crc32c-cryptoapi crc16 mbcache jbd2 ext4 virtio_mmio virtio_blk vsock \
             vmw_vsock_virtio_transport_common vmw_vsock_virtio_transport netfs 9pnet 9pnet_virtio 9p \
             failover net_failover virtio_net; do
             find . -name "$unit.ko" | grep -q . || { echo "MISSING UNIT: $unit.ko"; exit 1; }
@@ -204,29 +219,33 @@ jobs:
           cd linux
           cp vmlinux System.map .config ../out/oracle/
           mkdir -p ../out/oracle/tools && cp scripts/extract-vmlinux ../out/oracle/tools/
-          for unit in crc32c_generic crc16 mbcache jbd2 ext4 virtio_mmio virtio_blk vsock \
+          for unit in crc32c-cryptoapi crc16 mbcache jbd2 ext4 virtio_mmio virtio_blk vsock \
             vmw_vsock_virtio_transport_common vmw_vsock_virtio_transport netfs 9pnet 9pnet_virtio 9p \
             failover net_failover virtio_net; do
             cp "$(find . -name "$unit.ko")" ../out/oracle/m/
           done
+          # Alpine's configuration builds with debugging information; what the machine loads is
+          # without it, as a distribution's packaged kernel and units are.
+          llvm-strip --strip-debug ../out/oracle/vmlinux ../out/oracle/m/*.ko
           # The same source, compiled again.
-          touch lib/crc16.c
-          make LLVM=1 LOCALVERSION= lib/crc16.ko
-          cp lib/crc16.ko ../out/oracle/variants/crc16-rebuilt.ko
+          touch lib/crc/crc16.c
+          make LLVM=1 LOCALVERSION= lib/crc/crc16.ko
+          cp lib/crc/crc16.ko ../out/oracle/variants/crc16-rebuilt.ko
           # The same source as other code: optimised less and without inlining. It answers the
           # same and takes a different number of instructions, which is what the harness's
           # normalisation has to hide.
-          touch lib/crc16.c
-          make LLVM=1 LOCALVERSION= KCFLAGS='-O1 -fno-inline -fno-unroll-loops' lib/crc16.ko
-          cp lib/crc16.ko ../out/oracle/variants/crc16-othercode.ko
+          touch lib/crc/crc16.c
+          make LLVM=1 LOCALVERSION= KCFLAGS='-O1 -fno-inline -fno-unroll-loops' lib/crc/crc16.ko
+          cp lib/crc/crc16.ko ../out/oracle/variants/crc16-othercode.ko
           # A planted defect: one entry of the unit's table changed by one bit.
-          cp lib/crc16.c /tmp/crc16.c
-          test "$(grep -c 0xC0C1 lib/crc16.c)" = 1
-          sed -i 's/0xC0C1/0xC0C0/' lib/crc16.c
-          make LLVM=1 LOCALVERSION= lib/crc16.ko
-          cp lib/crc16.ko ../out/oracle/variants/crc16-defect.ko
-          cp /tmp/crc16.c lib/crc16.c
+          cp lib/crc/crc16.c /tmp/crc16.c
+          test "$(grep -c 0xC0C1 lib/crc/crc16.c)" = 1
+          sed -i 's/0xC0C1/0xC0C0/' lib/crc/crc16.c
+          make LLVM=1 LOCALVERSION= lib/crc/crc16.ko
+          cp lib/crc/crc16.ko ../out/oracle/variants/crc16-defect.ko
+          cp /tmp/crc16.c lib/crc/crc16.c
           cd ../out
+          llvm-strip --strip-debug oracle/variants/*.ko
           # Every variant must be one the kernel will load: the same version magic as the oracle's.
           magic=$(modinfo -F vermagic oracle/m/crc16.ko)
           echo "version magic: $magic"
@@ -412,15 +431,16 @@ jobs:
           export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
           cd linux
           # In this copy of the tree only: the kernel's own crc16 gives way to the unit's boundary.
-          rm lib/crc16.c
-          cp ../repo/vv/kernel/units/crc16/crc16_glue.c lib/crc16_glue.c
-          cp ../unit/crc16_table.h lib/crc16_table.h
-          cp ../unit/crc16_model.o lib/crc16_model.o_shipped
-          test "$(grep -c '^obj-$(CONFIG_CRC16)[[:space:]]*+= crc16.o' lib/Makefile)" = 1
-          printf '%s\n' 'crc16-y := crc16_glue.o crc16_model.o' >> lib/Makefile
-          make LLVM=1 LOCALVERSION= lib/crc16.ko
+          rm lib/crc/crc16.c
+          cp ../repo/vv/kernel/units/crc16/crc16_glue.c lib/crc/crc16_glue.c
+          cp ../unit/crc16_table.h lib/crc/crc16_table.h
+          cp ../unit/crc16_model.o lib/crc/crc16_model.o_shipped
+          test "$(grep -c '^obj-$(CONFIG_CRC16)[[:space:]]*+= crc16.o' lib/crc/Makefile)" = 1
+          printf '%s\n' 'crc16-y := crc16_glue.o crc16_model.o' >> lib/crc/Makefile
+          make LLVM=1 LOCALVERSION= lib/crc/crc16.ko
           mkdir -p ../unit-out
-          cp lib/crc16.ko ../unit-out/crc16-model.ko
+          cp lib/crc/crc16.ko ../unit-out/crc16-model.ko
+          llvm-strip --strip-debug ../unit-out/crc16-model.ko
           modinfo ../unit-out/crc16-model.ko
           # The kernel loads a unit only if it carries the kernel's own release.
           cat include/config/kernel.release
@@ -437,34 +457,26 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-        with:
-          repository: ${{ vars.HOLOGRAM_REPOSITORY || format('{0}/Hologram', github.repository_owner) }}
-          sparse-checkout: shell/machine/debian
       - uses: actions/cache@v4
         id: root
         with:
           path: |
             root/disk.img.zst
-            root/vmlinuz
-            root/initrd.img
-          key: debian-root-kernel-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('shell/machine/debian/**') }}
-      - name: Build Debian 13 from its snapshot archive
+            root/packages.txt
+          key: alpine-root-${{ env.ALPINE_VERSION }}-${{ env.ALPINE_MINIROOTFS_SHA256 }}-${{ hashFiles('vv/kernel/alpine/root.sh') }}
+      - name: Build Alpine from its mini root file system
         if: steps.root.outputs.cache-hit != 'true'
         run: |
           set -eu
-          sudo apt-get update -q
-          sudo apt-get install -y -q mmdebstrap debian-archive-keyring zstd
-          sudo env SNAPSHOT="$DEBIAN_SNAPSHOT" sh shell/machine/debian/root.sh "$PWD/root"
-          sudo chown -R "$(id -u)" root
-          cat root/SHA256SUMS
-          # The pin the browser machine uses (shell/machine/base.json, debian.root.disk.img).
-          if grep -q '^049d326d7b3e0a813c2c4627f9c005af5f99f51f3983b16561dfec2fb24e0a4a  disk.img' root/SHA256SUMS; then
-            echo "the root is the pinned root, byte for byte"
-          else
-            echo "::warning::this root is Debian's snapshot built by the same script, but its bytes are not the pinned disk's"
-          fi
+          sudo apt-get install -y -q zstd >/dev/null
+          sh vv/kernel/alpine/root.sh "$PWD/root"
           zstd -q -T0 root/disk.img -o root/disk.img.zst
           ls -l root
+      - run: cat root/packages.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: root-packages
+          path: root/packages.txt
 
   lockstep:
     name: Lockstep run (${{ matrix.run }})
@@ -521,9 +533,8 @@ jobs:
         with:
           path: |
             root/disk.img.zst
-            root/vmlinuz
-            root/initrd.img
-          key: debian-root-kernel-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('shell-repo/shell/machine/debian/**') }}
+            root/packages.txt
+          key: alpine-root-${{ env.ALPINE_VERSION }}-${{ env.ALPINE_MINIROOTFS_SHA256 }}-${{ hashFiles('vv/kernel/alpine/root.sh') }}
           fail-on-cache-miss: true
       - uses: dtolnay/rust-toolchain@stable
       - name: Build the harness
@@ -555,7 +566,8 @@ jobs:
           test "$(stat -c %s initrd/m/crc16.ko)" -le 262144
           truncate -s 262144 initrd/m/crc16.ko
           # The load order is the native monitor's own list (crates/hologram-hv/src/boot.rs, MODULES).
-          sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed 's/\.ko$//' > initrd/m/order
+          # One unit has another file name in this release: crc32c_generic is crc32c-cryptoapi.
+          sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
           test "$(wc -l < initrd/m/order)" = 17
           echo crc16 > initrd/m/watched
           echo crc16 > initrd/m/entries
@@ -643,7 +655,7 @@ jobs:
 
   beside:
     name: Debian's own kernel on the same machine
-    needs: [build, root]
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -662,14 +674,24 @@ jobs:
           path: out
           key: oracle-a-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
           fail-on-cache-miss: true
-      - uses: actions/cache/restore@v4
+      # Debian 13 with Debian's own kernel, kept from earlier runs or built here: only this job uses it.
+      - uses: actions/cache@v4
+        id: debian
         with:
           path: |
             root/disk.img.zst
             root/vmlinuz
             root/initrd.img
           key: debian-root-kernel-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('shell-repo/shell/machine/debian/**') }}
-          fail-on-cache-miss: true
+      - name: Build Debian 13 from its snapshot archive
+        if: steps.debian.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          sudo apt-get update -q
+          sudo apt-get install -y -q mmdebstrap debian-archive-keyring zstd
+          sudo env SNAPSHOT="$DEBIAN_SNAPSHOT" sh shell-repo/shell/machine/debian/root.sh "$PWD/root"
+          sudo chown -R "$(id -u)" root
+          zstd -q -T0 root/disk.img -o root/disk.img.zst
       - uses: dtolnay/rust-toolchain@stable
       - name: Build the harness
         run: cargo build --release -p holospaces --example lockstep
@@ -790,11 +812,20 @@ jobs:
           for run in baseline-1 debian; do
             echo "== $run"
             grep '^instructions \|^clock ' "runs/$run.trace"
-            grep -a 'Startup finished\|^Mem:\|^MemTotal\|^MemAvailable\|^Slab\|^RELEASE \|^CONFIG-AT ' "runs/$run.console"
+            grep -a '^UPTIME \|Startup finished\|^Mem:\|^MemTotal\|^MemAvailable\|^Slab\|^RELEASE \|^CONFIG-AT ' "runs/$run.console"
           done
-          grep -a -q 'Startup finished' runs/baseline-1.console
-          grep -a -q 'Startup finished' runs/debian.console
-          grep -a -q '^CONFIG-AT /boot/config-6.12.0' runs/baseline-1.console
+          # UPTIME is the guest's seconds since boot when the first command after the login ran.
+          grep -a -q '^UPTIME [0-9]' runs/baseline-1.console
+          grep -a -q '^UPTIME [0-9]' runs/debian.console
+          grep -a -q '^CONFIG-AT /boot/config-[0-9]' runs/baseline-1.console
+      # The root is Alpine's mini root file system by checksum, plus packages apk verified by
+      # Alpine's keys. Their versions are recorded in the repository; another set is a failure.
+      - uses: actions/download-artifact@v4
+        with:
+          name: root-packages
+          path: root-packages
+      - name: The root's packages are the recorded ones
+        run: diff repo/vv/kernel/alpine/packages.txt root-packages/packages.txt
 
   reproducible:
     name: The two builds have the same names

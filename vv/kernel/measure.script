@@ -2,7 +2,7 @@
 expect login:
 send root
 expect :~#
-send systemctl is-system-running --wait; systemd-analyze time; free -k; grep -E '^(MemTotal|MemAvailable|Slab):' /proc/meminfo; echo RELEASE $(uname -r); echo CONFIG-AT $(ls /boot/config-$(uname -r)); echo MEASURED-""done
+send echo UPTIME $(cut -d' ' -f1 /proc/uptime); systemctl is-system-running --wait; systemd-analyze time; free -k; grep -E '^(MemTotal|MemAvailable|Slab):' /proc/meminfo; echo RELEASE $(uname -r); echo CONFIG-AT $(ls /boot/config-$(uname -r)); echo MEASURED-""done
 expect MEASURED-done
 send systemctl poweroff
 halt

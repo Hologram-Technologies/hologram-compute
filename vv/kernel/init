@@ -28,5 +28,7 @@ until [ -b /dev/vda ]; do /bin/busybox sleep 0.05; done
 /bin/busybox mount -t ext4 /dev/vda /newroot
 # The kernel's configuration, where a distribution keeps it and where a node's check reads it.
 /bin/busybox cp /m/config "/newroot/boot/config-$(/bin/busybox uname -r)"
+# A root that mounts nothing of its own before its first program needs its console to exist.
+/bin/busybox mount -t devtmpfs dev /newroot/dev
 /bin/busybox umount /proc /sys
 exec /bin/busybox switch_root /newroot /sbin/init
