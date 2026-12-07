@@ -876,6 +876,9 @@ mod screen {
             Err(e) => return println!("serve_failed {e}"),
         };
         println!("serve http://127.0.0.1:{port}/");
+        // One viewer at a time: the sums of what was shown are of one screen. The newest page
+        // takes over, and the page before it is told so.
+        let mut viewer = String::new();
         for mut s in l.incoming().flatten() {
             let _ = s.set_nodelay(true);
             let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
@@ -910,7 +913,21 @@ mod screen {
                         },
                     });
                 }
-                let whole = line.contains("whole=1");
+                let id = line
+                    .split("id=")
+                    .nth(1)
+                    .map(|v| v.chars().take_while(char::is_ascii_alphanumeric).collect())
+                    .unwrap_or_default();
+                let first = line.contains("whole=1");
+                if first {
+                    viewer.clone_from(&id);
+                } else if id != viewer {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    continue;
+                }
+                let whole = first;
                 if !whole {
                     // The page asks again at once: wait here a little for the guest to draw.
                     let _ = m.display().wait(Duration::from_millis(8));

@@ -18,7 +18,7 @@ Numpad4:75,Numpad5:76,Numpad6:77,NumpadAdd:78,Numpad1:79,Numpad2:80,Numpad3:81,N
 NumpadEnter:96,ControlRight:97,NumpadDivide:98,PrintScreen:99,AltRight:100,Home:102,ArrowUp:103,PageUp:104,ArrowLeft:105,ArrowRight:106,End:107,
 ArrowDown:108,PageDown:109,Insert:110,Delete:111,MetaLeft:125,MetaRight:126,ContextMenu:127};
 const c=document.getElementById('c'),g=c.getContext('2d'),stat=document.getElementById('stat');
-let out=[],whole=1,looks=0,bytes=0,ms=0,since=performance.now(),stop=false;
+const id=Math.random().toString(36).slice(2);let out=[],whole=1,looks=0,bytes=0,ms=0,since=performance.now(),stop=false;
 const ev=(t,down,code,x,y)=>out.push(t,down?1:0,code&255,code>>8,x&255,(x>>8)&255,y&255,(y>>8)&255);
 const at=e=>{const r=c.getBoundingClientRect();const f=(v,n)=>Math.max(0,Math.min(32767,Math.round(v/n*32767)));return[f(e.clientX-r.left,r.width),f(e.clientY-r.top,r.height)]};
 c.onmousemove=e=>{const[x,y]=at(e);ev(1,0,0,x,y)};
@@ -33,7 +33,9 @@ async function loop(){
     const body=new Uint8Array(out);out=[];
     const t=performance.now();
     let buf;
-    try{buf=await(await fetch('/io?whole='+whole,{method:'POST',body})).arrayBuffer()}
+    try{const r=await fetch('/io?whole='+whole+'&id='+id,{method:'POST',body});
+      if(r.status===409){stat.textContent='this screen is open in another tab; reload to take it back';return}
+      buf=await r.arrayBuffer()}
     catch(e){stat.textContent='the machine is gone';return}
     const h=new Uint32Array(buf,0,4),[w,ht,n,host]=h;
     if(w&&(c.width!==w||c.height!==ht)){c.width=w;c.height=ht;whole=1;continue}

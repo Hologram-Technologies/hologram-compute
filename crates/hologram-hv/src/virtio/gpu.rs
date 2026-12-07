@@ -370,9 +370,10 @@ impl Display {
         s.seen.of(view.w, view.h, res.format);
         let (cols, rows) = (view.w.div_ceil(TILE), view.h.div_ceil(TILE));
 
-        // The tiles to read, and the box around everything flushed: both in screen pixels.
+        // The tiles what was flushed touches, in screen pixels. A changed tile is returned
+        // whole, never cut to what was flushed: its sum is of all of it, and the guest may
+        // already have drawn in the rest of it for a frame it has not flushed yet.
         let mut marked = vec![false; s.seen.sums.len()];
-        let mut around: Option<Rect> = None;
         for r in if whole { vec![view] } else { damage } {
             let Some(r) = r.clip(shown) else {
                 continue;
@@ -382,16 +383,12 @@ impl Display {
                 y: r.y - view.y,
                 ..r
             };
-            around = Some(around.map_or(r, |a| a.union(r)));
             for ty in r.y / TILE..=(r.y + r.h - 1) / TILE {
                 for tx in r.x / TILE..=(r.x + r.w - 1) / TILE {
                     marked[(ty * cols + tx) as usize] = true;
                 }
             }
         }
-        let Some(around) = around else {
-            return f;
-        };
         let (limit_x, limit_y) = (shown.x - view.x + shown.w, shown.y - view.y + shown.h);
         let stride = u64::from(res.width) * BPP as u64;
         let mut band = Vec::new();
@@ -427,8 +424,7 @@ impl Display {
                 let from = (tx - first) * TILE as usize * BPP;
                 (from, (from + TILE as usize * BPP).min(wide))
             };
-            // Rows of the band inside the box around what was flushed.
-            let (top, bottom) = (y0.max(around.y), y1.min(around.y + around.h));
+            let (top, bottom) = (y0, y1);
             let mut run: Option<(usize, usize)> = None;
             for tx in first..=last + 1 {
                 let changed = tx <= last && row[tx] && {
@@ -446,10 +442,8 @@ impl Display {
                     (false, Some((a, b))) => {
                         run = None;
                         let (from, to) = (part(a).0, part(b).1);
-                        // The run, no wider than the box around what was flushed.
-                        let left = (x0 + (from / BPP) as u32).max(around.x);
-                        let right = (x0 + (to / BPP) as u32).min(around.x + around.w);
-                        let (from, to) = ((left - x0) as usize * BPP, (right - x0) as usize * BPP);
+                        let left = x0 + (from / BPP) as u32;
+                        let right = x0 + (to / BPP) as u32;
                         for r in band
                             .chunks(wide)
                             .skip((top - y0) as usize)
@@ -884,7 +878,7 @@ mod tests {
     }
 
     #[test]
-    fn a_look_returns_only_what_was_flushed() {
+    fn a_look_returns_the_tiles_of_what_was_flushed() {
         let mem = VecMem(Mutex::new(vec![0; 0x10000]));
         let d = screen(&mem, 16, 8);
         // Setting the scanout shows the whole screen once.
@@ -907,6 +901,8 @@ mod tests {
 
         // The guest paints pixel (3, 5): row 5 is in the second run (rows 4..8 at 0x1000).
         mem.write(0x1000 + (16 + 3) * 4, &[1, 2, 3, 4]).unwrap();
+        // And already pixel (10, 1) of its next frame, not flushed yet (row 1, first run).
+        mem.write(0x8000 + (16 + 10) * 4, &[5, 6, 7, 8]).unwrap();
         let mut s = d.0 .0.lock().unwrap();
         let flush = cmd(CMD_RESOURCE_FLUSH, &[2, 5, 4, 1, 7, 0]);
         assert_eq!(
@@ -916,17 +912,17 @@ mod tests {
         drop(s);
         assert!(d.wait(Duration::ZERO));
         let f = d.look(&mem, false);
-        assert_eq!(
-            f.rects,
-            vec![Rect {
-                x: 2,
-                y: 5,
-                w: 4,
-                h: 1
-            }]
-        );
-        assert_eq!(f.pixels.len(), 16);
-        assert_eq!(&f.pixels[4..8], &[1, 2, 3, 4]);
+        // The tile comes back whole: with the pixel the guest drew beside what it flushed, which
+        // its next flush would otherwise find already summed and never send.
+        let tile = Rect {
+            x: 0,
+            y: 0,
+            w: 16,
+            h: 8,
+        };
+        assert_eq!(f.rects, vec![tile]);
+        assert_eq!(&f.pixels[(5 * 16 + 3) * 4..][..4], &[1, 2, 3, 4]);
+        assert_eq!(&f.pixels[(16 + 10) * 4..][..4], &[5, 6, 7, 8]);
         assert!(f.waited.is_some());
         assert_eq!(f.frames, 1);
     }
