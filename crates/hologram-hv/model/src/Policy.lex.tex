@@ -39,6 +39,14 @@ definition{name: callFiles, parameters: [], result: Nat, body: 5, executable: tr
 
 definition{name: callStop, parameters: [], result: Nat, body: 6, executable: true}
 
+definition{name: callLook, parameters: [], result: Nat, body: 7, executable: true}
+
+definition{name: callInput, parameters: [], result: Nat, body: 8, executable: true}
+
+definition{name: callForward, parameters: [], result: Nat, body: 9, executable: true}
+
+definition{name: callScreen, parameters: [], result: Nat, body: 10, executable: true}
+
 definition{name: answerAllow, parameters: [], result: Nat, body: 0, executable: true}
 
 definition{name: answerBusy, parameters: [], result: Nat, body: 1, executable: true}
@@ -55,7 +63,7 @@ definition{
   name: hvGrant,
   parameters: [window : Nat, call : Nat],
   result: Bool,
-  body: ((window =? (windowOwn)) && (call <? 7)),
+  body: ((window =? (windowOwn)) && (call <? 11)),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }
@@ -64,12 +72,7 @@ definition{
   name: hvCall,
   parameters: [window : Nat, state : Nat, call : Nat],
   result: Nat,
-  body: (if (6 <? call) then (answerUnknownCall)
-    else (if (not (window =? (windowOwn))) then (answerNoGrant)
-    else (if (call =? (callConsole)) then (answerAllow)
-    else (if ((3 <? state) || ((state =? (stateWaking)) || (state =? (stateSleeping)))) then (answerBusy)
-    else (if ((call =? (callRun)) || (call =? (callType))) then (if (state =? (stateAwake)) then (answerAllow) else (answerWakeFirst))
-    else (answerAllow)))))),
+  body: (if (10 <? call) then (answerUnknownCall) else (if (not (window =? (windowOwn))) then (answerNoGrant) else (if (call =? (callConsole)) then (answerAllow) else (if ((3 <? state) || ((state =? (stateWaking)) || (state =? (stateSleeping)))) then (answerBusy) else (if ((call =? (callRun)) || ((call =? (callType)) || (6 <? call))) then (if (state =? (stateAwake)) then (answerAllow) else (answerWakeFirst)) else (answerAllow)))))),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }
@@ -88,14 +91,7 @@ definition{
   name: hvNext,
   parameters: [state : Nat, event : Nat],
   result: Nat,
-  body: (if (3 <? state) then (stateAsleep)
-    else (if ((state =? (stateAsleep)) && (event =? (eventWake))) then (stateWaking)
-    else (if ((state =? (stateWaking)) && (event =? (eventReady))) then (stateAwake)
-    else (if ((state =? (stateWaking)) && (event =? (eventFailed))) then (stateAsleep)
-    else (if ((state =? (stateAwake)) && (event =? (eventSleep))) then (stateSleeping)
-    else (if ((state =? (stateSleeping)) && (event =? (eventSlept))) then (stateAsleep)
-    else (if ((state =? (stateSleeping)) && (event =? (eventFailed))) then (stateAwake)
-    else state))))))),
+  body: (if (3 <? state) then (stateAsleep) else (if ((state =? (stateAsleep)) && (event =? (eventWake))) then (stateWaking) else (if ((state =? (stateWaking)) && (event =? (eventReady))) then (stateAwake) else (if ((state =? (stateWaking)) && (event =? (eventFailed))) then (stateAsleep) else (if ((state =? (stateAwake)) && (event =? (eventSleep))) then (stateSleeping) else (if ((state =? (stateSleeping)) && (event =? (eventSlept))) then (stateAsleep) else (if ((state =? (stateSleeping)) && (event =? (eventFailed))) then (stateAwake) else state))))))),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }
@@ -112,16 +108,7 @@ definition{
   name: privateV4,
   parameters: [a : Nat, b : Nat, c : Nat, d : Nat],
   result: Bool,
-  body: ((255 <? a) || ((255 <? b) || ((255 <? c) || ((255 <? d)
-    || ((a =? 0) || ((a =? 10) || ((a =? 127) || ((223 <? a)
-    || (((a =? 100) && ((63 <? b) && (b <? 128)))
-    || (((a =? 169) && (b =? 254))
-    || (((a =? 172) && ((15 <? b) && (b <? 32)))
-    || (((a =? 192) && (b =? 168))
-    || (((a =? 192) && ((b =? 0) && ((c =? 0) || (c =? 2))))
-    || (((a =? 198) && ((b =? 18) || (b =? 19)))
-    || (((a =? 198) && ((b =? 51) && (c =? 100)))
-    || ((a =? 203) && ((b =? 0) && (c =? 113)))))))))))))))))),
+  body: ((255 <? a) || ((255 <? b) || ((255 <? c) || ((255 <? d) || ((a =? 0) || ((a =? 10) || ((a =? 127) || ((223 <? a) || (((a =? 100) && ((63 <? b) && (b <? 128))) || (((a =? 169) && (b =? 254)) || (((a =? 172) && ((15 <? b) && (b <? 32))) || (((a =? 192) && (b =? 168)) || (((a =? 192) && ((b =? 0) && ((c =? 0) || (c =? 2)))) || (((a =? 198) && ((b =? 18) || (b =? 19))) || (((a =? 198) && ((b =? 51) && (c =? 100))) || ((a =? 203) && ((b =? 0) && (c =? 113)))))))))))))))))),
   executable: true
 }
 
@@ -137,9 +124,7 @@ definition{
   name: hvEgress4,
   parameters: [a : Nat, b : Nat, c : Nat, d : Nat, port : Nat, listed : Nat],
   result: Nat,
-  body: (if (privateV4 a b c d) then (egressPrivate)
-    else (if (not (listed =? 1)) then (egressNotListed)
-    else (if (webPort port) then (egressAllow) else (egressPort)))),
+  body: (if (privateV4 a b c d) then (egressPrivate) else (if (not (listed =? 1)) then (egressNotListed) else (if (webPort port) then (egressAllow) else (egressPort)))),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }
@@ -156,9 +141,7 @@ definition{
   name: hvEgress6,
   parameters: [g0 : Nat, g1 : Nat, port : Nat, listed : Nat],
   result: Nat,
-  body: (if (not (globalV6 g0 g1)) then (egressPrivate)
-    else (if (not (listed =? 1)) then (egressNotListed)
-    else (if (webPort port) then (egressAllow) else (egressPort)))),
+  body: (if (not (globalV6 g0 g1)) then (egressPrivate) else (if (not (listed =? 1)) then (egressNotListed) else (if (webPort port) then (egressAllow) else (egressPort)))),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }
@@ -198,8 +181,8 @@ definition{
     | Nat.zero => true
     | Nat.succ rest => ((nameByte (foldByte (byteOr s i))) && (nameFrom s (i + 1) rest))),
   axioms: [Quot.sound, propext],
-  recursive_argument: fuel,
-  executable: true
+  executable: true,
+  recursive_argument: fuel
 }
 
 definition{
@@ -210,18 +193,15 @@ definition{
     | Nat.zero => true
     | Nat.succ rest => (((foldByte (byteOr h hi)) =? (foldByte (byteOr e ei))) && (sameFrom h (hi + 1) e (ei + 1) rest))),
   axioms: [Quot.sound, propext],
-  recursive_argument: fuel,
-  executable: true
+  executable: true,
+  recursive_argument: fuel
 }
 
 definition{
   name: nameMatches,
   parameters: [host : Bytes, entry : Bytes],
   result: Bool,
-  body: (let hl : Nat := (prim length host : Nat); (let el : Nat := (prim length entry : Nat);
-    ((0 <? el) && (if (hl =? el) then (sameFrom host 0 entry 0 el)
-      else ((el <? hl) && (((byteOr host (prim subtract (prim subtract hl el : Nat) 1 : Nat)) =? 46)
-        && (sameFrom host (prim subtract hl el : Nat) entry 0 el))))))),
+  body: (let hl : Nat := (prim length host : Nat); (let el : Nat := (prim length entry : Nat); ((0 <? el) && (if (hl =? el) then (sameFrom host 0 entry 0 el) else ((el <? hl) && (((byteOr host (prim subtract (prim subtract hl el : Nat) 1 : Nat)) =? 46) && (sameFrom host (prim subtract hl el : Nat) entry 0 el))))))),
   axioms: [Quot.sound, propext],
   executable: true
 }
@@ -234,19 +214,59 @@ definition{
     | List.nil => false
     | List.cons entry rest => ((nameMatches host entry) || (anyMatches host rest))),
   axioms: [Quot.sound, propext],
-  recursive_argument: allow,
-  executable: true
+  executable: true,
+  recursive_argument: allow
 }
 
 definition{
   name: hvListed,
   parameters: [host : Bytes, allow : (List Bytes)],
   result: Bool,
-  body: (let hl : Nat := (prim length host : Nat);
-    ((0 <? hl) && ((hl <? 254) && ((nameFrom host 0 hl) && (anyMatches host allow))))),
+  body: (let hl : Nat := (prim length host : Nat); ((0 <? hl) && ((hl <? 254) && ((nameFrom host 0 hl) && (anyMatches host allow))))),
   axioms: [Quot.sound, propext],
   executable: true,
   production: {effects: [allocation, overflow, recursion], targets: [rust-std]}
+}
+
+definition{
+  name: hvScreen,
+  parameters: [width : Nat, height : Nat],
+  result: Bool,
+  body: ((319 <? width) && ((width <? 7681) && ((199 <? height) && (height <? 4321)))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: inputKey, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: inputMove, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: inputButton, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: inputWheel, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{
+  name: hvInput,
+  parameters: [kind : Nat, a : Nat, b : Nat],
+  result: Bool,
+  body: (if (kind =? (inputKey)) then ((0 <? a) && ((a <? 248) && (b <? 2))) else (if (kind =? (inputMove)) then ((a <? 32768) && (b <? 32768)) else (if (kind =? (inputButton)) then ((271 <? a) && ((a <? 277) && (b <? 2))) else ((kind =? (inputWheel)) && ((a <? 12001) && (b <? 12001)))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: forwardAllow, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: forwardGuestPort, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: forwardHostPort, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: hvForward,
+  parameters: [guest : Nat, host : Nat],
+  result: Nat,
+  body: (if ((guest =? 0) || (65535 <? guest)) then (forwardGuestPort) else (if ((65535 <? host) || ((0 <? host) && (host <? 1024))) then (forwardHostPort) else (forwardAllow))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
 }
 \end{semanticmodule}
 \end{lexlean}

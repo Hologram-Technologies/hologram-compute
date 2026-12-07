@@ -17,7 +17,12 @@ theorem{
   parameters: [app : Nat, hypervisor : Nat, permitted : Nat],
   statement: ((breaksNativeNeedsAll app hypervisor permitted) = false),
   proof: linear_arithmetic{
-    definitions: [Policy::engineEmulator, Policy::engineNative, Policy::hvEngine, breaksNativeNeedsAll]
+    definitions: [
+      Policy::engineEmulator,
+      Policy::engineNative,
+      Policy::hvEngine,
+      breaksNativeNeedsAll
+    ]
   },
   axioms: [Classical.choice, Quot.sound, propext]
 }
@@ -26,7 +31,7 @@ definition{
   name: breaksWorkNeedsAwake,
   parameters: [window : Nat, state : Nat, call : Nat],
   result: Bool,
-  body: ((((call =? (Policy::callRun)) || (call =? (Policy::callType))) && ((Policy::hvCall window state call) =? (Policy::answerAllow))) && (not (state =? (Policy::stateAwake))))
+  body: ((((call =? (Policy::callRun)) || ((call =? (Policy::callType)) || ((6 <? call) && (call <? 11)))) && ((Policy::hvCall window state call) =? (Policy::answerAllow))) && (not (state =? (Policy::stateAwake))))
 }
 
 theorem{
@@ -34,7 +39,22 @@ theorem{
   parameters: [window : Nat, state : Nat, call : Nat],
   statement: ((breaksWorkNeedsAwake window state call) = false),
   proof: linear_arithmetic{
-    definitions: [Policy::answerAllow, Policy::answerBusy, Policy::answerNoGrant, Policy::answerUnknownCall, Policy::answerWakeFirst, Policy::callConsole, Policy::callRun, Policy::callType, Policy::hvCall, Policy::stateAwake, Policy::stateSleeping, Policy::stateWaking, Policy::windowOwn, breaksWorkNeedsAwake]
+    definitions: [
+      Policy::answerAllow,
+      Policy::answerBusy,
+      Policy::answerNoGrant,
+      Policy::answerUnknownCall,
+      Policy::answerWakeFirst,
+      Policy::callConsole,
+      Policy::callRun,
+      Policy::callType,
+      Policy::hvCall,
+      Policy::stateAwake,
+      Policy::stateSleeping,
+      Policy::stateWaking,
+      Policy::windowOwn,
+      breaksWorkNeedsAwake
+    ]
   },
   axioms: [Quot.sound, propext]
 }
@@ -51,7 +71,23 @@ theorem{
   parameters: [window : Nat, state : Nat, call : Nat],
   statement: ((breaksWakeFirstOnlyAsleep window state call) = false),
   proof: linear_arithmetic{
-    definitions: [Policy::answerAllow, Policy::answerBusy, Policy::answerNoGrant, Policy::answerUnknownCall, Policy::answerWakeFirst, Policy::callConsole, Policy::callRun, Policy::callType, Policy::hvCall, Policy::stateAsleep, Policy::stateAwake, Policy::stateSleeping, Policy::stateWaking, Policy::windowOwn, breaksWakeFirstOnlyAsleep]
+    definitions: [
+      Policy::answerAllow,
+      Policy::answerBusy,
+      Policy::answerNoGrant,
+      Policy::answerUnknownCall,
+      Policy::answerWakeFirst,
+      Policy::callConsole,
+      Policy::callRun,
+      Policy::callType,
+      Policy::hvCall,
+      Policy::stateAsleep,
+      Policy::stateAwake,
+      Policy::stateSleeping,
+      Policy::stateWaking,
+      Policy::windowOwn,
+      breaksWakeFirstOnlyAsleep
+    ]
   },
   axioms: [Classical.choice, Quot.sound, propext]
 }
@@ -60,7 +96,7 @@ definition{
   name: breaksAsleepNeverRefused,
   parameters: [window : Nat, state : Nat, call : Nat],
   result: Bool,
-  body: ((((window =? (Policy::windowOwn)) && (state =? (Policy::stateAsleep))) && (call <? 7)) && (not (((Policy::hvCall window state call) =? (Policy::answerAllow)) || ((Policy::hvCall window state call) =? (Policy::answerWakeFirst)))))
+  body: ((((window =? (Policy::windowOwn)) && (state =? (Policy::stateAsleep))) && (call <? 11)) && (not (((Policy::hvCall window state call) =? (Policy::answerAllow)) || ((Policy::hvCall window state call) =? (Policy::answerWakeFirst)))))
 }
 
 theorem{
@@ -68,7 +104,23 @@ theorem{
   parameters: [window : Nat, state : Nat, call : Nat],
   statement: ((breaksAsleepNeverRefused window state call) = false),
   proof: linear_arithmetic{
-    definitions: [Policy::answerAllow, Policy::answerBusy, Policy::answerNoGrant, Policy::answerUnknownCall, Policy::answerWakeFirst, Policy::callConsole, Policy::callRun, Policy::callType, Policy::hvCall, Policy::stateAsleep, Policy::stateAwake, Policy::stateSleeping, Policy::stateWaking, Policy::windowOwn, breaksAsleepNeverRefused]
+    definitions: [
+      Policy::answerAllow,
+      Policy::answerBusy,
+      Policy::answerNoGrant,
+      Policy::answerUnknownCall,
+      Policy::answerWakeFirst,
+      Policy::callConsole,
+      Policy::callRun,
+      Policy::callType,
+      Policy::hvCall,
+      Policy::stateAsleep,
+      Policy::stateAwake,
+      Policy::stateSleeping,
+      Policy::stateWaking,
+      Policy::windowOwn,
+      breaksAsleepNeverRefused
+    ]
   },
   axioms: [Quot.sound, propext]
 }
@@ -85,7 +137,22 @@ theorem{
   parameters: [window : Nat, state : Nat, call : Nat],
   statement: ((breaksBusyOnlyInTransition window state call) = false),
   proof: linear_arithmetic{
-    definitions: [Policy::answerAllow, Policy::answerBusy, Policy::answerNoGrant, Policy::answerUnknownCall, Policy::answerWakeFirst, Policy::callConsole, Policy::callRun, Policy::callType, Policy::hvCall, Policy::stateAwake, Policy::stateSleeping, Policy::stateWaking, Policy::windowOwn, breaksBusyOnlyInTransition]
+    definitions: [
+      Policy::answerAllow,
+      Policy::answerBusy,
+      Policy::answerNoGrant,
+      Policy::answerUnknownCall,
+      Policy::answerWakeFirst,
+      Policy::callConsole,
+      Policy::callRun,
+      Policy::callType,
+      Policy::hvCall,
+      Policy::stateAwake,
+      Policy::stateSleeping,
+      Policy::stateWaking,
+      Policy::windowOwn,
+      breaksBusyOnlyInTransition
+    ]
   },
   axioms: [Quot.sound, propext]
 }
@@ -94,7 +161,7 @@ definition{
   name: breaksOtherWindowRefused,
   parameters: [window : Nat, state : Nat, call : Nat],
   result: Bool,
-  body: (((not (window =? (Policy::windowOwn))) && (call <? 7)) && (not ((Policy::hvCall window state call) =? (Policy::answerNoGrant))))
+  body: (((not (window =? (Policy::windowOwn))) && (call <? 11)) && (not ((Policy::hvCall window state call) =? (Policy::answerNoGrant))))
 }
 
 theorem{
@@ -102,7 +169,22 @@ theorem{
   parameters: [window : Nat, state : Nat, call : Nat],
   statement: ((breaksOtherWindowRefused window state call) = false),
   proof: linear_arithmetic{
-    definitions: [Policy::answerAllow, Policy::answerBusy, Policy::answerNoGrant, Policy::answerUnknownCall, Policy::answerWakeFirst, Policy::callConsole, Policy::callRun, Policy::callType, Policy::hvCall, Policy::stateAwake, Policy::stateSleeping, Policy::stateWaking, Policy::windowOwn, breaksOtherWindowRefused]
+    definitions: [
+      Policy::answerAllow,
+      Policy::answerBusy,
+      Policy::answerNoGrant,
+      Policy::answerUnknownCall,
+      Policy::answerWakeFirst,
+      Policy::callConsole,
+      Policy::callRun,
+      Policy::callType,
+      Policy::hvCall,
+      Policy::stateAwake,
+      Policy::stateSleeping,
+      Policy::stateWaking,
+      Policy::windowOwn,
+      breaksOtherWindowRefused
+    ]
   },
   axioms: [Classical.choice, Quot.sound, propext]
 }
@@ -128,7 +210,7 @@ definition{
   name: breaksGrantAgreesWithAnswer,
   parameters: [window : Nat, state : Nat, call : Nat],
   result: Bool,
-  body: ((call <? 7) && (((Policy::hvGrant window call) && ((Policy::hvCall window state call) =? (Policy::answerNoGrant))) || ((not (Policy::hvGrant window call)) && (not ((Policy::hvCall window state call) =? (Policy::answerNoGrant))))))
+  body: ((call <? 11) && (((Policy::hvGrant window call) && ((Policy::hvCall window state call) =? (Policy::answerNoGrant))) || ((not (Policy::hvGrant window call)) && (not ((Policy::hvCall window state call) =? (Policy::answerNoGrant))))))
 }
 
 theorem{
@@ -136,7 +218,23 @@ theorem{
   parameters: [window : Nat, state : Nat, call : Nat],
   statement: ((breaksGrantAgreesWithAnswer window state call) = false),
   proof: linear_arithmetic{
-    definitions: [Policy::answerAllow, Policy::answerBusy, Policy::answerNoGrant, Policy::answerUnknownCall, Policy::answerWakeFirst, Policy::callConsole, Policy::callRun, Policy::callType, Policy::hvCall, Policy::hvGrant, Policy::stateAwake, Policy::stateSleeping, Policy::stateWaking, Policy::windowOwn, breaksGrantAgreesWithAnswer]
+    definitions: [
+      Policy::answerAllow,
+      Policy::answerBusy,
+      Policy::answerNoGrant,
+      Policy::answerUnknownCall,
+      Policy::answerWakeFirst,
+      Policy::callConsole,
+      Policy::callRun,
+      Policy::callType,
+      Policy::hvCall,
+      Policy::hvGrant,
+      Policy::stateAwake,
+      Policy::stateSleeping,
+      Policy::stateWaking,
+      Policy::windowOwn,
+      breaksGrantAgreesWithAnswer
+    ]
   },
   axioms: [Classical.choice, Quot.sound, propext]
 }
@@ -153,7 +251,19 @@ theorem{
   parameters: [state : Nat, event : Nat],
   statement: ((breaksStatesClosed state event) = false),
   proof: linear_arithmetic{
-    definitions: [Policy::eventFailed, Policy::eventReady, Policy::eventSleep, Policy::eventSlept, Policy::eventWake, Policy::hvNext, Policy::stateAsleep, Policy::stateAwake, Policy::stateSleeping, Policy::stateWaking, breaksStatesClosed]
+    definitions: [
+      Policy::eventFailed,
+      Policy::eventReady,
+      Policy::eventSleep,
+      Policy::eventSlept,
+      Policy::eventWake,
+      Policy::hvNext,
+      Policy::stateAsleep,
+      Policy::stateAwake,
+      Policy::stateSleeping,
+      Policy::stateWaking,
+      breaksStatesClosed
+    ]
   },
   axioms: [Quot.sound, propext]
 }
@@ -170,7 +280,19 @@ theorem{
   parameters: [state : Nat, event : Nat],
   statement: ((breaksAwakeOnlyFromWaking state event) = false),
   proof: linear_arithmetic{
-    definitions: [Policy::eventFailed, Policy::eventReady, Policy::eventSleep, Policy::eventSlept, Policy::eventWake, Policy::hvNext, Policy::stateAsleep, Policy::stateAwake, Policy::stateSleeping, Policy::stateWaking, breaksAwakeOnlyFromWaking]
+    definitions: [
+      Policy::eventFailed,
+      Policy::eventReady,
+      Policy::eventSleep,
+      Policy::eventSlept,
+      Policy::eventWake,
+      Policy::hvNext,
+      Policy::stateAsleep,
+      Policy::stateAwake,
+      Policy::stateSleeping,
+      Policy::stateWaking,
+      breaksAwakeOnlyFromWaking
+    ]
   },
   axioms: [Quot.sound, propext]
 }
@@ -187,7 +309,14 @@ theorem{
   parameters: [a : Nat, b : Nat, c : Nat, d : Nat, port : Nat, listed : Nat],
   statement: ((breaksEgressNeedsListing a b c d port listed) = false),
   proof: linear_arithmetic{
-    definitions: [Policy::egressAllow, Policy::egressNotListed, Policy::egressPort, Policy::egressPrivate, Policy::hvEgress4, breaksEgressNeedsListing]
+    definitions: [
+      Policy::egressAllow,
+      Policy::egressNotListed,
+      Policy::egressPort,
+      Policy::egressPrivate,
+      Policy::hvEgress4,
+      breaksEgressNeedsListing
+    ]
   },
   axioms: [Classical.choice, Quot.sound, propext]
 }
@@ -196,8 +325,7 @@ definition{
   name: breaksPrivateRefused,
   parameters: [a : Nat, b : Nat, c : Nat, d : Nat, port : Nat, listed : Nat],
   result: Bool,
-  body: (((Policy::hvEgress4 a b c d port listed) =? (Policy::egressAllow))
-    && ((a =? 10) || ((a =? 127) || (((a =? 192) && (b =? 168)) || (((a =? 172) && ((15 <? b) && (b <? 32))) || ((a =? 169) && (b =? 254)))))))
+  body: (((Policy::hvEgress4 a b c d port listed) =? (Policy::egressAllow)) && ((a =? 10) || ((a =? 127) || (((a =? 192) && (b =? 168)) || (((a =? 172) && ((15 <? b) && (b <? 32))) || ((a =? 169) && (b =? 254)))))))
 }
 
 theorem{
@@ -205,7 +333,15 @@ theorem{
   parameters: [a : Nat, b : Nat, c : Nat, d : Nat, port : Nat, listed : Nat],
   statement: ((breaksPrivateRefused a b c d port listed) = false),
   proof: linear_arithmetic{
-    definitions: [Policy::egressAllow, Policy::egressNotListed, Policy::egressPort, Policy::egressPrivate, Policy::hvEgress4, Policy::privateV4, breaksPrivateRefused]
+    definitions: [
+      Policy::egressAllow,
+      Policy::egressNotListed,
+      Policy::egressPort,
+      Policy::egressPrivate,
+      Policy::hvEgress4,
+      Policy::privateV4,
+      breaksPrivateRefused
+    ]
   },
   axioms: [Classical.choice, Quot.sound, propext]
 }
@@ -222,7 +358,15 @@ theorem{
   parameters: [g0 : Nat, g1 : Nat, port : Nat, listed : Nat],
   statement: ((breaksV6NeedsGlobal g0 g1 port listed) = false),
   proof: linear_arithmetic{
-    definitions: [Policy::egressAllow, Policy::egressNotListed, Policy::egressPort, Policy::egressPrivate, Policy::globalV6, Policy::hvEgress6, breaksV6NeedsGlobal]
+    definitions: [
+      Policy::egressAllow,
+      Policy::egressNotListed,
+      Policy::egressPort,
+      Policy::egressPrivate,
+      Policy::globalV6,
+      Policy::hvEgress6,
+      breaksV6NeedsGlobal
+    ]
   },
   axioms: [Classical.choice, Quot.sound, propext]
 }
@@ -257,6 +401,68 @@ theorem{
   statement: ((Policy::hvListed 0x6769746875622e636f6d (nil Bytes)) = false),
   proof: decide{},
   axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksScreenBounded,
+  parameters: [width : Nat, height : Nat],
+  result: Bool,
+  body: ((Policy::hvScreen width height) && ((7680 <? width) || ((4320 <? height) || ((width <? 320) || (height <? 200)))))
+}
+
+theorem{
+  name: screenBounded,
+  parameters: [width : Nat, height : Nat],
+  statement: ((breaksScreenBounded width height) = false),
+  proof: linear_arithmetic{definitions: [Policy::hvScreen, breaksScreenBounded]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksInputBounded,
+  parameters: [kind : Nat, a : Nat, b : Nat],
+  result: Bool,
+  body: ((Policy::hvInput kind a b) && ((3 <? kind) || ((32767 <? a) || (32767 <? b))))
+}
+
+theorem{
+  name: inputBounded,
+  parameters: [kind : Nat, a : Nat, b : Nat],
+  statement: ((breaksInputBounded kind a b) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::hvInput,
+      Policy::inputButton,
+      Policy::inputKey,
+      Policy::inputMove,
+      Policy::inputWheel,
+      breaksInputBounded
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksForwardNeverPrivileged,
+  parameters: [guest : Nat, host : Nat],
+  result: Bool,
+  body: (((Policy::hvForward guest host) =? (Policy::forwardAllow)) && ((guest =? 0) || ((65535 <? guest) || ((65535 <? host) || ((0 <? host) && (host <? 1024))))))
+}
+
+theorem{
+  name: forwardNeverPrivileged,
+  parameters: [guest : Nat, host : Nat],
+  statement: ((breaksForwardNeverPrivileged guest host) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::forwardAllow,
+      Policy::forwardGuestPort,
+      Policy::forwardHostPort,
+      Policy::hvForward,
+      breaksForwardNeverPrivileged
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
 }
 \end{semanticmodule}
 \end{lexlean}

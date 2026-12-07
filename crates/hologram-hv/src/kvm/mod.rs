@@ -4,7 +4,9 @@
 //! per vCPU, one device thread (network and vsock), and on a wake one pager thread. The vCPU
 //! threads serve MMIO and port exits themselves: the console, the PM1 registers, and virtio-blk
 //! and virtio-9p requests run where the exit happened; virtio-net and virtio-vsock are handed to
-//! the device thread, the only thread allowed sockets.
+//! the device thread, the only thread allowed sockets. The screen's commands run on the vCPU
+//! that sent them; a look copies the changed rectangles on the caller's thread, and a key or
+//! pointer event is written into the guest's buffer on the caller's thread too.
 
 pub mod mem;
 pub mod native;
@@ -38,7 +40,9 @@ use crate::pack::PackStore;
 use crate::policy::Event;
 use crate::virtio::blk::Blk;
 use crate::virtio::fs::{Workspace, P9};
-use crate::virtio::net::{Net, PolicyEgress};
+use crate::virtio::gpu::{Display, Frame, Gpu};
+use crate::virtio::input::{Input, InputDevice, InputHost, Kind};
+use crate::virtio::net::{Forwards, Net, PolicyEgress};
 use crate::virtio::serial::Serial;
 use crate::virtio::vsock::{Stream, Vsock, VsockHost};
 use crate::virtio::{GuestMem, Transport};
@@ -79,6 +83,17 @@ impl Bus {
 
     fn raise(&self, slot: usize) {
         let _ = self.irqs[slot].write(1);
+    }
+
+    /// Let a device take what the host has for it, now, on the caller's thread.
+    fn poll(&self, slot: Slot) {
+        let i = slot as usize;
+        if self.transports[i]
+            .lock()
+            .is_ok_and(|mut t| t.poll(&*self.ram))
+        {
+            self.raise(i);
+        }
     }
 
     fn pio_out(&self, port: u16, data: &[u8]) {
@@ -258,6 +273,10 @@ pub struct KvmMachine {
     workspace: Workspace,
     vsock: VsockHost,
     agent: Option<Stream>,
+    display: Display,
+    keys: InputHost,
+    pointer: InputHost,
+    forwards: Forwards,
     /// RAM names, ascending: the page, its digest, and where its piece sits in the pack. Shared
     /// with the pager.
     names: Arc<Vec<(u64, [u8; 32], u64)>>,
@@ -315,13 +334,27 @@ impl KvmMachine {
 
         let disk = Arc::new(Mutex::new(p.disk));
         let vsock = VsockHost::new();
+        let display = Display::new(cfg.display);
+        let (keys, pointer) = (InputHost::default(), InputHost::default());
+        let forwards = Forwards::default();
+        // In `Slot` order.
         let transports = vec![
             Mutex::new(Transport::new(Box::new(Blk::new(disk.clone())))),
             Mutex::new(Transport::new(Box::new(P9::new(p.workspace.clone())))),
-            Mutex::new(Transport::new(Box::new(Net::new(PolicyEgress::new(
-                cfg.allow.clone(),
-            ))))),
+            Mutex::new(Transport::new(Box::new(Net::new(
+                PolicyEgress::new(cfg.allow.clone()),
+                forwards.clone(),
+            )))),
             Mutex::new(Transport::new(Box::new(Vsock::new(vsock.clone())))),
+            Mutex::new(Transport::new(Box::new(Gpu::new(display.clone())))),
+            Mutex::new(Transport::new(Box::new(InputDevice::new(
+                Kind::Keyboard,
+                keys.clone(),
+            )))),
+            Mutex::new(Transport::new(Box::new(InputDevice::new(
+                Kind::Pointer,
+                pointer.clone(),
+            )))),
         ];
         let mut serial = Serial::new();
         {
@@ -374,6 +407,10 @@ impl KvmMachine {
             workspace: p.workspace,
             vsock,
             agent: None,
+            display,
+            keys,
+            pointer,
+            forwards,
             names: Arc::new(Vec::new()),
             dirty_log,
             hot: Vec::new(),
@@ -632,6 +669,8 @@ impl KvmMachine {
         rss_trace("restored");
         m.life.on(Event::Wake);
         m.start(fds, msrs)?;
+        // A screen of another size than the one it slept with: the guest is told now.
+        m.bus.poll(Slot::Gpu);
         drop(man);
         mem::trim();
         rss_trace("started");
@@ -679,7 +718,12 @@ impl KvmMachine {
             .map_err(|_| bad())?
             .restore(&mut r)
             .ok_or_else(bad)?;
-        for t in &self.bus.transports {
+        for (i, t) in self.bus.transports.iter().enumerate() {
+            // A machine that slept before it had a screen, a keyboard or a pointer has no
+            // state for them, and its guest never met them: they stay as reset.
+            if r.is_empty() && i > Slot::Vsock as usize {
+                break;
+            }
             t.lock()
                 .map_err(|_| bad())?
                 .restore(&mut r)
@@ -967,6 +1011,44 @@ impl KvmMachine {
     #[must_use]
     pub fn workspace(&self) -> Workspace {
         self.workspace.clone()
+    }
+
+    /// The screen's host side (to wait for a frame, or read the pointer's image).
+    #[must_use]
+    pub fn display(&self) -> Display {
+        self.display.clone()
+    }
+
+    /// The rectangles of the screen that changed since the last look (`whole`: all of it),
+    /// copied from guest memory on this thread.
+    #[must_use]
+    pub fn look(&self, whole: bool) -> Frame {
+        self.display.look(&*self.bus.ram, whole)
+    }
+
+    /// Offer the guest a screen of another size, and tell it now.
+    pub fn resize(&self, width: u32, height: u32) {
+        self.display.resize(width, height);
+        self.bus.poll(Slot::Gpu);
+    }
+
+    /// Deliver `input` now: it is in the guest's buffer, and the interrupt raised, when this
+    /// returns. `false` when the guest has taken nothing for so long that the queue is full.
+    pub fn send_input(&self, input: Input) -> bool {
+        let (host, slot) = if input.is_key() {
+            (&self.keys, Slot::Keys)
+        } else {
+            (&self.pointer, Slot::Pointer)
+        };
+        let taken = host.push(input);
+        self.bus.poll(slot);
+        taken
+    }
+
+    /// The ports forwarded to the guest.
+    #[must_use]
+    pub fn forwards(&self) -> Forwards {
+        self.forwards.clone()
     }
 
     /// Sleep now (the caller has asked the model).

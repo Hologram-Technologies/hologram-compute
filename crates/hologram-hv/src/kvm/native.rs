@@ -12,8 +12,10 @@ use hologram_emulator::emulator::ninep::{self, Fs9p};
 
 use super::{workspace_of, KvmMachine};
 use crate::machine::{
-    Base, Config, Entry, Lifecycle, Listener, Machine, MachineError, Output, Slept, Snapshot, Woke,
+    Base, Config, Entry, Frame, Input, Lifecycle, Listener, Machine, MachineError, Output, Slept,
+    Snapshot, Woke,
 };
+use crate::policy;
 use crate::policy::{Answer, Call, Event, State, Window};
 
 /// The handle (see the module).
@@ -281,6 +283,77 @@ impl Machine for NativeMachine {
                 Err(e)
             }
         }
+    }
+
+    fn look(&mut self, window: Window, whole: bool) -> Result<Frame, MachineError> {
+        if self.life.check(window, Call::Look)? == Answer::WakeFirst {
+            self.wake(window, None)?;
+        }
+        Ok(self.awake()?.look(whole))
+    }
+
+    fn pointer_image(&mut self, window: Window) -> Result<Vec<u8>, MachineError> {
+        if self.life.check(window, Call::Look)? == Answer::WakeFirst {
+            self.wake(window, None)?;
+        }
+        Ok(self.awake()?.display().pointer_image())
+    }
+
+    fn screen(&mut self, window: Window, width: u32, height: u32) -> Result<(), MachineError> {
+        let answer = self.life.check(window, Call::Screen)?;
+        if !policy::screen(width, height) {
+            return Err(MachineError::Outside("screen size"));
+        }
+        // The size is the machine's from now on: this wake's and every later one's.
+        self.cfg.display = Some((width, height));
+        if answer == Answer::WakeFirst {
+            self.wake(window, None)?;
+        }
+        self.awake()?.resize(width, height);
+        Ok(())
+    }
+
+    fn input(&mut self, window: Window, input: Input) -> Result<(), MachineError> {
+        let answer = self.life.check(window, Call::Input)?;
+        let (kind, a, b) = input.words();
+        if !policy::input(kind, a, b) {
+            return Err(MachineError::Outside("input event"));
+        }
+        if answer == Answer::WakeFirst {
+            self.wake(window, None)?;
+        }
+        if self.awake()?.send_input(input) {
+            Ok(())
+        } else {
+            Err(MachineError::Host("the guest is not taking input".into()))
+        }
+    }
+
+    fn forward(
+        &mut self,
+        window: Window,
+        guest_port: u16,
+        host_port: u16,
+    ) -> Result<u16, MachineError> {
+        let answer = self.life.check(window, Call::Forward)?;
+        if policy::forward(guest_port, host_port).is_err() {
+            return Err(MachineError::Outside("port"));
+        }
+        if answer == Answer::WakeFirst {
+            self.wake(window, None)?;
+        }
+        self.awake()?
+            .forwards()
+            .open(host_port, guest_port)
+            .map_err(|e| MachineError::Host(format!("forward: {e}")))
+    }
+
+    fn unforward(&mut self, window: Window, host_port: u16) -> Result<bool, MachineError> {
+        self.life.check(window, Call::Forward)?;
+        Ok(self
+            .running
+            .as_ref()
+            .is_some_and(|m| m.forwards().close(host_port)))
     }
 
     fn stop(&mut self, window: Window) -> Result<(), MachineError> {
