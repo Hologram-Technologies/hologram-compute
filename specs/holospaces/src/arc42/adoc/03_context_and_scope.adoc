@@ -18,15 +18,15 @@ The operator experience is a familiar virtualization / container management cons
 
 === Technical Context
 
-holospaces realizes itself entirely on the https://github.com/Hologram-Technologies/hologram[hologram] substrate; it adds no parallel infrastructure (Law L4).
+holospaces realizes itself entirely on the https://github.com/Hologram-Technologies/hologram-compute[hologram] substrate; it adds no parallel infrastructure (Law L4).
 
 [options="header"]
 |===
 | External system | Relationship | Reference (authoritative elsewhere)
-| *hologram substrate* | holospaces stores/fetches content, routes κ-labels, runs containers, and executes `.holo` artifacts through hologram's storage (KappaStore), network (KappaSync), runtime (ContainerRuntime), and executor — whose names and contracts are defined by https://github.com/Hologram-Technologies/hologram[hologram], not here. | https://github.com/Hologram-Technologies/hologram
+| *hologram substrate* | holospaces stores/fetches content, routes κ-labels, runs containers, and executes `.holo` artifacts through hologram's storage (KappaStore), network (KappaSync), runtime (ContainerRuntime), and executor — whose names and contracts are defined by https://github.com/Hologram-Technologies/hologram-compute[hologram], not here. | https://github.com/Hologram-Technologies/hologram-compute
 | *UOR-ADDR* | Supplies the κ-label (content address) form and canonicalization that holospaces' canonical forms use. | https://github.com/UOR-Foundation/uor-addr
 | *GitHub Pages* | Cold-start delivery of the Hologram platform κ; an untrusted, content-addressed gateway — every byte is verified by re-derivation (Law L5). | https://docs.github.com/pages
 | *Git hosts / OCI registries* | Provisioning sources for devcontainer holospaces; their content (repo trees, image layers) is ingested at the boundary and κ-addressed (Law L2). | (per source)
 |===
 
-Scope boundaries: holospaces is the *boot/run/manage* layer. It implements *no platform-type specifics* — model compilation (ONNX/GGUF → `.holo`) belongs to https://github.com/Hologram-Technologies/hologram-ai[hologram-ai]; the substrate's storage/network/runtime contracts belong to https://github.com/Hologram-Technologies/hologram[hologram]. holospaces consumes those; it does not redefine them.
+Scope boundaries: holospaces is the *boot/run/manage* layer. It implements *no platform-type specifics* — model compilation (ONNX/GGUF → `.holo`) belongs to https://github.com/Hologram-Technologies/hologram-ai[hologram-ai]; the substrate's storage/network/runtime contracts belong to https://github.com/Hologram-Technologies/hologram-compute[hologram]. holospaces consumes those; it does not redefine them.

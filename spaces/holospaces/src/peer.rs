@@ -1,7 +1,7 @@
 //! **Peer** — an environment that *becomes* the substrate (arc42 chapter 7,
 //! `docs/src/arc42/adoc/07_deployment_view.adoc`).
 //!
-//! A peer composes the [hologram](https://github.com/Hologram-Technologies/hologram)
+//! A peer composes the [hologram](https://github.com/Hologram-Technologies/hologram-compute)
 //! substrate pillars for one environment — storage (`KappaStore`), network
 //! (`KappaSync`), and runtime (`ContainerRuntime`) — and supplies the boot
 //! operations over them. It does not connect to a server (Law L1); a single

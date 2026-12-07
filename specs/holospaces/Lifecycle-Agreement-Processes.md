@@ -4,7 +4,7 @@ How holospaces establishes agreements with the parties that supply to it and tha
 
 ## Acquisition
 
-holospaces acquires its substrate and addressing capabilities as upstream dependencies — the [hologram](https://github.com/Hologram-Technologies/hologram) member crates (git) and the [UOR-Foundation](https://github.com/UOR-Foundation) crates `uor-addr` and `uor-foundation` (crates.io) — under the consume-by-reference policy (Chapter 9, ADR-006). It acquires no services: there is no server to procure (ADR-001).
+holospaces acquires its substrate and addressing capabilities as upstream dependencies — the [hologram](https://github.com/Hologram-Technologies/hologram-compute) member crates (git) and the [UOR-Foundation](https://github.com/UOR-Foundation) crates `uor-addr` and `uor-foundation` (crates.io) — under the consume-by-reference policy (Chapter 9, ADR-006). It acquires no services: there is no server to procure (ADR-001).
 
 ## Supply
 

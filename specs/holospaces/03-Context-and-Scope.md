@@ -23,12 +23,12 @@ is underneath, not in the interaction model.
 ## Technical Context
 
 holospaces realizes itself entirely on the
-[hologram](https://github.com/Hologram-Technologies/hologram) substrate;
+[hologram](https://github.com/Hologram-Technologies/hologram-compute) substrate;
 it adds no parallel infrastructure (Law L4).
 
 | External system                | Relationship                                                                                                                                                                                                                                                                                                                   | Reference (authoritative elsewhere)                 |
 |--------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------|
-| **hologram substrate**         | holospaces stores/fetches content, routes κ-labels, runs containers, and executes `.holo` artifacts through hologram’s storage (KappaStore), network (KappaSync), runtime (ContainerRuntime), and executor — whose names and contracts are defined by [hologram](https://github.com/Hologram-Technologies/hologram), not here. | <https://github.com/Hologram-Technologies/hologram> |
+| **hologram substrate**         | holospaces stores/fetches content, routes κ-labels, runs containers, and executes `.holo` artifacts through hologram’s storage (KappaStore), network (KappaSync), runtime (ContainerRuntime), and executor — whose names and contracts are defined by [hologram](https://github.com/Hologram-Technologies/hologram-compute), not here. | <https://github.com/Hologram-Technologies/hologram-compute> |
 | **UOR-ADDR**                   | Supplies the κ-label (content address) form and canonicalization that holospaces' canonical forms use.                                                                                                                                                                                                                         | <https://github.com/UOR-Foundation/uor-addr>        |
 | **GitHub Pages**               | Cold-start delivery of the Hologram platform κ; an untrusted, content-addressed gateway — every byte is verified by re-derivation (Law L5).                                                                                                                                                                                    | <https://docs.github.com/pages>                     |
 | **Git hosts / OCI registries** | Provisioning sources for devcontainer holospaces; their content (repo trees, image layers) is ingested at the boundary and κ-addressed (Law L2).                                                                                                                                                                               | (per source)                                        |
@@ -38,5 +38,5 @@ implements **no platform-type specifics** — model compilation (ONNX/GGUF
 → `.holo`) belongs to
 [hologram-ai](https://github.com/Hologram-Technologies/hologram-ai); the
 substrate’s storage/network/runtime contracts belong to
-[hologram](https://github.com/Hologram-Technologies/hologram).
+[hologram](https://github.com/Hologram-Technologies/hologram-compute).
 holospaces consumes those; it does not redefine them.

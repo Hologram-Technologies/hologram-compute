@@ -15,7 +15,7 @@ export default defineConfig({
         {
           icon: 'github',
           label: 'GitHub',
-          href: 'https://github.com/Hologram-Technologies/hologram',
+          href: 'https://github.com/Hologram-Technologies/hologram-compute',
         },
       ],
       sidebar: [
@@ -42,7 +42,7 @@ export default defineConfig({
         },
       ],
       editLink: {
-        baseUrl: 'https://github.com/Hologram-Technologies/hologram/edit/main/site/',
+        baseUrl: 'https://github.com/Hologram-Technologies/hologram-compute/edit/main/site/',
       },
     }),
   ],

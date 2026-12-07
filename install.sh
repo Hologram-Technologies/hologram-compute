@@ -5,7 +5,7 @@
 # clone and no Rust toolchain required. On platforms without a prebuilt binary it
 # falls back to building from source with `cargo` (if available).
 #
-#   curl -fsSL https://raw.githubusercontent.com/Hologram-Technologies/hologram/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Hologram-Technologies/hologram-compute/main/install.sh | sh
 #
 # Options (flags, or the matching HOLOGRAM_* environment variables):
 #   --version <vX.Y.Z>   release tag to install           (default: latest)
@@ -13,7 +13,7 @@
 #   -h, --help           show this help
 set -eu
 
-REPO="Hologram-Technologies/hologram"
+REPO="Hologram-Technologies/hologram-compute"
 BIN="hologram"
 VERSION="${HOLOGRAM_VERSION:-latest}"
 BIN_DIR="${HOLOGRAM_BIN_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}"

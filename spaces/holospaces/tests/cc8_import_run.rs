@@ -7,7 +7,7 @@
 //! verified by re-derivation, and instantiated"). No mocks — the real Wasmtime
 //! [`Runtime`] enforces every bound. Two external authorities:
 //!
-//! * the [hologram](https://github.com/Hologram-Technologies/hologram)
+//! * the [hologram](https://github.com/Hologram-Technologies/hologram-compute)
 //!   driver-import contract — a program fetched by κ is accepted only if its
 //!   bytes re-derive to that κ ([`holospaces::boot::import`] over
 //!   `get_with_fetch`); a **forged** import is refused (Law L5);

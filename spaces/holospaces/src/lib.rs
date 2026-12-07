@@ -1,6 +1,6 @@
 //! # holospaces
 //!
-//! UOR-native boot layer over the [hologram](https://github.com/Hologram-Technologies/hologram)
+//! UOR-native boot layer over the [hologram](https://github.com/Hologram-Technologies/hologram-compute)
 //! substrate. holospaces provisions and runs *holospaces* — bootable,
 //! content-addressed environments — and ships the Hologram Platform Manager.
 //!
@@ -138,7 +138,7 @@ pub mod surface;
 pub mod wasm;
 
 /// The substrate contracts holospaces drives, re-exported from
-/// [hologram](https://github.com/Hologram-Technologies/hologram)
+/// [hologram](https://github.com/Hologram-Technologies/hologram-compute)
 /// (`hologram_space`) — defined there, consumed here by reference
 /// (ADR-006). `CC-3` validates a peer's store against hologram's conformance
 /// battery; `CC-2` validates the `.holo` engine against the native executor.

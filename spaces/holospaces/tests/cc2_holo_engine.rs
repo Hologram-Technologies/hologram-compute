@@ -3,7 +3,7 @@
 //! The Conformance catalog row `CC-2` (arc42 chapter 10,
 //! `docs/src/arc42/adoc/10_quality_requirements.adoc`): the browser `.holo`
 //! engine equals the native one — the native
-//! [hologram](https://github.com/Hologram-Technologies/hologram) executor as
+//! [hologram](https://github.com/Hologram-Technologies/hologram-compute) executor as
 //! oracle, identical `.holo` yielding identical κ — by a differential check.
 //!
 //! The engine holospaces runs is hologram's `.holo` executor (`hologram-exec`),

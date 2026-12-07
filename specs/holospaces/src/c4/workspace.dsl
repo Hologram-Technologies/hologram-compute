@@ -35,7 +35,7 @@ workspace "holospaces" "UOR-native boot layer over the hologram substrate" {
         }
 
         hologram = softwareSystem "hologram substrate" {
-            description "External. Content-addressed compute (.holo), storage (KappaStore), network (KappaSync), and runtime (ContainerRuntime). Details: github.com/Hologram-Technologies/hologram."
+            description "External. Content-addressed compute (.holo), storage (KappaStore), network (KappaSync), and runtime (ContainerRuntime). Details: github.com/Hologram-Technologies/hologram-compute."
             tags "External"
         }
 

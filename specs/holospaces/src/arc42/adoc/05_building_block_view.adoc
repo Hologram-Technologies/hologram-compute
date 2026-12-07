@@ -3,7 +3,7 @@
 
 === Whitebox Overall System
 
-holospaces, opened, is a thin set of building blocks over the https://github.com/Hologram-Technologies/hologram[hologram] substrate. None of them re-implement substrate functionality; they compose it.
+holospaces, opened, is a thin set of building blocks over the https://github.com/Hologram-Technologies/hologram-compute[hologram] substrate. None of them re-implement substrate functionality; they compose it.
 
 image::c4-l2-holospaces-containers.svg[Level 2: Containers, align="center"]
 
@@ -12,7 +12,7 @@ image::c4-l2-holospaces-containers.svg[Level 2: Containers, align="center"]
 | Building block | Responsibility
 | *Realizations* | holospaces' canonical-form types — chiefly the *holospace* (the κ-addressed bootable unit). Each is IRI-tagged canonical bytes, κ-addressed and verified by re-derivation, using https://github.com/UOR-Foundation/uor-addr[UOR-ADDR].
 | *Boot Layer* | The environment-agnostic core: resolve a holospace κ, fetch and verify its parts, and spawn it through hologram's ContainerRuntime with its capabilities; drive the lifecycle.
-| *.holo Engine* | Runs `.holo` (tensor) compute artifacts via the https://github.com/Hologram-Technologies/hologram[hologram] executor (`hologram-exec`) — a compute path distinct from the container runtime. Native, and compiled to Wasm for the browser peer.
+| *.holo Engine* | Runs `.holo` (tensor) compute artifacts via the https://github.com/Hologram-Technologies/hologram-compute[hologram] executor (`hologram-exec`) — a compute path distinct from the container runtime. Native, and compiled to Wasm for the browser peer.
 | *Execution Surface* | The κ-addressed Wasm code-module contract a holospace's code binds — the `hologram` host ABI and the container ABI — defined and enforced here; the substrate's `ContainerRuntime` (over a per-environment `ContainerEngine`) boots it. (ADR-008's contract, generalized by ADR-009.)
 | *System Emulator* | The execution codemodule for a general operating system (ADR-009): a system emulator compiled to Wasm and bound to the host ABI, computing an *arbitrary* OS from κ-addressed content — the OS image as content-addressed blocks, console/input/network as hologram channels, running state as a κ snapshot. Imported and verified like any κ. Starts with Linux; generalizes to any OS it boots.
 | *Identity* | Self-sovereign sign-in key and the multi-instance sync keying (an operator's instances discover and synchronise their holospaces over the substrate).
@@ -23,7 +23,7 @@ image::c4-l2-holospaces-containers.svg[Level 2: Containers, align="center"]
 
 === Level 2
 
-The Boot Layer is the hub: it depends on Realizations (to resolve a holospace), on the Execution Surface (the host-ABI contract a holospace's code binds) and the *System Emulator* codemodule it boots for a general OS, on the .holo Engine (for a holospace whose code is a `.holo`), and on the hologram substrate (storage / network / runtime). The Platform Manager projection drives the Boot Layer; a Workspace Projection renders and drives a running holospace; Identity scopes what the operator's instances share and sync. The substrate's contracts — KappaStore, KappaSync, ContainerRuntime + its `ContainerEngine` backends, the content-addressed import (`get_with_fetch`), and the `.holo` executor — are defined in https://github.com/Hologram-Technologies/hologram[hologram] and consumed here by reference.
+The Boot Layer is the hub: it depends on Realizations (to resolve a holospace), on the Execution Surface (the host-ABI contract a holospace's code binds) and the *System Emulator* codemodule it boots for a general OS, on the .holo Engine (for a holospace whose code is a `.holo`), and on the hologram substrate (storage / network / runtime). The Platform Manager projection drives the Boot Layer; a Workspace Projection renders and drives a running holospace; Identity scopes what the operator's instances share and sync. The substrate's contracts — KappaStore, KappaSync, ContainerRuntime + its `ContainerEngine` backends, the content-addressed import (`get_with_fetch`), and the `.holo` executor — are defined in https://github.com/Hologram-Technologies/hologram-compute[hologram] and consumed here by reference.
 
 === Level 3
 
@@ -38,7 +38,7 @@ The Level-3 (component) responsibilities of the building blocks follow from the 
 +
 A _Resolver_ resolves a holospace κ, fetching and verifying its parts (Law L5); a _Boot Orchestrator_ generates the device tree (memory, CLINT, PLIC, and the `virtio-mmio` block-device node) and hands the kernel + device tree + κ-disk to the *Spawner*, which instantiates the holospace through the substrate runtime with its capabilities; and a _Lifecycle_ component (suspend → κ snapshot, resume, migrate, terminate). (For a holo-file the Ingestor is the trivial identity — the `.holo` κ _is_ the content.)
 
-*.holo Engine* — binds hologram's `.holo` executor (`hologram-exec`'s `InferenceSession`) to run a tensor `.holo` and content-address its outputs. This is a distinct compute path, *not* the runtime's `ContainerEngine` (hologram's runtime does not link the tensor engine); see https://github.com/Hologram-Technologies/hologram[hologram] for the executor contract. In the browser peer this binding is the executor compiled to Wasm.
+*.holo Engine* — binds hologram's `.holo` executor (`hologram-exec`'s `InferenceSession`) to run a tensor `.holo` and content-address its outputs. This is a distinct compute path, *not* the runtime's `ContainerEngine` (hologram's runtime does not link the tensor engine); see https://github.com/Hologram-Technologies/hologram-compute[hologram] for the executor contract. In the browser peer this binding is the executor compiled to Wasm.
 
 *Execution Surface* — the κ-addressed Wasm code-module form and a _surface validator_ (a code module imports only the `hologram` host ABI and presents the container ABI). It is the contract any holospace's code binds, without a second execution medium (ADR-008's contract, generalized by ADR-009); the code κ feeds the Boot Layer's Spawner, which boots it through hologram's `ContainerRuntime` over the peer's `ContainerEngine` — Wasmtime natively, the `wasmi` interpreter in the browser and on bare-metal.
 

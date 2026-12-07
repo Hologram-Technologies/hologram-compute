@@ -2,7 +2,7 @@
 
 **One content address for everything — from tensor kernels to a portable, resumable execution substrate.**
 
-[![CI](https://github.com/Hologram-Technologies/hologram/actions/workflows/ci.yml/badge.svg)](https://github.com/Hologram-Technologies/hologram/actions/workflows/ci.yml)
+[![CI](https://github.com/Hologram-Technologies/hologram-compute/actions/workflows/ci.yml/badge.svg)](https://github.com/Hologram-Technologies/hologram-compute/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 Hologram compiles a tensor graph to a `.holo` archive and executes it through a
@@ -53,7 +53,7 @@ Install the `hologram` CLI — a prebuilt binary, no repository clone and no Rus
 toolchain required:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Hologram-Technologies/hologram/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Hologram-Technologies/hologram-compute/main/install.sh | sh
 ```
 
 The script downloads the binary for your platform (macOS arm64/x86_64, Linux
@@ -61,14 +61,14 @@ x86_64) into `~/.local/bin`. Alternatives:
 
 ```bash
 # pin a version, or install elsewhere (see `install.sh --help`)
-curl -fsSL https://raw.githubusercontent.com/Hologram-Technologies/hologram/main/install.sh | sh -s -- --version v0.13.1
+curl -fsSL https://raw.githubusercontent.com/Hologram-Technologies/hologram-compute/main/install.sh | sh -s -- --version v0.13.1
 
 # build from source (any platform; needs Rust — no clone required)
-cargo install --git https://github.com/Hologram-Technologies/hologram --locked hologram-cli
+cargo install --git https://github.com/Hologram-Technologies/hologram-compute --locked hologram-cli
 ```
 
 Windows: download `hologram-windows-amd64.exe.zip` from the
-[latest release](https://github.com/Hologram-Technologies/hologram/releases/latest).
+[latest release](https://github.com/Hologram-Technologies/hologram-compute/releases/latest).
 Building the workspace from a clone is covered under [Contributing](#contributing).
 
 Compile native Hologram source to a content-addressed `.holo` archive, then run it:
@@ -84,7 +84,7 @@ surfaces you need:
 ```toml
 [dependencies]
 hologram = {
-  git = "https://github.com/Hologram-Technologies/hologram",
+  git = "https://github.com/Hologram-Technologies/hologram-compute",
   features = ["archive", "backend", "compiler", "exec"],   # the tensor engine
   # add "space", "client" for the substrate contract + the programmatic `Client`
 }
@@ -243,7 +243,7 @@ Add the facade crate and enable the surfaces you need:
 ```toml
 [dependencies]
 hologram = {
-  git = "https://github.com/Hologram-Technologies/hologram",
+  git = "https://github.com/Hologram-Technologies/hologram-compute",
   features = ["archive", "backend", "compiler", "exec"],
 }
 ```
@@ -255,7 +255,7 @@ hologram = {
 ```toml
 [dependencies]
 hologram = {
-  git = "https://github.com/Hologram-Technologies/hologram",
+  git = "https://github.com/Hologram-Technologies/hologram-compute",
   features = ["full", "space", "client"],
 }
 ```
@@ -267,7 +267,7 @@ source files:
 ```toml
 [dependencies]
 hologram = {
-  git = "https://github.com/Hologram-Technologies/hologram",
+  git = "https://github.com/Hologram-Technologies/hologram-compute",
   features = ["compiler", "frontend-python", "frontend-typescript", "frontend-rust"],
 }
 ```
@@ -1089,7 +1089,7 @@ Requires Rust (stable) and [`just`](https://github.com/casey/just). Contributors
 build the workspace from a clone rather than installing the released binary:
 
 ```bash
-git clone https://github.com/Hologram-Technologies/hologram
+git clone https://github.com/Hologram-Technologies/hologram-compute
 cd hologram
 just build                                     # or: cargo build --workspace
 cargo run -p hologram-cli --example pipeline   # end-to-end: parse → compile → execute → κ-address

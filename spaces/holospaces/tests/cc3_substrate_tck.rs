@@ -3,7 +3,7 @@
 //! The Conformance catalog row `CC-3` (arc42 chapter 10,
 //! `docs/src/arc42/adoc/10_quality_requirements.adoc`): a peer's storage obeys
 //! the substrate contract, witnessed by running the
-//! [hologram](https://github.com/Hologram-Technologies/hologram) substrate
+//! [hologram](https://github.com/Hologram-Technologies/hologram-compute) substrate
 //! conformance battery (TCK) — the external authority — against the stores
 //! holospaces resolves through.
 //!

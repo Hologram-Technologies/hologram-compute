@@ -80,7 +80,7 @@ registry_checksum() {
   local crate="$1" out="$2" code
   code="$(curl --silent --show-error --output "$out" --write-out '%{http_code}' \
     --connect-timeout 10 --max-time 30 --retry 2 \
-    --user-agent 'hologram-release/0.13 (+https://github.com/Hologram-Technologies/hologram)' \
+    --user-agent 'hologram-release/0.13 (+https://github.com/Hologram-Technologies/hologram-compute)' \
     "https://crates.io/api/v1/crates/${crate}/${version}")"
   case "$code" in
     200) python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"]["checksum"])' "$out" ;;
@@ -121,7 +121,7 @@ printf 'header = "Authorization: %s"\n' "$CARGO_REGISTRY_TOKEN" > "$stage/curl-a
 auth_code="$(curl --config "$stage/curl-auth.conf" \
   --silent --show-error --output "$stage/me.json" --write-out '%{http_code}' \
   --connect-timeout 10 --max-time 30 --retry 2 \
-  --user-agent 'hologram-release/0.13 (+https://github.com/Hologram-Technologies/hologram)' \
+  --user-agent 'hologram-release/0.13 (+https://github.com/Hologram-Technologies/hologram-compute)' \
   https://crates.io/api/v1/me)"
 # crates.io refuses scoped API tokens (the kind it issues now: publish-new, publish-update, yank)
 # on its account endpoint with 403, so a 403 here cannot tell a good scoped token from a bad one.

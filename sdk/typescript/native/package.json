@@ -41,7 +41,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Hologram-Technologies/hologram.git",
+    "url": "git+https://github.com/Hologram-Technologies/hologram-compute.git",
     "directory": "sdk/typescript/native"
   }
 }
