@@ -4,8 +4,8 @@
 //! Two runs from the same bytes are compared by their traces. The trace is the
 //! console, every `virtio-blk` request in order, the disk left behind and how
 //! the machine stopped; each is named by BLAKE3. Whether two traces agree is
-//! not decided here: the 97-byte record this writes is what holo-linux's
-//! `Kernel.Lockstep` word is asked about.
+//! not decided here: the record this writes (97 bytes as 194 characters of
+//! hexadecimal text) is what holo-linux's `Kernel.Lockstep` word is asked about.
 //!
 //! With `--unit LO:HI` the run watches one kernel unit (a module's code): the
 //! guest's clocks stand still while it runs, every call into an `--entry` is
@@ -276,7 +276,8 @@ fn main() {
             .unwrap_or_else(|e| panic!("cannot write {}: {e}", PathBuf::from(&path).display()));
     };
     write(".trace", summary.as_bytes());
-    write(".record", &record);
+    let record: String = record.iter().map(|b| format!("{b:02x}")).collect();
+    write(".record", record.as_bytes());
     write(".console", &console);
     write(".blocks", blocks.as_bytes());
     write(".calls", calls.as_bytes());

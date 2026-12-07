@@ -47,17 +47,26 @@ jobs:
         run: |
           set -eu
           git rev-parse HEAD | tee model-commit.txt
-          : > fragment.config
-          i=0
-          while :; do
-            request=$(printf '0x08%02x' "$i")
-            answer=$(npx --yes "prism-code@$PRISM_CODE" eval "$request" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["summary"]["answers"][0]["response"])')
-            [ "$answer" = "invalid request" ] && break
-            echo "$answer" >> fragment.config
-            i=$((i + 1))
-          done
-          test "$i" -gt 17
-          echo "$i options"
+          npx --yes "prism-code@$PRISM_CODE" --version
+          # A question is the byte 8 and the option's number, counted from 1; the model answers
+          # `CONFIG_X=y|m|n`, and `invalid request` past the last option.
+          python3 - <<'PY'
+          import json, os, subprocess
+          lines = []
+          for number in range(1, 256):
+              out = subprocess.run(["npx", "--yes", "prism-code@" + os.environ["PRISM_CODE"], "eval", chr(8) + chr(number), "--json"],
+                                   capture_output=True, text=True, check=True).stdout
+              answer = json.loads(out)["summary"]["answers"][0]["response"]
+              if answer == "invalid request":
+                  break
+              assert answer.startswith("CONFIG_") and answer[-2:] in ("=y", "=m", "=n"), answer
+              lines.append(answer)
+          assert len(lines) > 17, lines
+          with open("fragment.config", "w") as out:
+              for line in lines:
+                  print(line, file=out)
+          print(len(lines), "options")
+          PY
           cat fragment.config
       - uses: actions/upload-artifact@v4
         with:
@@ -340,7 +349,8 @@ jobs:
       - run: |
           set -eu
           ask() {
-            request="0x09$(xxd -p -c 256 "runs/$1.record")$(xxd -p -c 256 "runs/$2.record")"
+            # The byte 9 (a tab), then the two records as the text the harness wrote.
+            request="$(printf '\011')$(cat "runs/$1.record")$(cat "runs/$2.record")"
             npx --yes "prism-code@$PRISM_CODE" eval "$request" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["summary"]["answers"][0]["response"])'
           }
           for run in baseline-1 baseline-2 rebuilt othercode defect; do echo "== $run"; cat "runs/$run.trace"; done
