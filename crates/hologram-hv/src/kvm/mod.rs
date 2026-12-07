@@ -630,10 +630,17 @@ impl KvmMachine {
         pager
             .serve(ram.host_addr(), ram.len(), names.clone(), store.clone())
             .map_err(host("pager"))?;
-        // Measured here without gain (the hot pages are scattered across the pack), so off unless asked.
-        if !hot.is_empty() && std::env::var("HV_PREFETCH").is_ok_and(|v| v == "1") {
+        // `HV_PREFETCH=1`: the pages the last wake touched first; measured here without gain (they
+        // are scattered across the pack). `HV_PREFETCH=all`: every named page, behind the guest, so
+        // that after a moment nothing waits on its first touch; the machine then holds all its memory.
+        let ahead = match std::env::var("HV_PREFETCH").as_deref() {
+            Ok("1") => hot,
+            Ok("all") => names.iter().map(|n| n.0).collect(),
+            _ => Vec::new(),
+        };
+        if !ahead.is_empty() {
             pager
-                .prefetch(ram.host_addr(), names.clone(), hot, store.clone())
+                .prefetch(ram.host_addr(), names.clone(), ahead, store.clone())
                 .map_err(host("prefetch"))?;
         }
         let disk = open_disk(
