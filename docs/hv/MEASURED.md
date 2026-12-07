@@ -45,21 +45,23 @@ Unless a row says otherwise, figures are the median of three runs with a warm ho
 
 ## The screen, the keyboard, the pointer and a forwarded port
 
-2026-12-07, same desktop, same WSL2. The guest is a Debian 13 image with GNOME Shell 48.7 (1002 packages plus `openssh-server`), started as a real session by GDM on the machine's own screen: Linux's unmodified `virtio_gpu` and `virtio_input` drivers on three new virtio-mmio devices. No GPU is passed to the guest, so GNOME draws in software (Mesa llvmpipe). 4 vCPUs, 3 GiB. The measuring runs used `HV_SECCOMP=kill`; none was killed. `hv screen` did the measuring; each phase lasted 6 s.
+2026-12-07, same desktop, same WSL2. The guest is a Debian 13 image with GNOME Shell 48.7 (1002 packages plus `openssh-server`), started as a real session by GDM on the machine's own screen: Linux's unmodified `virtio_gpu` and `virtio_input` drivers on three new virtio-mmio devices. No GPU is passed to the guest, so GNOME draws in software (Mesa llvmpipe). 4 vCPUs, 3 GiB. The measuring runs used `HV_SECCOMP=kill`; none was killed. `hv screen` did the measuring; each phase lasted 4 s (the wake rows: 6 s runs, before tiles were compared).
 
 | | 1920x1080 | 3840x2160 |
 |---|---|---|
 | Wake to the first command (warm cache) | 2.1 s | 1.7 s |
 | Wake to the first frame on the screen | 5.7 s | 5.8 s |
 | Guest adopts a size it did not sleep with | — | 8.8 s |
-| A look at the whole screen | 8.3 MB in 2.2–7.1 ms | 33.2 MB in 12.3 ms |
+| A look at the whole screen | 8.3 MB in 3.5–4.7 ms | 33.2 MB in 15.5 ms |
 | Idle desktop: frames, bytes | 0, 0 | 0, 0 |
 | Pointer moving (125 positions a second): frames, bytes | 0, 0 | 0, 0 |
-| Typing in the text editor: frames a second | 10.7 | 12.3 |
-| Typing: frame finished to rectangles in the host, median (p95) | 2.9 ms (11.4) | 9.9 ms (13.9) |
-| Dragging a window: frames a second | 35–46 | 43 |
-| Dragging: frame finished to rectangles in the host, median (p95) | 2.9 ms (5.1) | 11.2 ms (17.3) |
-| Bytes per changed look, typing and dragging | 8.3 MB (the whole screen) | 33.2 MB (the whole screen) |
+| Typing in the text editor: frames a second | 12.8 | 12.2 |
+| Typing: bytes per look, median | 32 KB (2 tiles) | 64 KB (4 tiles) |
+| Typing: frame finished to rectangles in the host, median (p95) | 1.5 ms (1.8–2.3) | 5.9 ms (9.3) |
+| Dragging a 700x520 window: frames a second | 106 | 58 |
+| Dragging: bytes per look, median | 1.1 MB | 1.2 MB |
+| Dragging: frame finished to rectangles in the host, median (p95) | 1.8 ms (2.5) | 7.2 ms (13.0) |
+| Bytes per look before tiles were compared, typing and dragging | 8.3 MB (the whole screen) | 33.2 MB (the whole screen) |
 | The screen rebuilt from the looks' rectangles alone equals the screen | yes, every pixel | yes, every pixel |
 
 - **Keys reach the guest.** 75 key presses typed "hologram " into GNOME's search and into the text editor; the screenshots show the text.
@@ -71,9 +73,11 @@ Unless a row says otherwise, figures are the median of three runs with a warm ho
 What the numbers say:
 
 - **An idle screen and a moving pointer cost nothing.** No frame, no byte.
-- **GNOME reports the whole screen as changed on every frame.** The driver flushes the full plane, so each look copies all of it: 8.3 MB or 33.2 MB. The device returns only what the guest says changed, and here that is everything. Comparing tiles in the host, or getting the compositor to pass its damage, is what would shrink this.
-- **The copy is the cost of a frame in the host**: about 3 ms at 1920x1080 and 9–12 ms at 3840x2160. The 8 ms target for the app is met at the first size and missed at the second.
-- **Frame rate is the guest's software drawing**, not the device: 35–46 frames a second while a window moves. A local Linux desktop draws on a GPU. Reaching it needs the guest to draw on the computer's GPU (virtio-gpu with Venus or virgl), which this device does not do.
+- **GNOME reports the whole screen as changed on every frame**, so the device does not trust that. A look cuts what was flushed into tiles of 64 pixels a side, keeps one 64-bit sum of each tile it has shown, and returns only the tiles whose sum differs. A typed letter then leaves the host as 32 KB, not 8.3 MB (about 250 times less); a moving window as 1.1 MB, not 8.3 MB (7 times less), and at 3840x2160 as 1.2 MB, not 33.2 MB (27 times less). The sums take 16 bytes a tile: 8 KB at 1920x1080.
+- **Reading and summing what was flushed is now the cost of a frame in the host**: 1.5–1.8 ms at 1920x1080 and 6–7 ms at 3840x2160, less than the plain copy cost before. The 8 ms target for the app is met at the first size; at the second the median meets it and the slowest frame in twenty (9–13 ms) does not. The whole flushed screen is still read once from guest memory; a compositor that flushed only its own damage would remove that too.
+- **The sum is not a proof.** Two different tiles share a sum with a chance of about one in 2^64; that tile would then stay stale until it next changed. A whole look always returns everything.
+- **Frame rate is the guest's software drawing**, not the device: 58–106 frames a second while a window moves, 12 while typing (the editor redraws once a key). A local Linux desktop draws on a GPU. Reaching it at larger windows and sizes needs the guest to draw on the computer's GPU (virtio-gpu with Venus or virgl), which this device does not do.
+- **The earlier drag figures were wrong.** The first version of this section gave 35–46 frames a second for a dragged window. The tool sent the held key and the button press together, the guest did not always take them in that order, and with every look a whole screen nothing showed whether the window moved. The tool now waits between the two and saves a picture mid-drag; the figures above are from runs where the window followed the pointer.
 
 Not measured or not working:
 
@@ -87,7 +91,7 @@ Reproduce:
 
 ```sh
 hv screen --store S --base K --screen 1920x1080 --allow snapshot.debian.org --setup '<start gdm, install sshd>' --forward 22 --ssh KEY --sleep
-HV_SECCOMP=kill hv screen --store S --snapshot K2 --disk disk.img --screen 3840x2160 --png shot --measure 6 --app '<start gnome-text-editor>'
+HV_SECCOMP=kill hv screen --store S --snapshot K2 --disk disk.img --screen 3840x2160 --png shot --measure 4 --app '<start gnome-text-editor>'
 ```
 
 ## Windows (WHP), tried here

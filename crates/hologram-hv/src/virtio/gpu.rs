@@ -4,8 +4,15 @@
 //! pages as its backing, makes it the scanout, and after each frame says which rectangle it
 //! finished (`TRANSFER_TO_HOST_2D` then `RESOURCE_FLUSH`). This device keeps no copy of the
 //! pixels: the backing pages are the screen. A flush only adds its rectangle to the damage, and
-//! [`Display::look`] copies the damaged rectangles, and nothing else, straight out of guest
-//! memory. So an idle screen costs nothing, and a frame costs one copy of what changed.
+//! [`Display::look`] reads the damaged rectangles, and nothing else, straight out of guest
+//! memory. So an idle screen costs nothing.
+//!
+//! A desktop that draws through a software renderer flushes the whole screen for every frame,
+//! whatever it changed. So a look does not trust the damage: it cuts what was flushed into
+//! tiles of [`TILE`] pixels a side, keeps one 64-bit sum of each tile it has shown, and returns
+//! only the tiles whose sum differs. A frame then costs one read of what was flushed and one
+//! copy of what changed. The sum is not a proof: two different tiles share one with a chance of
+//! about one in 2^64, and then that tile stays stale until it next changes.
 //!
 //! Because nothing is copied at the flush, a look may see pixels the guest drew after it (a
 //! later frame, never an earlier one). Each look takes the damage it returns, so nothing is
@@ -24,6 +31,8 @@ use std::time::{Duration, Instant};
 use super::{Chain, Device, GuestMem, Queue, F_VERSION_1};
 use crate::kappa::Reader;
 
+/// The side of a compared tile, in pixels.
+pub const TILE: u32 = 64;
 /// The widest screen offered.
 pub const MAX_WIDTH: u32 = 7680;
 /// The tallest screen offered.
@@ -189,6 +198,50 @@ impl Resource {
     }
 }
 
+/// What the host has been shown: one sum per tile of a screen of one size and format.
+#[derive(Default)]
+struct Seen {
+    width: u32,
+    height: u32,
+    format: u32,
+    sums: Vec<Option<u64>>,
+}
+
+impl Seen {
+    /// Forget everything unless this is the screen the sums are of.
+    fn of(&mut self, width: u32, height: u32, format: u32) {
+        let n = (width.div_ceil(TILE) * height.div_ceil(TILE)) as usize;
+        if (self.width, self.height, self.format) != (width, height, format) || self.sums.len() != n
+        {
+            (self.width, self.height, self.format) = (width, height, format);
+            self.sums.clear();
+            self.sums.resize(n, None);
+        }
+    }
+}
+
+/// A 64-bit sum of a tile's rows: 16 bytes a multiply, each folded into the next.
+fn sum<'a>(rows: impl Iterator<Item = &'a [u8]>) -> u64 {
+    const K: [u64; 2] = [0x9E37_79B9_7F4A_7C15, 0xC2B2_AE3D_27D4_EB4F];
+    let fold = |acc: u64, a: u64, b: u64| {
+        let m = u128::from(a ^ acc) * u128::from(b ^ K[1]);
+        (m as u64) ^ ((m >> 64) as u64)
+    };
+    let word = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap_or_default());
+    let mut acc = K[0];
+    for row in rows {
+        let (chunks, rest) = row.as_chunks::<16>();
+        for c in chunks {
+            acc = fold(acc, word(&c[..8]), word(&c[8..]));
+        }
+        let mut last = [0u8; 16];
+        last[..rest.len()].copy_from_slice(rest);
+        // The row's length goes in, so rows of different widths never sum alike by padding.
+        acc = fold(acc, word(&last[..8]) ^ row.len() as u64, word(&last[8..]));
+    }
+    acc
+}
+
 #[derive(Default)]
 struct Shared {
     /// The screen the host offers; `None` is no screen.
@@ -203,6 +256,7 @@ struct Shared {
     pointer_image: Vec<u8>,
     events: u32,
     config_irq: bool,
+    seen: Seen,
 }
 
 impl Shared {
@@ -286,13 +340,15 @@ impl Display {
             .unwrap_or_default()
     }
 
-    /// The rectangles that changed since the last look, copied from guest memory (`whole`: the
-    /// whole screen instead).
+    /// What changed on the screen since the last look, copied from guest memory: of what the
+    /// guest flushed, the tiles that differ from what the host was last shown (`whole`: the whole
+    /// screen instead).
     #[must_use]
     pub fn look(&self, mem: &dyn GuestMem, whole: bool) -> Frame {
         let Ok(mut s) = self.0 .0.lock() else {
             return Frame::default();
         };
+        let s = &mut *s;
         let mut f = Frame {
             frames: s.frames,
             pointer: s.pointer,
@@ -307,36 +363,115 @@ impl Display {
             return f;
         };
         (f.width, f.height, f.format) = (view.w, view.h, res.format);
-        let rects = if whole { vec![view] } else { damage };
-        let total: u64 = rects.iter().map(|r| r.area()).sum();
-        f.pixels.reserve_exact(total as usize * BPP);
-        for r in rects {
-            // In the resource's own pixels, and inside both it and the screen.
-            let Some(r) = r.clip(view).and_then(|r| r.clip(res.bounds())) else {
+        // The part of the screen the resource really has, in the resource's own pixels.
+        let Some(shown) = view.clip(res.bounds()) else {
+            return f;
+        };
+        s.seen.of(view.w, view.h, res.format);
+        let (cols, rows) = (view.w.div_ceil(TILE), view.h.div_ceil(TILE));
+
+        // The tiles to read, and the box around everything flushed: both in screen pixels.
+        let mut marked = vec![false; s.seen.sums.len()];
+        let mut around: Option<Rect> = None;
+        for r in if whole { vec![view] } else { damage } {
+            let Some(r) = r.clip(shown) else {
                 continue;
             };
-            let at = f.pixels.len();
-            f.pixels.resize(at + r.area() as usize * BPP, 0);
-            let row = r.w as usize * BPP;
-            let stride = u64::from(res.width) * BPP as u64;
-            let ok = if r.w == res.width {
-                res.read(mem, u64::from(r.y) * stride, &mut f.pixels[at..])
-            } else {
-                f.pixels[at..].chunks_mut(row).enumerate().all(|(i, out)| {
-                    let off = (u64::from(r.y) + i as u64) * stride + u64::from(r.x) * BPP as u64;
-                    res.read(mem, off, out)
-                })
-            };
-            if !ok {
-                // A backing outside RAM: these pixels are not the guest's to show.
-                f.pixels.truncate(at);
-                continue;
-            }
-            f.rects.push(Rect {
+            let r = Rect {
                 x: r.x - view.x,
                 y: r.y - view.y,
                 ..r
-            });
+            };
+            around = Some(around.map_or(r, |a| a.union(r)));
+            for ty in r.y / TILE..=(r.y + r.h - 1) / TILE {
+                for tx in r.x / TILE..=(r.x + r.w - 1) / TILE {
+                    marked[(ty * cols + tx) as usize] = true;
+                }
+            }
+        }
+        let Some(around) = around else {
+            return f;
+        };
+        let (limit_x, limit_y) = (shown.x - view.x + shown.w, shown.y - view.y + shown.h);
+        let stride = u64::from(res.width) * BPP as u64;
+        let mut band = Vec::new();
+        for ty in 0..rows {
+            let row = &marked[(ty * cols) as usize..((ty + 1) * cols) as usize];
+            let (Some(first), Some(last)) =
+                (row.iter().position(|m| *m), row.iter().rposition(|m| *m))
+            else {
+                continue;
+            };
+            // Read the band from its first marked tile to its last, once.
+            let (x0, y0) = (first as u32 * TILE, ty * TILE);
+            let x1 = ((last as u32 + 1) * TILE).min(limit_x);
+            let y1 = (y0 + TILE).min(limit_y);
+            let wide = (x1 - x0) as usize * BPP;
+            band.resize(wide * (y1 - y0) as usize, 0);
+            let at = |y: u32| u64::from(view.y + y) * stride + u64::from(view.x + x0) * BPP as u64;
+            let ok = if x1 - x0 == res.width {
+                res.read(mem, at(y0), &mut band)
+            } else {
+                band.chunks_mut(wide)
+                    .zip(y0..)
+                    .all(|(out, y)| res.read(mem, at(y), out))
+            };
+            if !ok {
+                // A backing outside RAM: these pixels are not the guest's to show.
+                for tx in first..=last {
+                    s.seen.sums[ty as usize * cols as usize + tx] = None;
+                }
+                continue;
+            }
+            let part = |tx: usize| {
+                let from = (tx - first) * TILE as usize * BPP;
+                (from, (from + TILE as usize * BPP).min(wide))
+            };
+            // Rows of the band inside the box around what was flushed.
+            let (top, bottom) = (y0.max(around.y), y1.min(around.y + around.h));
+            let mut run: Option<(usize, usize)> = None;
+            for tx in first..=last + 1 {
+                let changed = tx <= last && row[tx] && {
+                    let (from, to) = part(tx);
+                    let now = Some(sum(band.chunks(wide).map(|r| &r[from..to])));
+                    let seen = &mut s.seen.sums[ty as usize * cols as usize + tx];
+                    let differs = *seen != now;
+                    *seen = now;
+                    differs || whole
+                };
+                match (changed, run) {
+                    (true, None) => run = Some((tx, tx)),
+                    (true, Some((a, _))) => run = Some((a, tx)),
+                    (false, None) => {}
+                    (false, Some((a, b))) => {
+                        run = None;
+                        let (from, to) = (part(a).0, part(b).1);
+                        // The run, no wider than the box around what was flushed.
+                        let left = (x0 + (from / BPP) as u32).max(around.x);
+                        let right = (x0 + (to / BPP) as u32).min(around.x + around.w);
+                        let (from, to) = ((left - x0) as usize * BPP, (right - x0) as usize * BPP);
+                        for r in band
+                            .chunks(wide)
+                            .skip((top - y0) as usize)
+                            .take((bottom - top) as usize)
+                        {
+                            f.pixels.extend_from_slice(&r[from..to]);
+                        }
+                        // A run directly under the last rectangle, and as wide, lengthens it.
+                        match f.rects.last_mut() {
+                            Some(up) if (up.x, up.w, up.y + up.h) == (left, right - left, top) => {
+                                up.h += bottom - top;
+                            }
+                            _ => f.rects.push(Rect {
+                                x: left,
+                                y: top,
+                                w: right - left,
+                                h: bottom - top,
+                            }),
+                        }
+                    }
+                }
+            }
         }
         f
     }
@@ -605,6 +740,7 @@ impl Device for Gpu {
         if let Ok(mut s) = self.host.0 .0.lock() {
             s.resources.clear();
             s.scanout = None;
+            s.seen = Seen::default();
             s.damage.clear();
             s.oldest = None;
             s.pointer = Pointer {
@@ -691,6 +827,7 @@ impl Device for Gpu {
             s.scanout = (id != 0 && s.resources.contains_key(&id)).then_some((id, view));
             // The host looks at a woken screen for the first time: all of it is new. And if the
             // screen offered now is not the one the guest went to sleep with, the guest is told.
+            s.seen = Seen::default();
             s.damage_all();
             if s.size.is_some() && s.size != Some(saved) {
                 s.events |= EVENT_DISPLAY;
@@ -717,6 +854,11 @@ mod tests {
     }
 
     fn screen(mem: &VecMem, w: u32, h: u32) -> Display {
+        screen_at(mem, w, h, 0x8000)
+    }
+
+    /// A screen whose first half of rows is at `first` and whose second half is at 0x1000.
+    fn screen_at(mem: &VecMem, w: u32, h: u32, first: u64) -> Display {
         let d = Display::new(Some((w, h)));
         let mut s = d.0 .0.lock().unwrap();
         let run = |s: &mut Shared, b: Vec<u8>| Gpu::control(s, mem, &b).unwrap().0;
@@ -727,7 +869,7 @@ mod tests {
         // Two runs of pages, out of order in memory: the second half first.
         let half = w * h * 2;
         let mut attach = cmd(CMD_RESOURCE_ATTACH_BACKING, &[7, 2]);
-        for (addr, len) in [(0x8000u64, half), (0x1000u64, half)] {
+        for (addr, len) in [(first, half), (0x1000u64, half)] {
             attach.extend_from_slice(&addr.to_le_bytes());
             attach.extend_from_slice(&len.to_le_bytes());
             attach.extend_from_slice(&0u32.to_le_bytes());
@@ -787,6 +929,99 @@ mod tests {
         assert_eq!(&f.pixels[4..8], &[1, 2, 3, 4]);
         assert!(f.waited.is_some());
         assert_eq!(f.frames, 1);
+    }
+
+    fn flush(d: &Display, mem: &VecMem, r: [u32; 4]) {
+        let mut s = d.0 .0.lock().unwrap();
+        let b = cmd(CMD_RESOURCE_FLUSH, &[r[0], r[1], r[2], r[3], 7, 0]);
+        assert_eq!(Gpu::control(&mut s, mem, &b).unwrap().0, RESP_OK_NODATA);
+    }
+
+    #[test]
+    fn a_flush_of_everything_returns_only_the_tiles_that_changed() {
+        // 200 by 150: four columns and three rows of tiles, the last of each cut short.
+        let (w, h) = (200u32, 150u32);
+        let mem = VecMem(Mutex::new(vec![0; 0x40000]));
+        let d = screen_at(&mem, w, h, 0x20000);
+        let half = u64::from(w * h * 2);
+        // Row `y` of the screen in memory: the second half of the rows comes first.
+        let px = |x: u32, y: u32| {
+            let off = u64::from(y * w + x) * 4;
+            if off < half {
+                0x20000 + off
+            } else {
+                0x1000 + off - half
+            }
+        };
+        let f = d.look(&mem, false);
+        let all = Rect { x: 0, y: 0, w, h };
+        assert_eq!(f.rects, vec![all], "the first look is one rectangle");
+        assert_eq!(f.pixels.len(), (w * h * 4) as usize);
+
+        // The guest flushes everything and changed nothing.
+        flush(&d, &mem, [0, 0, w, h]);
+        let f = d.look(&mem, false);
+        assert!(f.rects.is_empty() && f.pixels.is_empty());
+        assert!(f.waited.is_some(), "the frame is still reported");
+
+        // One pixel in tile (1, 0), one in tile (3, 2): the bottom right, 8 by 22.
+        mem.write(px(70, 3), &[9, 9, 9, 9]).unwrap();
+        mem.write(px(199, 149), &[7, 7, 7, 7]).unwrap();
+        flush(&d, &mem, [0, 0, w, h]);
+        let f = d.look(&mem, false);
+        let (a, b) = (
+            Rect {
+                x: 64,
+                y: 0,
+                w: 64,
+                h: 64,
+            },
+            Rect {
+                x: 192,
+                y: 128,
+                w: 8,
+                h: 22,
+            },
+        );
+        assert_eq!(f.rects, vec![a, b]);
+        assert_eq!(f.pixels.len(), ((a.area() + b.area()) * 4) as usize);
+        assert_eq!(&f.pixels[(3 * 64 + 6) * 4..][..4], &[9, 9, 9, 9]);
+        assert_eq!(&f.pixels[f.pixels.len() - 4..], &[7, 7, 7, 7]);
+
+        // A column of tiles that changed comes back as one rectangle.
+        for y in [10, 80, 140] {
+            mem.write(px(130, y), &[5, 5, 5, 5]).unwrap();
+        }
+        flush(&d, &mem, [0, 0, w, h]);
+        let f = d.look(&mem, false);
+        assert_eq!(
+            f.rects,
+            vec![Rect {
+                x: 128,
+                y: 0,
+                w: 64,
+                h
+            }]
+        );
+        assert_eq!(&f.pixels[(80 * 64 + 2) * 4..][..4], &[5, 5, 5, 5]);
+
+        // A whole look returns everything, and what it returned is then known.
+        assert_eq!(d.look(&mem, true).rects, vec![all]);
+        flush(&d, &mem, [0, 0, w, h]);
+        assert!(d.look(&mem, false).rects.is_empty());
+    }
+
+    #[test]
+    fn rows_of_different_widths_do_not_sum_alike() {
+        let z = [0u8; 32];
+        assert_ne!(sum([&z[..16]].into_iter()), sum([&z[..20]].into_iter()));
+        assert_ne!(
+            sum([&z[..16], &z[..16]].into_iter()),
+            sum([&z[..]].into_iter())
+        );
+        let mut one = z;
+        one[31] = 1;
+        assert_ne!(sum([&z[..]].into_iter()), sum([&one[..]].into_iter()));
     }
 
     #[test]

@@ -41,7 +41,7 @@ The handle's methods are what the desktop app's `machine` plugin calls; the plug
 - The guest sees no host directory at all. `/workspace` is an in-memory 9P tree, the same code and snapshot format as the tab's.
 - The network ends in a userspace NAT. TCP leaves only through the policy proxy: the name must be listed, every resolved address must pass the model's rule (no private, loopback, link-local or reserved ranges; ports 80 and 443 only), and a bare IP is never listed.
 - vsock is host-initiated only, and a guest connection request is reset.
-- The screen keeps no copy of the guest's pixels: a look copies the rectangles the guest flushed, straight from guest memory. Sizes, resources and backing lists are bounded, and a command past a bound is answered with an error.
+- The screen keeps no copy of the guest's pixels: a look reads what the guest flushed straight from guest memory and returns only the 64-pixel tiles that differ from what it last returned (one 64-bit sum is kept per tile). Sizes, resources and backing lists are bounded, and a command past a bound is answered with an error.
 - A key or pointer event is in the guest's buffer when the call that brought it returns. Nothing reaches the guest from outside until a port is forwarded; a forward listens on `127.0.0.1` only and ends with the machine's sleep.
 - Screen sizes, input events and forwarded ports are each judged by a projected word (`hvScreen`, `hvInput`, `hvForward`) before the machine acts.
 

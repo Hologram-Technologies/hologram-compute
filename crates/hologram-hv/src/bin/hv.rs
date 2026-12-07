@@ -484,19 +484,22 @@ mod screen {
             let t = Instant::now();
             let f = m.look(false);
             let took = t.elapsed();
+            // Every frame the guest finished costs a look, whether or not it changed a tile.
+            copy.push(took.as_secs_f64() * 1e3);
+            frames = f.frames;
             if f.rects.is_empty() {
                 continue;
             }
             total += f.pixels.len() as u64;
             bytes.push(f.pixels.len() as f64);
-            copy.push(took.as_secs_f64() * 1e3);
             done.push((f.waited.unwrap_or_default() + took).as_secs_f64() * 1e3);
             frames = f.frames;
             canvas.apply(&f);
         }
         println!(
-            "{name}_guest_fps {:.1}\n{name}_looks_with_change {}\n{name}_bytes_per_s {:.0}\n{name}_bytes_per_look_median {:.0}\n{name}_bytes_per_look_least {:.0}\n{name}_copy_ms_median {:.3}\n{name}_copy_ms_p95 {:.3}\n{name}_frame_done_to_rects_ms_median {:.3}\n{name}_frame_done_to_rects_ms_p95 {:.3}",
+            "{name}_guest_fps {:.1}\n{name}_looks {}\n{name}_looks_with_change {}\n{name}_bytes_per_s {:.0}\n{name}_bytes_per_look_median {:.0}\n{name}_bytes_per_look_least {:.0}\n{name}_copy_ms_median {:.3}\n{name}_copy_ms_p95 {:.3}\n{name}_frame_done_to_rects_ms_median {:.3}\n{name}_frame_done_to_rects_ms_p95 {:.3}",
             (frames - first.frames) as f64 / secs,
+            copy.len(),
             bytes.len(),
             total as f64 / secs,
             pick(&mut bytes, 0.5),
@@ -513,8 +516,11 @@ mod screen {
         let (t0, mut last) = (Instant::now(), Instant::now());
         while last.elapsed() < quiet && t0.elapsed() < limit {
             if m.display().wait(Duration::from_millis(50)) {
-                canvas.apply(&m.look(false));
-                last = Instant::now();
+                let f = m.look(false);
+                if !f.rects.is_empty() {
+                    canvas.apply(&f);
+                    last = Instant::now();
+                }
             }
         }
     }
@@ -710,6 +716,8 @@ mod screen {
                 code: 125,
                 down: true,
             });
+            // The keyboard and the pointer are two devices: the guest must have the key first.
+            std::thread::sleep(Duration::from_millis(200));
             m.send_input(Input::Button {
                 code: 0x110,
                 down: true,
@@ -721,6 +729,8 @@ mod screen {
                     dragged += 1;
                 }
             });
+            // Still held: the window is wherever the drag left it.
+            save(png_prefix, "dragging", &canvas);
             m.send_input(Input::Button {
                 code: 0x110,
                 down: false,
