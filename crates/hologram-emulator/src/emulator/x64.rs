@@ -8936,6 +8936,26 @@ impl Cpu {
     }
 }
 
+/// `len` bytes of zeroed RAM, or `None` when there is not that much memory.
+///
+/// The memory is asked for as zeroed, not filled: a resume by name reads no page, and an
+/// allocator that knows its memory is zero already (fresh pages, as the browser build's is told
+/// in `holospaces-browser`) then touches none of it, so RAM the guest never reaches costs
+/// neither time nor memory.
+fn zeroed_ram(len: usize) -> Option<Vec<u8>> {
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    let layout = core::alloc::Layout::array::<u8>(len).ok()?;
+    // SAFETY: `layout` has a non-zero size; a non-null result is `len` initialised (zero) bytes
+    // from the global allocator with `u8`'s layout, which is what a `Vec<u8>` of that length
+    // and capacity owns.
+    unsafe {
+        let p = alloc::alloc::alloc_zeroed(layout);
+        (!p.is_null()).then(|| Vec::from_raw_parts(p, len, len))
+    }
+}
+
 /// The first bytes of an x86-64 snapshot, and the version of its layout.
 const SNAPSHOT_MAGIC: &[u8; 4] = b"HX64";
 /// 2: the x87 unit's state follows the XMM registers. 6: the PIT's reload is
@@ -9130,9 +9150,7 @@ impl Cpu {
         if live > pages || live > (r.rest().len() / 8) as u64 {
             return Err(Truncated);
         }
-        let mut ram = Vec::new();
-        ram.try_reserve_exact(len).map_err(|_| Malformed)?;
-        ram.resize(len, 0u8);
+        let mut ram = zeroed_ram(len).ok_or(Malformed)?;
         let mut next = 0u64;
         for _ in 0..live {
             let i = r.u64()?;
@@ -9702,9 +9720,7 @@ impl Cpu {
         if live > pages_total || live > (r.rest().len() / 33) as u64 {
             return Err(Truncated.into());
         }
-        let mut ram = Vec::new();
-        ram.try_reserve_exact(len).map_err(|_| Malformed)?;
-        ram.resize(len, 0u8);
+        let mut ram = zeroed_ram(len).ok_or(Malformed)?;
         let mut next = 0u64;
         for _ in 0..live {
             let i = next.checked_add(r.leb()?).ok_or(Malformed)?;

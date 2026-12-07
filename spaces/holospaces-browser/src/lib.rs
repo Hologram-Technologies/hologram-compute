@@ -60,6 +60,51 @@ use holospaces::realizations::{address, verify, Holospace, Kappa, Source};
 use holospaces::surface;
 use wasm_bindgen::prelude::*;
 
+/// The system allocator, except that zeroed memory lying in pages the allocation itself just
+/// grew is not cleared a second time: WebAssembly hands grown pages over as zeros, and the
+/// system allocator clears them regardless. A machine's RAM is asked for zeroed and is mostly
+/// never reached (a machine resumed by name reads a page only when the guest does), so clearing
+/// it made the browser hold all of it and cost the whole resume: 768 MiB took 0.5 s in Chromium
+/// and 4.6 s in WebKit before the first frame.
+#[cfg(target_arch = "wasm32")]
+struct FreshZero;
+
+#[cfg(target_arch = "wasm32")]
+// SAFETY: every call goes to the system allocator unchanged; `alloc_zeroed` differs only in
+// which bytes it clears, and it clears every byte that is not in a page grown by this call.
+unsafe impl std::alloc::GlobalAlloc for FreshZero {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        // SAFETY: the caller's contract, passed on.
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        // SAFETY: the caller's contract, passed on.
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new: usize) -> *mut u8 {
+        // SAFETY: the caller's contract, passed on.
+        unsafe { std::alloc::System.realloc(ptr, layout, new) }
+    }
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        // Where memory ended before this allocation: anything at or past it is a page grown
+        // for this allocation, which nothing has written (this build has one thread, and the
+        // allocator keeps its own records outside the bytes it hands out).
+        let old_end = core::arch::wasm32::memory_size(0) << 16;
+        // SAFETY: the caller's contract, passed on.
+        let ptr = unsafe { std::alloc::System.alloc(layout) };
+        if !ptr.is_null() {
+            let stale = old_end.saturating_sub(ptr as usize).min(layout.size());
+            // SAFETY: `ptr` is valid for `layout.size()` bytes and `stale` is no more.
+            unsafe { core::ptr::write_bytes(ptr, 0, stale) };
+        }
+        ptr
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[global_allocator]
+static ALLOCATOR: FreshZero = FreshZero;
+
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_namespace = console, js_name = error)]
@@ -71,7 +116,9 @@ extern "C" {
 /// "unreachable executed" and a stack of function numbers.
 #[wasm_bindgen(start)]
 pub fn report_panics() {
-    std::panic::set_hook(Box::new(|info| console_error(&format!("holospaces: {info}"))));
+    std::panic::set_hook(Box::new(|info| {
+        console_error(&format!("holospaces: {info}"))
+    }));
 }
 
 fn js_err<E: core::fmt::Debug>(e: E) -> JsValue {
