@@ -4,6 +4,7 @@
 //! hv import --store DIR --vmlinuz F --agent F --modules DIR --disk F
 //! hv bench  --store DIR --base K [--mem MiB] [--cpus N] [--echo]
 //! hv wake   --store DIR --snapshot K --disk F [--echo]
+//! hv run    --store DIR --snapshot K --disk F --cmd CMD [--sleep]
 //! hv screen --store DIR (--base K | --snapshot K --disk F) --screen WxH [--setup CMD]
 //!           [--png PREFIX] [--measure SECONDS] [--app CMD] [--forward PORT [--ssh KEYFILE]]
 //!           [--resize WxH] [--sleep]
@@ -18,6 +19,10 @@
 //! `bench` boots cold, logs in on the console as the QEMU baseline does, runs the baseline's
 //! workload through the agent, and sleeps; `wake` wakes the snapshot, runs the workload again
 //! and sleeps again. Each prints `key value` lines.
+//!
+//! `run` wakes the snapshot, runs one command through the agent, prints what it wrote and exits
+//! with its code. The machine is then powered off and nothing is kept; with `--sleep` it sleeps
+//! instead and its new snapshot is printed, so what the command started is running at the next wake.
 
 use std::collections::HashMap;
 
@@ -319,7 +324,19 @@ fn main() {
                 .unwrap_or_else(|e| fail(e));
             print!("{}", String::from_utf8_lossy(&o.stdout));
             eprint!("{}", String::from_utf8_lossy(&o.stderr));
-            m.power_off();
+            if a.contains_key("sleep") {
+                // Keep what the command left running: the machine sleeps and its snapshot is named.
+                let t = Instant::now();
+                let (snap, s) = m.sleep_now().unwrap_or_else(|e| fail(e));
+                println!("sleep_s {:.3}", t.elapsed().as_secs_f64());
+                println!(
+                    "snapshot {}\nsleep_bytes_written {}",
+                    snap.as_str(),
+                    s.bytes_written
+                );
+            } else {
+                m.power_off();
+            }
             std::process::exit(o.exit_code);
         }
         "screen" => {
