@@ -30,6 +30,8 @@ env:
   MODEL_REPOSITORY: ${{ github.repository_owner }}/holo-linux
   MODEL_REF: phase1/crc16-model
   PRISM_CODE: "0.11.14"
+  # Raise when the build steps below change: what is built is kept under a name made of its inputs.
+  ORACLE_RECIPE: "1"
 
 jobs:
   configuration:
@@ -85,12 +87,28 @@ jobs:
       matrix:
         leg: [a, b]
     steps:
-      - name: Toolchain from Debian's snapshot
+      - name: Debian's archive at one instant
         run: |
           set -eu
           rm -f /etc/apt/sources.list.d/*
           echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
           apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends zstd tar ca-certificates
+      - uses: actions/download-artifact@v4
+        with:
+          name: configuration
+          path: configuration
+      # A build is named by its inputs: the commit, the toolchain's snapshot, the configuration and
+      # the recipe. The same inputs are not built again; what an earlier run built is read back.
+      - uses: actions/cache/restore@v4
+        id: built
+        with:
+          path: out
+          key: oracle-${{ matrix.leg }}-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
+      - name: Toolchain from Debian's snapshot
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          set -eu
           DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
             python3 perl xz-utils b3sum zstd tar
@@ -98,11 +116,8 @@ jobs:
           ld.lld --version
           dpkg-query -W -f '${Package} ${Version}\n' clang lld llvm make flex bison bc libelf-dev | tee /toolchain.txt
           b3sum "$(readlink -f "$(command -v clang)")" "$(readlink -f "$(command -v ld.lld)")" | tee -a /toolchain.txt
-      - uses: actions/download-artifact@v4
-        with:
-          name: configuration
-          path: configuration
       - name: Fetch the kernel by commit
+        if: steps.built.outputs.cache-hit != 'true'
         run: |
           set -eu
           mkdir linux && cd linux
@@ -112,6 +127,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$LINUX_COMMIT"
           git status --porcelain | wc -l
       - name: Configure
+        if: steps.built.outputs.cache-hit != 'true'
         run: |
           set -eu
           cd linux
@@ -137,6 +153,7 @@ jobs:
           test "$bad" = 0
           b3sum .config
       - name: Build
+        if: steps.built.outputs.cache-hit != 'true'
         run: |
           set -eu
           cd linux
@@ -145,13 +162,15 @@ jobs:
           ls -l vmlinux
           find . -name '*.ko' | wc -l
       - name: Name what was built
+        if: steps.built.outputs.cache-hit != 'true'
         run: |
           set -eu
           cd linux
-          { b3sum .config vmlinux; find . -name '*.ko' | LC_ALL=C sort | xargs b3sum; } > ../kappa-${{ matrix.leg }}.txt
-          wc -l ../kappa-${{ matrix.leg }}.txt
-          head -3 ../kappa-${{ matrix.leg }}.txt
-          cp /toolchain.txt ../toolchain-${{ matrix.leg }}.txt
+          mkdir -p ../out
+          { b3sum .config vmlinux; find . -name '*.ko' | LC_ALL=C sort | xargs b3sum; } > ../out/kappa-${{ matrix.leg }}.txt
+          wc -l ../out/kappa-${{ matrix.leg }}.txt
+          head -3 ../out/kappa-${{ matrix.leg }}.txt
+          cp /toolchain.txt ../out/toolchain-${{ matrix.leg }}.txt
           # The 17 units of the machine, each a module in this build.
           for unit in crc32c_generic crc16 mbcache jbd2 ext4 virtio_mmio virtio_blk vsock \
             vmw_vsock_virtio_transport_common vmw_vsock_virtio_transport netfs 9pnet 9pnet_virtio 9p \
@@ -162,51 +181,56 @@ jobs:
         with:
           name: kappa-${{ matrix.leg }}
           path: |
-            kappa-${{ matrix.leg }}.txt
-            toolchain-${{ matrix.leg }}.txt
+            out/kappa-${{ matrix.leg }}.txt
+            out/toolchain-${{ matrix.leg }}.txt
       # What the lockstep runs load: the oracle's image, its 17 units, and two variants of the
       # watched unit built in this same tree. They stay in this workflow's cache.
       - name: The oracle and the watched unit's variants
-        if: matrix.leg == 'a'
+        if: matrix.leg == 'a' && steps.built.outputs.cache-hit != 'true'
         run: |
           set -eu
           export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
-          mkdir -p oracle/m oracle/variants
+          mkdir -p out/oracle/m out/oracle/variants
           cd linux
-          cp vmlinux System.map .config ../oracle/
+          cp vmlinux System.map .config ../out/oracle/
           for unit in crc32c_generic crc16 mbcache jbd2 ext4 virtio_mmio virtio_blk vsock \
             vmw_vsock_virtio_transport_common vmw_vsock_virtio_transport netfs 9pnet 9pnet_virtio 9p \
             failover net_failover virtio_net; do
-            cp "$(find . -name "$unit.ko")" ../oracle/m/
+            cp "$(find . -name "$unit.ko")" ../out/oracle/m/
           done
           # The same source, compiled again.
           touch lib/crc16.c
           make LLVM=1 lib/crc16.ko
-          cp lib/crc16.ko ../oracle/variants/crc16-rebuilt.ko
+          cp lib/crc16.ko ../out/oracle/variants/crc16-rebuilt.ko
           # The same source as other code: optimised less and without inlining. It answers the
           # same and takes a different number of instructions, which is what the harness's
           # normalisation has to hide.
           touch lib/crc16.c
           make LLVM=1 KCFLAGS='-O1 -fno-inline -fno-unroll-loops' lib/crc16.ko
-          cp lib/crc16.ko ../oracle/variants/crc16-othercode.ko
+          cp lib/crc16.ko ../out/oracle/variants/crc16-othercode.ko
           # A planted defect: one entry of the unit's table changed by one bit.
           cp lib/crc16.c /tmp/crc16.c
           test "$(grep -c 0xC0C1 lib/crc16.c)" = 1
           sed -i 's/0xC0C1/0xC0C0/' lib/crc16.c
           make LLVM=1 lib/crc16.ko
-          cp lib/crc16.ko ../oracle/variants/crc16-defect.ko
+          cp lib/crc16.ko ../out/oracle/variants/crc16-defect.ko
           cp /tmp/crc16.c lib/crc16.c
-          cd ..
+          cd ../out
           if cmp -s oracle/m/crc16.ko oracle/variants/crc16-othercode.ko; then echo "the other code is the same bytes"; exit 1; fi
           b3sum oracle/vmlinux oracle/m/crc16.ko oracle/variants/*.ko
           if cmp -s oracle/m/crc16.ko oracle/variants/crc16-rebuilt.ko; then echo "rebuilt unit: the same bytes"; else echo "rebuilt unit: other bytes"; fi
           if cmp -s oracle/m/crc16.ko oracle/variants/crc16-defect.ko; then echo "the planted defect changed no byte"; exit 1; fi
           du -sh oracle
+      - name: Read back from an earlier run of the same inputs
+        if: steps.built.outputs.cache-hit == 'true'
+        run: |
+          echo "not built again: these inputs were built by an earlier run"
+          cat out/kappa-${{ matrix.leg }}.txt | head -3
       - uses: actions/cache/save@v4
-        if: matrix.leg == 'a'
+        if: steps.built.outputs.cache-hit != 'true'
         with:
-          path: oracle
-          key: oracle-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out
+          key: oracle-${{ matrix.leg }}-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
 
   root:
     name: The distribution's root, unmodified
@@ -265,11 +289,19 @@ jobs:
           repository: ${{ vars.HOLOGRAM_REPOSITORY || format('{0}/Hologram', github.repository_owner) }}
           sparse-checkout: shell/machine/debian
           path: shell-repo
+      - uses: actions/download-artifact@v4
+        with:
+          name: configuration
+          path: configuration
       - uses: actions/cache/restore@v4
         with:
-          path: oracle
-          key: oracle-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out
+          key: oracle-a-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
           fail-on-cache-miss: true
+      - run: |
+          ln -s out/oracle oracle
+          sudo apt-get install -y -q b3sum
+          b3sum oracle/vmlinux
       - uses: actions/cache/restore@v4
         with:
           path: root/disk.img.zst
@@ -304,7 +336,8 @@ jobs:
           echo crc16 > initrd/m/watched
           echo crc16 > initrd/m/entries
           find initrd -exec touch -h -d @0 {} +
-          (cd initrd && find . | LC_ALL=C sort | cpio --quiet -o -H newc --reproducible --owner=0:0) > initrd.cpio
+          sudo chown -R 0:0 initrd
+          (cd initrd && find . | LC_ALL=C sort | sudo cpio --quiet -o -H newc --reproducible) > initrd.cpio
           b3sum initrd.cpio initrd/m/crc16.ko
       - name: Run
         run: |
@@ -382,6 +415,8 @@ jobs:
           merge-multiple: true
       - run: |
           set -eu
+          cd out 2>/dev/null || true
+          ls
           diff toolchain-a.txt toolchain-b.txt
           if diff kappa-a.txt kappa-b.txt > differences.txt; then
             echo "equal: $(wc -l < kappa-a.txt) files, vmlinux $(grep ' vmlinux$' kappa-a.txt)"
