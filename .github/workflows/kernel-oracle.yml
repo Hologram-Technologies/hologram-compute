@@ -620,13 +620,13 @@ jobs:
           set -u
           curl -fsSL --retry 5 -o check-config.sh "https://raw.githubusercontent.com/k3s-io/k3s/$K3S_COMMIT/contrib/util/check-config.sh"
           echo "$K3S_CHECK_SHA256  check-config.sh" | sha256sum -c -
-          bash check-config.sh out/oracle/.config > said.txt 2>&1
-          echo "exit $?"
+          bash check-config.sh out/oracle/.config > said.txt 2>&1 && status=0 || status=$?
+          echo "exit $status"
           sed 's/\x1b\[[0-9;]*m//g' said.txt > check.txt
           sed -n '/reading kernel config/,$p' check.txt
-          named=$(grep -c '^ *- CONFIG_[A-Z0-9_]*: ' check.txt)
-          missing=$(grep -c 'CONFIG_[A-Z0-9_]*: missing' check.txt)
-          failed=$(grep -c 'CONFIG_[A-Z0-9_]*: missing (fail)' check.txt)
+          named=$(grep -c '^ *- CONFIG_[A-Z0-9_]*: ' check.txt || true)
+          missing=$(grep -c 'CONFIG_[A-Z0-9_]*: missing' check.txt || true)
+          failed=$(grep -c 'CONFIG_[A-Z0-9_]*: missing (fail)' check.txt || true)
           echo "options the check names: $named; missing: $missing; of those it requires: $failed"
           grep 'CONFIG_[A-Z0-9_]*: missing' check.txt || true
           test "$named" -ge 50
