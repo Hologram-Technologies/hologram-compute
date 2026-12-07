@@ -42,6 +42,8 @@ env:
   PORT_BASE_TAG: v7.3.4
   PORT_BASE_COMMIT: 7595a62d45ee1a2297eafa5f2ef5d0a45142d84d
   STABLE_REPOSITORY: https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
+  # torvalds/linux v7.3, the tag the kernel track moves to with Alpine's linux-lts 7.3.7.
+  MOVE_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
   # linux-wasm/distro (MIT): musl and BusyBox for that kernel; it pins the same kernel commit.
   DISTRO_REPOSITORY: https://github.com/linux-wasm/distro.git
   DISTRO_COMMIT: 6adff72f69379a042272e50ccc5bd592cfbb6302
@@ -84,6 +86,19 @@ jobs:
             git diff --diff-filter=A --name-only "$PORT_BASE_COMMIT" "$PORT_COMMIT" -- . ':!arch/wasm' ':!tools/wasm'
             echo "files deleted: $(git diff --diff-filter=D --name-only "$PORT_BASE_COMMIT" "$PORT_COMMIT" | wc -l)"
           } | tee ../out/patch.txt
+          # The kernel track moves to v7.3 (Alpine's linux-lts line): how the port's diff applies there.
+          git fetch -q --depth 1 https://github.com/torvalds/linux.git "$MOVE_COMMIT"
+          git diff --binary "$PORT_BASE_COMMIT" "$PORT_COMMIT" > ../port.diff
+          git checkout -q "$MOVE_COMMIT"
+          {
+            echo "the same diff applied to v7.3 ($MOVE_COMMIT, torvalds/linux):"
+            if git apply --check ../port.diff 2>/dev/null; then echo "applies cleanly"; else
+              git apply --reject ../port.diff > /dev/null 2>&1 || true
+              echo "files with rejected hunks: $(find . -name '*.rej' | wc -l)"
+              echo "rejected hunks: $(cat $(find . -name '*.rej') /dev/null | grep -c '^@@' || true)"
+              find . -name '*.rej' | sort
+            fi
+          } | tee -a ../out/patch.txt
       - uses: actions/upload-artifact@v4
         with:
           name: wasm-patch
