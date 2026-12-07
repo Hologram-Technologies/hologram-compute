@@ -151,6 +151,10 @@ jobs:
           # the header's comment, and clang's DWARF 5 line table records an MD5 of each source file,
           # so without this msm.ko differs with the time of checkout. An input, not a patch.
           git ls-files -z | xargs -0 touch -h -d "@$(git log -1 --format=%ct)"
+          # Without .git the kernel's release is 6.12.0 for the oracle and for every unit built later in
+          # the kept tree (which has no .git); with it the oracle's is 6.12.0-gadc218676eef, the units'
+          # version magic does not match, and the kernel refuses them (run 47878729333).
+          rm -rf .git
       - name: Configure
         if: steps.built.outputs.cache-hit != 'true'
         run: |
