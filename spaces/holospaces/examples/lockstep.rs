@@ -182,7 +182,9 @@ fn main() {
                                 .expect("UNIT-TEXT size");
                             unit = Some((base, base + size));
                         }
-                        Some("UNIT-ENTRY") => entries.push(hex(words.next().expect("UNIT-ENTRY address"))),
+                        Some("UNIT-ENTRY") => {
+                            entries.push(hex(words.next().expect("UNIT-ENTRY address")))
+                        }
                         _ => {}
                     }
                 }

@@ -174,6 +174,12 @@ jobs:
           touch lib/crc16.c
           make LLVM=1 lib/crc16.ko
           cp lib/crc16.ko ../oracle/variants/crc16-rebuilt.ko
+          # The same source as other code: optimised less and without inlining. It answers the
+          # same and takes a different number of instructions, which is what the harness's
+          # normalisation has to hide.
+          touch lib/crc16.c
+          make LLVM=1 KCFLAGS='-O1 -fno-inline -fno-unroll-loops' lib/crc16.ko
+          cp lib/crc16.ko ../oracle/variants/crc16-othercode.ko
           # A planted defect: one entry of the unit's table changed by one bit.
           cp lib/crc16.c /tmp/crc16.c
           test "$(grep -c 0xC0C1 lib/crc16.c)" = 1
@@ -182,6 +188,7 @@ jobs:
           cp lib/crc16.ko ../oracle/variants/crc16-defect.ko
           cp /tmp/crc16.c lib/crc16.c
           cd ..
+          ! cmp -s oracle/m/crc16.ko oracle/variants/crc16-othercode.ko
           b3sum oracle/vmlinux oracle/m/crc16.ko oracle/variants/*.ko
           cmp oracle/m/crc16.ko oracle/variants/crc16-rebuilt.ko && echo "rebuilt unit: the same bytes"
           ! cmp -s oracle/m/crc16.ko oracle/variants/crc16-defect.ko
@@ -198,7 +205,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          repository: ${{ vars.HOLOGRAM_REPOSITORY || format('{0}/holospace', github.repository_owner) }}
+          repository: ${{ vars.HOLOGRAM_REPOSITORY || format('{0}/Hologram', github.repository_owner) }}
           sparse-checkout: shell/machine/debian
       - uses: actions/cache@v4
         id: root
@@ -238,13 +245,15 @@ jobs:
             unit: m/crc16.ko
           - run: rebuilt
             unit: variants/crc16-rebuilt.ko
+          - run: othercode
+            unit: variants/crc16-othercode.ko
           - run: defect
             unit: variants/crc16-defect.ko
     steps:
       - uses: actions/checkout@v6
       - uses: actions/checkout@v6
         with:
-          repository: ${{ vars.HOLOGRAM_REPOSITORY || format('{0}/holospace', github.repository_owner) }}
+          repository: ${{ vars.HOLOGRAM_REPOSITORY || format('{0}/Hologram', github.repository_owner) }}
           sparse-checkout: shell/machine/debian
           path: shell-repo
       - uses: actions/cache/restore@v4
@@ -334,17 +343,22 @@ jobs:
             request="0x09$(xxd -p -c 256 "runs/$1.record")$(xxd -p -c 256 "runs/$2.record")"
             npx --yes "prism-code@$PRISM_CODE" eval "$request" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["summary"]["answers"][0]["response"])'
           }
-          for run in baseline-1 baseline-2 rebuilt defect; do echo "== $run"; cat "runs/$run.trace"; done
-          twice=$(ask baseline-1 baseline-2); rebuilt=$(ask baseline-1 rebuilt); defect=$(ask baseline-1 defect)
+          for run in baseline-1 baseline-2 rebuilt othercode defect; do echo "== $run"; cat "runs/$run.trace"; done
+          twice=$(ask baseline-1 baseline-2); rebuilt=$(ask baseline-1 rebuilt); other=$(ask baseline-1 othercode); defect=$(ask baseline-1 defect)
           echo "baseline twice:        $twice"
           echo "baseline and rebuilt:  $rebuilt"
+          echo "baseline and other code: $other"
           echo "baseline and defect:   $defect"
+          grep -H '^unit-instructions ' runs/baseline-1.trace runs/othercode.trace
           calls=$(grep '^unit-calls ' runs/baseline-1.trace | cut -d' ' -f2)
           echo "calls into the unit on the baseline: $calls"
           test "$(grep '^stop ' runs/baseline-1.trace | cut -d' ' -f2)" = 1
           test "$calls" -gt 0
           test "$twice" = "lockstep equal"
           test "$rebuilt" = "lockstep equal"
+          test "$other" = "lockstep equal"
+          # The other code really is other code: it took a different number of instructions.
+          test "$(grep '^unit-instructions ' runs/baseline-1.trace)" != "$(grep '^unit-instructions ' runs/othercode.trace)"
           case "$defect" in "lockstep differs "*) ;; *) echo "the planted defect was not seen"; exit 1 ;; esac
 
   reproducible:
