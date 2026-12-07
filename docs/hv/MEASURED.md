@@ -130,32 +130,40 @@ not established.
 
 ### How much of the screen the guest flushes
 
-2026-12-07, the same machine and snapshot (Xorg 21.1.26, modesetting, "Damage tracking initialized", no shadow
-buffer), 2048 MiB, 4 vCPUs, `HV_SECCOMP=kill`, one run each, another machine running beside it. `hv screen
---measure` now prints two more lines per phase, from two counters the device keeps (`Display::work`): the pixels
-the guest flushed per frame and the pixels a look read from guest memory, each as a share of the screen.
+2026-12-07, the same image booted from its base (no snapshot woken), Xorg 21.1.26 on the modesetting driver
+("Damage tracking initialized", no shadow buffer), 2048 MiB, 4 vCPUs, `HV_SECCOMP=kill`, one run each. A second
+machine of the same size was running beside it on the same computer throughout. `hv screen --measure` now prints
+two more lines per phase, from two counters the device keeps (`Display::work`): the pixels the guest flushed per
+frame and the pixels a look read from guest memory, each as a share of the screen. The build that ran also printed
+one line for every transfer, flush and scanout command.
 
 | | 1920x1080 | 3840x2160 |
 |---|---|---|
 | Xfce's compositor off: typing, flushed per frame | 100% | 100% |
 | compositor off: typing, read per look | 100% | 100% |
-| compositor off: typing, look (median) | 1.2 ms | 4.1 ms |
+| compositor off: typing, look (median, p95) | 1.5 ms, 2.1 ms | 5.4 ms, 7.2 ms |
+| compositor off: key to the frame that shows it (median) | 6.8 ms | 3.8 ms |
 | compositor off: drag, flushed per frame | 100% | 100% |
-| compositor off: drag, guest frames a second | 275 | 174 |
-| compositor off: drag, look (median, p95) | 1.2 ms, 1.9 ms | 4.6 ms, 6.4 ms |
-| compositor off: drag, bytes per look (median) | 0.6 MB | 0.6 MB |
+| compositor off: drag, guest frames a second | 201 | 189 |
+| compositor off: drag, look (median, p95) | 1.6 ms, 2.4 ms | 4.8 ms, 5.6 ms |
+| compositor off: drag, bytes per look (median) | 1.2 MB | 0.6 MB |
 | compositor on: typing, flushed per frame | 100% | 100% |
+| compositor on: typing, look (median, p95) | 1.4 ms, 1.7 ms | 4.9 ms, 5.6 ms |
+| compositor on: key to the frame that shows it (median) | 5.5 ms | 7.2 ms |
 | compositor on: drag, flushed per frame | 100% | 100% |
-| compositor on: drag, guest frames a second | 210 | 144 |
-| compositor on: drag, look (median, p95) | 1.4 ms, 1.8 ms | 5.2 ms, 7.4 ms |
+| compositor on: drag, guest frames a second | 206 | 147 |
+| compositor on: drag, look (median, p95) | 1.5 ms, 2.0 ms | 5.1 ms, 6.4 ms |
 | compositor on: drag, bytes per look (median) | 1.2 MB | 1.0 MB |
 | screen rebuilt from the looks equals the screen | yes, every pixel | yes, every pixel |
 
 - **Xfce on X flushes the whole screen for every frame, as GNOME does**, with its compositor on or off. So every
   look still reads the whole screen once to compare its tiles; a typed letter costs the host the same read as a
   moved window.
-- **It is the guest's kernel that sends the whole screen.** A build that printed each command showed every
-  `TRANSFER_TO_HOST_2D` and every `RESOURCE_FLUSH` of the screen's buffer as `0 0 1920 1080`, 305 of 305.
+- **It is the guest's kernel that sends the whole screen, from the first frame after boot.** Every transfer and
+  every flush of the screen's buffer in the four runs covered the whole screen: 1082 of 1082 and 1122 of 1122 at
+  1920x1080, 1013 of 1013 and 821 of 821 at 3840x2160. The only smaller transfers were the 64 by 64 pointer
+  image. Each boot set the scanout four times; none of those was during typing or the drag in an earlier traced
+  run, so the guest was not switching between two buffers.
 - **The likely cause, read in the kernel's source and not confirmed by an experiment.** Xorg hands the kernel
   the rectangles it drew (`drmModeDirtyFB`). Linux's `virtio_gpu` sets `ignore_damage_clips` on the plane's state
   when the plane's framebuffer changes (`virtgpu_plane.c`), the next state is a copy of the last
@@ -163,16 +171,13 @@ the guest flushed per frame and the pixels a look read from guest memory, each a
   flag back. With it set, the damage helper answers with the whole plane. A kernel built with the flag cleared in
   the copy would show whether that is all of it.
 - **What a guest that flushed only its rectangles would save**: the read and the sums of the unchanged part, which
-  is nearly all of the 1.2 ms and 4.1 ms of a look while typing.
-- The drag figures differ from the table above because the runs differ (the window's size and path, the other
-  machine running beside this one); they are not a comparison of builds.
-- Found on the way, not fixed here and not diagnosed: some longer `--setup` commands (over about 255 characters)
-  did not return, while short ones did.
-- **A caution on these runs.** They woke a snapshot taken before the host computer restarted that day. Machines
-  woken from such snapshots were later seen to stall on input and to hang on reading the clock source. Typing and
-  the drag did run here and every rebuilt screen matched, but the frame rates and look times above are from that
-  machine and should be measured again on one booted from the base. That the whole screen is flushed is not
-  expected to depend on it; that too is not yet shown.
+  is nearly all of the 1.5 ms and 5 ms of a look while typing.
+- **These are not a comparison with the table above.** The runs differ: a boot here and a wake there, the
+  window's size and path, a second machine running beside this one, and a line printed per command.
+- An earlier set of these runs woke a snapshot taken before the host computer restarted that day; machines woken
+  from such snapshots were later seen to stall on input, so those figures are not given. They showed the same
+  100%. Some long `--setup` commands did not return on that machine; that is not diagnosed and was not tried on
+  this one.
 
 ## Windows (WHP)
 
