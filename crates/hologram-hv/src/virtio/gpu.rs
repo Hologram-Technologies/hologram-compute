@@ -330,6 +330,12 @@ impl Display {
             .is_ok_and(|(s, _)| !s.damage.is_empty())
     }
 
+    /// Where the guest has its pointer now, without a look.
+    #[must_use]
+    pub fn pointer(&self) -> Pointer {
+        self.0 .0.lock().map(|s| s.pointer).unwrap_or_default()
+    }
+
     /// The pointer's image: 64 by 64 pixels, B8G8R8A8.
     #[must_use]
     pub fn pointer_image(&self) -> Vec<u8> {

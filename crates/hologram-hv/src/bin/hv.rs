@@ -743,6 +743,46 @@ idle_guest_resident_bytes {guest}"
                 m.display().pointer_image().len()
             );
 
+            // Pointer delay: a position is sent, and the clock stops when the guest has moved its
+            // pointer (its cursor plane) from where it was. One at a time, 20 ms apart.
+            let d = m.display();
+            let (mut delay, mut lost) = (Vec::new(), 0usize);
+            for i in 0..250u32 {
+                let was = d.pointer();
+                // Never where it is: the two halves of the screen in turn, a new place each time.
+                let x = if i % 2 == 0 { 4000 } else { 20000 } + (i * 37 % 8000) as u16;
+                let y = 6000 + (i * 53 % 20000) as u16;
+                let t = Instant::now();
+                m.send_input(Input::Move { x, y });
+                loop {
+                    let now = d.pointer();
+                    if (now.x, now.y) != (was.x, was.y) {
+                        delay.push(t.elapsed().as_secs_f64() * 1e3);
+                        break;
+                    }
+                    if t.elapsed() > Duration::from_millis(500) {
+                        lost += 1;
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            println!(
+                "pointer_delay_samples {}
+pointer_delay_not_seen_in_500ms {lost}
+pointer_delay_ms_median {:.3}
+pointer_delay_ms_p95 {:.3}
+pointer_delay_ms_worst {:.3}",
+                delay.len(),
+                pick(&mut delay, 0.5),
+                pick(&mut delay, 0.95),
+                pick(&mut delay, 1.0),
+            );
+            while d.wait(Duration::from_millis(50)) {
+                canvas.apply(&m.look(false));
+            }
+
             // A window dragged on a circle: Super held, the left button down on the window.
             m.send_input(Input::Key {
                 code: 125,
