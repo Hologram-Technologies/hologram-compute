@@ -40,7 +40,7 @@ pub unsafe extern "C" fn crc16(crc: u16, buffer: *const u8, len: usize) -> u16 {
     let bytes = unsafe { core::slice::from_raw_parts(buffer, len) };
     let mut value = crc;
     for &byte in bytes {
-        value = model::f0(value, u16::from(byte)).answer();
+        value = model::run(value, u16::from(byte)).answer();
     }
     value
 }

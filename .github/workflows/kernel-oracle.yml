@@ -290,15 +290,47 @@ jobs:
           set -eu
           if [ ! -f lexlean.lock ]; then echo "::warning::no lexlean.lock is committed; locking here"; lexlean lock; fi
           lexlean check
-          lexlean build
-          lexlean verify
-          crate=$(find .lexlean -name '*.rust-core.rs' | LC_ALL=C sort)
-          test "$(echo "$crate" | grep -c .)" = 1
+          # The request names the root, the package and the target with the digest this LexLean
+          # registers for it. It states nothing about certification: that is the result's to say.
+          lexlean production targets > targets.json
+          head -c 600 targets.json; echo
+          python3 - <<'PY'
+          import json
+          doc = json.load(open("targets.json"))
+          found = []
+          def walk(node):
+              if isinstance(node, dict):
+                  if node.get("id") == "rust-core" and "digest" in node:
+                      found.append(node["digest"])
+                  for value in node.values():
+                      walk(value)
+              elif isinstance(node, list):
+                  for value in node:
+                      walk(value)
+          walk(doc)
+          assert len(set(found)) == 1, found
+          request = {"spec": "lexlean/production-request/2",
+                     "roots": [{"root": "KernelUnit.Crc16.byteStep",
+                                "package": {"name": "crc16_model", "version": "0.1.0"},
+                                "targets": [{"id": "rust-core", "digest": found[0]}]}]}
+          json.dump(request, open("request.json", "w"), separators=(",", ":"))
+          print(json.dumps(request))
+          PY
+          lexlean production build --request request.json
+          bundle=$(find .lexlean/production -mindepth 1 -maxdepth 1 -type d)
+          test "$(echo "$bundle" | grep -c .)" = 1
+          lexlean production verify-artifact "$bundle"
+          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(json.dumps(r, indent=1)[:6000])' "$bundle/result.json"
+          lib="$bundle/packages/rust-core/crc16_model/src/lib.rs"
           mkdir -p "$GITHUB_WORKSPACE/projected"
-          cp "$crate" "$GITHUB_WORKSPACE/projected/crc16_model.rs"
-          sha256sum "$GITHUB_WORKSPACE/projected/crc16_model.rs"
+          cp "$lib" "$GITHUB_WORKSPACE/projected/crc16_model.rs"
+          cp "$bundle/result.json" "$GITHUB_WORKSPACE/projected/result.json"
+          cp lexlean.lock "$GITHUB_WORKSPACE/projected/lexlean.lock"
+          sha256sum "$GITHUB_WORKSPACE/projected/"*
+          wc -l "$GITHUB_WORKSPACE/projected/crc16_model.rs"
           grep -n 'forbid(unsafe_code)' "$GITHUB_WORKSPACE/projected/crc16_model.rs"
-          sed -n '/^pub fn f0/,$p' "$GITHUB_WORKSPACE/projected/crc16_model.rs"
+          echo "--- the export"
+          grep -n -A12 'pub fn run' "$GITHUB_WORKSPACE/projected/crc16_model.rs"
       # The projected model is the model's own text in another notation: not kernel code.
       - uses: actions/upload-artifact@v4
         with:
