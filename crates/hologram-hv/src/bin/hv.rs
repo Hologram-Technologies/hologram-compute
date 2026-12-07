@@ -495,6 +495,7 @@ mod screen {
         canvas.apply(&first);
         let (mut bytes, mut copy, mut done) = (Vec::new(), Vec::new(), Vec::new());
         let (mut frames, mut total) = (first.frames, 0u64);
+        let (flushed0, read0) = d.work();
         let t0 = Instant::now();
         while t0.elapsed().as_secs_f64() < secs {
             act(m, t0.elapsed().as_secs_f64());
@@ -528,6 +529,16 @@ mod screen {
             pick(&mut copy, 0.95),
             pick(&mut done, 0.5),
             pick(&mut done, 0.95),
+        );
+        // Of the screen, how much the guest flushed for a frame and how much a look read.
+        let (flushed, read) = d.work();
+        let screen = (f64::from(first.width) * f64::from(first.height)).max(1.0);
+        let per = |px: u64, n: u64| px as f64 / n.max(1) as f64 / screen * 100.0;
+        println!(
+            "{name}_flushed_percent_of_screen_per_frame {:.2}
+{name}_read_percent_of_screen_per_look {:.2}",
+            per(flushed - flushed0, frames - first.frames),
+            per(read - read0, copy.len() as u64),
         );
     }
 

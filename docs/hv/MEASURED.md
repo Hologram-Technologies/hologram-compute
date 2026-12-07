@@ -128,6 +128,46 @@ Not exact once: at 3840x2160 on this run the screen rebuilt from the looks diffe
 the drag ends, and something the guest drew between the last look and the whole look would show this way; that is
 not established.
 
+### How much of the screen the guest flushes
+
+2026-12-07, the same machine and snapshot (Xorg 21.1.26, modesetting, "Damage tracking initialized", no shadow
+buffer), 2048 MiB, 4 vCPUs, `HV_SECCOMP=kill`, one run each, another machine running beside it. `hv screen
+--measure` now prints two more lines per phase, from two counters the device keeps (`Display::work`): the pixels
+the guest flushed per frame and the pixels a look read from guest memory, each as a share of the screen.
+
+| | 1920x1080 | 3840x2160 |
+|---|---|---|
+| Xfce's compositor off: typing, flushed per frame | 100% | 100% |
+| compositor off: typing, read per look | 100% | 100% |
+| compositor off: typing, look (median) | 1.2 ms | 4.1 ms |
+| compositor off: drag, flushed per frame | 100% | 100% |
+| compositor off: drag, guest frames a second | 275 | 174 |
+| compositor off: drag, look (median, p95) | 1.2 ms, 1.9 ms | 4.6 ms, 6.4 ms |
+| compositor off: drag, bytes per look (median) | 0.6 MB | 0.6 MB |
+| compositor on: typing, flushed per frame | 100% | 100% |
+| compositor on: drag, flushed per frame | 100% | 100% |
+| compositor on: drag, guest frames a second | 210 | 144 |
+| compositor on: drag, look (median, p95) | 1.4 ms, 1.8 ms | 5.2 ms, 7.4 ms |
+| compositor on: drag, bytes per look (median) | 1.2 MB | 1.0 MB |
+| screen rebuilt from the looks equals the screen | yes, every pixel | yes, every pixel |
+
+- **Xfce on X flushes the whole screen for every frame, as GNOME does**, with its compositor on or off. So every
+  look still reads the whole screen once to compare its tiles; a typed letter costs the host the same read as a
+  moved window.
+- **It is the guest's kernel that sends the whole screen.** A build that printed each command showed every
+  `TRANSFER_TO_HOST_2D` and every `RESOURCE_FLUSH` of the screen's buffer as `0 0 1920 1080`, 305 of 305.
+- **The likely cause, read in the kernel's source and not confirmed by an experiment.** Xorg hands the kernel
+  the rectangles it drew (`drmModeDirtyFB`). Linux's `virtio_gpu` sets `ignore_damage_clips` on the plane's state
+  when the plane's framebuffer changes (`virtgpu_plane.c`), the next state is a copy of the last
+  (`__drm_atomic_helper_plane_duplicate_state`), and nothing found in v6.12, v6.18 or the current tree sets the
+  flag back. With it set, the damage helper answers with the whole plane. A kernel built with the flag cleared in
+  the copy would show whether that is all of it.
+- **What a guest that flushed only its rectangles would save**: the read and the sums of the unchanged part, which
+  is nearly all of the 1.2 ms and 4.1 ms of a look while typing.
+- The drag figures differ from the table above because the runs differ (the window's size and path, the other
+  machine running beside this one); they are not a comparison of builds.
+- Found on the way, not fixed here: a `--setup` command longer than about 255 characters did not return.
+
 ## Windows (WHP)
 
 2026-12-07, the same desktop, Windows 11 itself: `hv.exe` is a Windows program that runs the machine through the Windows Hypervisor Platform. WSL2 takes no part. The same pinned kernel, agent, modules and disks as above; the KVM column was measured again the same day, inside WSL2, from the same source.
