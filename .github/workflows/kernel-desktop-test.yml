@@ -1,0 +1,123 @@
+name: Kernel for the desktop's frame test
+
+# One test build, asked for by the owner: the original Linux kernel at v7.4-rc6, unpatched, with
+# Alpine 3.25's virt configuration, to try whether its virtio-gpu sends only the changed part of the
+# screen. Nothing of the kernel is committed here and nothing built is published: the source is
+# fetched by commit, and what is built stays in this workflow's cache.
+run-name: "Kernel for the desktop's frame test · ${{ github.sha }}"
+
+on:
+  push:
+    branches: ["desktop/kernel-frame-test"]
+    paths:
+      - ".github/workflows/kernel-desktop-test.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-desktop-test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # torvalds/linux at the tag v7.4-rc6, unpatched.
+  LINUX_COMMIT: 292ac9b693fa0ccb541abb54c60a8507507ce364
+  # Alpine's small (virt) kernel configuration, the same bytes the kernel oracle starts from.
+  APORTS_COMMIT: 7ba5de4f8939d233176ea71e74de166f78c13dcd
+  ALPINE_CONFIG_SHA256: 76cbddcb8ea40f95f7f64971d855c4cc40c6e15441c146a68cbe63ef8485fdd4
+  # Debian's archive at one instant: the toolchain's packages are exactly these.
+  DEBIAN_SNAPSHOT: 20261201T000000Z
+  RECIPE: "1"
+
+jobs:
+  build:
+    name: Build v7.4-rc6 with Alpine's virt configuration
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 180
+    steps:
+      - name: Debian's archive at one instant
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            gcc libc6-dev make flex bison bc libelf-dev libssl-dev openssl cpio kmod git ca-certificates \
+            python3 perl xz-utils gzip zstd tar curl dwarves
+          gcc --version | head -1
+      - uses: actions/cache/restore@v4
+        id: built
+        with:
+          path: out
+          key: desktop-kernel-${{ env.RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.ALPINE_CONFIG_SHA256 }}-${{ env.DEBIAN_SNAPSHOT }}
+      - name: Fetch the kernel by commit
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          mkdir linux && cd linux
+          git init -q
+          git fetch -q --depth 1 https://github.com/torvalds/linux.git "$LINUX_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$LINUX_COMMIT"
+          test "$(git status --porcelain | wc -l)" = 0
+          # Built outside git, so the release carries no hash or "+": it is the tag's own name.
+          rm -rf .git
+          sed -n '2,5p' Makefile
+      - name: The change under test is in this tree
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          cd linux
+          # The flag is assigned on every check, so it clears when the framebuffer has not changed.
+          grep -n -A1 'new_plane_state->ignore_damage_clips =' drivers/gpu/drm/virtio/virtgpu_plane.c
+          grep -A1 'new_plane_state->ignore_damage_clips =' drivers/gpu/drm/virtio/virtgpu_plane.c | grep -q 'bo->dumb;'
+          if grep -q 'ignore_damage_clips = true' drivers/gpu/drm/virtio/virtgpu_plane.c; then echo 'the old set-only line is still here'; exit 1; fi
+      - name: Configure
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          cd linux
+          curl -fsSL --retry 5 -o .config "https://raw.githubusercontent.com/alpinelinux/aports/$APORTS_COMMIT/main/linux-lts/virt.x86_64.config"
+          echo "$ALPINE_CONFIG_SHA256  .config" | sha256sum -c -
+          cp .config ../alpine-virt.config
+          make LOCALVERSION= olddefconfig
+          # What the desktop's machine needs, as Alpine's configuration leaves it. None is forced on.
+          bad=0
+          for option in PVH DRM_VIRTIO_GPU VIRTIO_INPUT VIRTIO_BLK VIRTIO_NET VIRTIO_FS VSOCKETS VIRTIO_VSOCKETS VIRTIO_PCI VIRTIO_MMIO EXT4_FS; do
+            line="$(grep "^CONFIG_$option=" .config || true)"
+            echo "${line:-CONFIG_$option is not set}"
+            case "$line" in *=y|*=m) ;; *) [ "$option" = VIRTIO_MMIO ] || bad=1 ;; esac
+          done
+          grep -E '^CONFIG_(MODULE_COMPRESS|MODULE_SIG|KERNEL_GZIP|KERNEL_ZSTD|MODULE_DECOMPRESS|DEBUG_INFO_BTF)' .config || true
+          test "$bad" = 0
+      - name: Build
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          cd linux
+          export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=desktop-test KBUILD_BUILD_VERSION=1
+          make LOCALVERSION= -j"$(nproc)" bzImage modules
+          make -s LOCALVERSION= kernelrelease | tee ../release.txt
+          mkdir -p ../out
+          make -s LOCALVERSION= INSTALL_MOD_PATH="$PWD/../staging" INSTALL_MOD_STRIP=1 modules_install
+          cp arch/x86/boot/bzImage "../out/vmlinuz-$(cat ../release.txt)"
+          cp .config "../out/config-$(cat ../release.txt)"
+          cp ../release.txt ../out/release.txt
+          rm -f ../staging/lib/modules/*/build ../staging/lib/modules/*/source
+          tar --sort=name --mtime='1970-01-01 00:00:00Z' --owner=0 --group=0 --numeric-owner -C ../staging -cf "../out/modules-$(cat ../release.txt).tar" lib/modules
+      - name: What was built
+        run: |
+          set -eu
+          cd out
+          cat release.txt
+          ls -l
+          sha256sum vmlinuz-* modules-*.tar config-* | tee SHA256SUMS
+          tar -tf modules-*.tar | grep -E 'virtio|vsock|drm' | head -60
+          tar -tf modules-*.tar | grep -cE '\.ko'
+          grep -E '^CONFIG_(PVH|DRM_VIRTIO_GPU|VIRTIO_INPUT|VIRTIO_BLK|VIRTIO_NET|VIRTIO_FS|VSOCKETS|VIRTIO_VSOCKETS|VIRTIO_PCI|EXT4_FS)=' config-*
+      - uses: actions/cache/save@v4
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          path: out
+          key: desktop-kernel-${{ env.RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.ALPINE_CONFIG_SHA256 }}-${{ env.DEBIAN_SNAPSHOT }}
