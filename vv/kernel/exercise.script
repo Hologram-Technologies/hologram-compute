@@ -1,4 +1,6 @@
 # Boot the distribution on the kernel under test, exercise the watched unit, power off.
+# A marker is typed as MADE-""$? so that the terminal's echo of the line is not the marker;
+# the marker expected is the one a command that succeeded prints.
 expect UNIT-DESCRIBED
 probe
 send go
@@ -6,14 +8,14 @@ expect login:
 send root
 expect :~#
 send mke2fs -q -t ext4 -O ^metadata_csum,uninit_bg -U 0f0e0d0c-0b0a-4908-8706-050403020101 -E hash_seed=0f0e0d0c-0b0a-4908-8706-050403020101 /root/unit.img 32M; echo MADE-""$?
-expect MADE-
+expect MADE-0
 send mkdir -p /mnt/u; mount -o loop /root/unit.img /mnt/u; echo MOUNTED-""$?
-expect MOUNTED-
+expect MOUNTED-0
 send cp -a /usr/share/common-licenses /etc /mnt/u/ ; sync; ls /mnt/u | wc -l; umount /mnt/u; echo WROTE-""$?
-expect WROTE-
+expect WROTE-0
 send e2fsck -fn /root/unit.img; echo CHECKED-""$?
-expect CHECKED-
-send sha256sum /root/unit.img; systemctl is-system-running; echo EXERCISED-""$?
-expect EXERCISED-
+expect CHECKED-0
+send sha256sum /root/unit.img; systemctl is-system-running; echo EXERCISED-""done
+expect EXERCISED-done
 send systemctl poweroff
 halt
