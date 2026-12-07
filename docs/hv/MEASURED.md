@@ -166,7 +166,13 @@ the guest flushed per frame and the pixels a look read from guest memory, each a
   is nearly all of the 1.2 ms and 4.1 ms of a look while typing.
 - The drag figures differ from the table above because the runs differ (the window's size and path, the other
   machine running beside this one); they are not a comparison of builds.
-- Found on the way, not fixed here: a `--setup` command longer than about 255 characters did not return.
+- Found on the way, not fixed here and not diagnosed: some longer `--setup` commands (over about 255 characters)
+  did not return, while short ones did.
+- **A caution on these runs.** They woke a snapshot taken before the host computer restarted that day. Machines
+  woken from such snapshots were later seen to stall on input and to hang on reading the clock source. Typing and
+  the drag did run here and every rebuilt screen matched, but the frame rates and look times above are from that
+  machine and should be measured again on one booted from the base. That the whole screen is flushed is not
+  expected to depend on it; that too is not yet shown.
 
 ## Windows (WHP)
 
