@@ -293,6 +293,18 @@ impl<E: Engine> Machine for NativeMachine<E> {
         Ok(self.awake()?.look(whole))
     }
 
+    fn look_tiles(
+        &mut self,
+        window: Window,
+        whole: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<Frame, MachineError> {
+        if self.life.check(window, Call::Look)? == Answer::WakeFirst {
+            self.wake(window, None)?;
+        }
+        Ok(self.awake()?.look_tiles(whole, out))
+    }
+
     fn pointer_image(&mut self, window: Window) -> Result<Vec<u8>, MachineError> {
         if self.life.check(window, Call::Look)? == Answer::WakeFirst {
             self.wake(window, None)?;

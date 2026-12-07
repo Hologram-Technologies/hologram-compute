@@ -984,6 +984,12 @@ impl KvmMachine {
         self.display.look(&*self.bus.ram, whole)
     }
 
+    /// [`KvmMachine::look`] as tiles in a buffer the caller keeps (see [`Display::look_tiles`]).
+    #[must_use]
+    pub fn look_tiles(&self, whole: bool, out: &mut Vec<u8>) -> Frame {
+        self.display.look_tiles(&*self.bus.ram, whole, out)
+    }
+
     /// Offer the guest a screen of another size, and tell it now.
     pub fn resize(&self, width: u32, height: u32) {
         self.display.resize(width, height);
@@ -1278,6 +1284,9 @@ impl crate::machine::Engine for KvmMachine {
     }
     fn look(&self, whole: bool) -> Frame {
         KvmMachine::look(self, whole)
+    }
+    fn look_tiles(&self, whole: bool, out: &mut Vec<u8>) -> Frame {
+        KvmMachine::look_tiles(self, whole, out)
     }
     fn resize(&self, width: u32, height: u32) {
         KvmMachine::resize(self, width, height);

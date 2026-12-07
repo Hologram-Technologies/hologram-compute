@@ -728,6 +728,86 @@ idle_guest_resident_bytes {guest}"
             );
             save(png_prefix, "typed", &canvas);
 
+            // How long a key takes to reach the screen: one key at a time, the screen quiet
+            // before each. `key_to_frame` ends when the guest has finished the frame that shows
+            // it (the guest's part: the key delivered, the program drawing, the flush);
+            // `key_to_rects` ends when the look has returned its pixels (the monitor's part
+            // added).
+            let d = m.display();
+            let (mut to_frame, mut to_rects) = (Vec::new(), Vec::new());
+            let tries = 40usize;
+            for i in 0..tries {
+                settle(
+                    m,
+                    &mut canvas,
+                    Duration::from_millis(150),
+                    Duration::from_secs(2),
+                );
+                let code = keys[i % keys.len()];
+                let t = Instant::now();
+                m.send_input(Input::Key { code, down: true });
+                while t.elapsed() < Duration::from_millis(500) {
+                    if !d.wait(Duration::from_millis(1)) {
+                        continue;
+                    }
+                    let before = t.elapsed();
+                    let f = m.look(false);
+                    let now = t.elapsed();
+                    if f.rects.is_empty() {
+                        continue;
+                    }
+                    canvas.apply(&f);
+                    let flushed = before.saturating_sub(f.waited.unwrap_or_default());
+                    to_frame.push(flushed.as_secs_f64() * 1e3);
+                    to_rects.push(now.as_secs_f64() * 1e3);
+                    break;
+                }
+                m.send_input(Input::Key { code, down: false });
+            }
+            println!(
+                "key_seen {} of {tries}
+key_to_frame_ms_median {:.3}
+key_to_frame_ms_p95 {:.3}
+key_to_rects_ms_median {:.3}
+key_to_rects_ms_p95 {:.3}",
+                to_rects.len(),
+                pick(&mut to_frame, 0.5),
+                pick(&mut to_frame, 0.95),
+                pick(&mut to_rects, 0.5),
+                pick(&mut to_rects, 0.95),
+            );
+            // The same looks as tiles in one buffer kept across looks: what a look costs then.
+            let mut tiles = Vec::new();
+            let (mut cost, mut held) = (Vec::new(), 0usize);
+            for i in 0..tries {
+                let code = keys[i % keys.len()];
+                m.send_input(Input::Key { code, down: true });
+                m.send_input(Input::Key { code, down: false });
+                let t = Instant::now();
+                while t.elapsed() < Duration::from_millis(200) {
+                    if !d.wait(Duration::from_millis(1)) {
+                        continue;
+                    }
+                    let c = Instant::now();
+                    let _ = m.look_tiles(false, &mut tiles);
+                    if !tiles.is_empty() {
+                        cost.push(c.elapsed().as_secs_f64() * 1e3);
+                        held = held.max(tiles.capacity());
+                    }
+                }
+            }
+            println!(
+                "tiles_looks {}
+tiles_look_ms_median {:.3}
+tiles_look_ms_p95 {:.3}
+tiles_buffer_bytes {held}",
+                cost.len(),
+                pick(&mut cost, 0.5),
+                pick(&mut cost, 0.95),
+            );
+            // The canvas missed those looks: take the screen whole again.
+            canvas.apply(&m.look(true));
+
             // The pointer on a circle, a position every 8 ms.
             let at = |t: f64, r: f64| {
                 let (x, y) = (
