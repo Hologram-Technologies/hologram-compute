@@ -28,7 +28,8 @@ env:
   # Alpine, by version and by the bytes of its mini root file system.
   ALPINE_VERSION: "3.25.0"
   ALPINE_MINIROOTFS_SHA256: 2ca566adec81d9e0002c2a50366c3a139236bfc9b5763165fd02809613bab568
-  # Alpine's small (virt) kernel configuration: aports by commit, the file by its bytes.
+  # Alpine's small (virt) kernel configuration: aports by commit, the file by its bytes. Read from
+  # Alpine's mirror of aports on GitHub: Alpine's own GitLab refuses the runners.
   APORTS_COMMIT: 7ba5de4f8939d233176ea71e74de166f78c13dcd
   ALPINE_CONFIG_SHA256: 76cbddcb8ea40f95f7f64971d855c4cc40c6e15441c146a68cbe63ef8485fdd4
   # Debian's archive at one instant: the toolchain's packages are exactly these.
@@ -90,7 +91,7 @@ jobs:
       - name: Alpine's virt configuration, by its bytes
         run: |
           set -eu
-          curl -fsSL --retry 5 -o alpine-virt.config "https://gitlab.alpinelinux.org/alpine/aports/-/raw/$APORTS_COMMIT/main/linux-lts/virt.x86_64.config"
+          curl -fsSL --retry 5 -o alpine-virt.config "https://raw.githubusercontent.com/alpinelinux/aports/$APORTS_COMMIT/main/linux-lts/virt.x86_64.config"
           echo "$ALPINE_CONFIG_SHA256  alpine-virt.config" | sha256sum -c -
       - uses: actions/upload-artifact@v4
         with:
