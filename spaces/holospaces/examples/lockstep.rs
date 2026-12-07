@@ -20,10 +20,12 @@
 //!
 //! The script is lines of `expect TEXT` (run until the console shows TEXT after
 //! the last match), `send TEXT` (type TEXT and a newline), `halt` (run until
-//! the machine powers off), `stop` (end the run here) and `probe` (watch the
-//! unit the guest has just described on its console). The script is read
-//! between slices of `--slice` clock steps, so a line is typed at the same
-//! guest time in every run.
+//! the machine powers off), `stop` (end the run here), `hold` (hold the guest's
+//! clocks still: the watched unit is about to be loaded) and `probe` (wait for
+//! the guest to come to rest, watch the unit it has just described on its
+//! console, and let the clocks run). The script is read between slices of
+//! `--slice` clock steps, so a line is typed at the same guest time in every
+//! run.
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -128,6 +130,7 @@ fn main() {
     let mut spent = 0u64;
     let mut stop = Halt::OutOfBudget;
     let mut ended = false;
+    let mut failed = false; // the script could not be followed to its end
     'script: for line in script.lines() {
         let line = line.trim_end_matches('\r');
         if line.is_empty() || line.starts_with('#') {
@@ -148,6 +151,7 @@ fn main() {
                 }
                 if spent >= a.budget {
                     eprintln!("lockstep: out of budget waiting at `{line}`");
+                    failed = true;
                     break 'script;
                 }
                 let halt = cpu.run(a.slice);
@@ -157,6 +161,7 @@ fn main() {
                     ended = true;
                     if verb == "expect" {
                         eprintln!("lockstep: the machine stopped ({halt:?}) waiting at `{line}`");
+                        failed = true;
                     }
                     break 'script;
                 }
@@ -165,9 +170,39 @@ fn main() {
                 ended = true;
                 break 'script;
             }
+            "hold" => cpu.hold_clock(true),
             // The guest has said where the unit is: `UNIT-TEXT base size` and one
             // `UNIT-ENTRY address` for each entry point. Watch it from here on.
             "probe" => {
+                // With the clocks held, first let the guest come to rest: it has
+                // printed its last line and waits for input. At rest means the
+                // idle loop comes round to its halt again and again with nothing
+                // in between, which is the same state whatever the unit's load
+                // cost. Only then do the clocks run again.
+                if cpu.clock_is_held() {
+                    let before = cpu.insns();
+                    let mut rounds = 0u32;
+                    let mut turns = 0u64;
+                    while rounds < 64 {
+                        let at = cpu.insns();
+                        let (halt, idle) = cpu.run_until_idle(a.slice);
+                        turns += 1;
+                        if halt != Halt::OutOfBudget || turns > 100_000 {
+                            eprintln!("lockstep: the guest did not come to rest ({halt:?})");
+                            failed = true;
+                            break 'script;
+                        }
+                        rounds = if idle && cpu.insns() - at < 20_000 {
+                            rounds + 1
+                        } else {
+                            0
+                        };
+                    }
+                    eprintln!(
+                        "lockstep: at rest after {} held instructions",
+                        cpu.insns() - before
+                    );
+                }
                 let text = String::from_utf8_lossy(cpu.console()).into_owned();
                 let mut unit = None;
                 let mut entries = Vec::new();
@@ -188,10 +223,14 @@ fn main() {
                         _ => {}
                     }
                 }
-                let (lo, hi) = unit.expect("the guest printed no UNIT-TEXT line");
-                assert!(lo != 0, "the guest hid the unit's address");
+                let Some((lo, hi)) = unit.filter(|&(lo, _)| lo != 0) else {
+                    eprintln!("lockstep: the guest did not say where the unit is");
+                    failed = true;
+                    break 'script;
+                };
                 eprintln!("lockstep: probing {lo:#x}..{hi:#x}, entries {entries:x?}");
                 cpu.probe_unit(lo..hi, &entries, 1 << 16);
+                cpu.hold_clock(false);
             }
             other => panic!("unknown script verb {other}"),
         }
@@ -283,4 +322,9 @@ fn main() {
     write(".calls", calls.as_bytes());
     write(".coverage", coverage.as_bytes());
     print!("{summary}");
+    // A run whose script was not followed is not a trace to compare: say so with the exit code,
+    // after the console has been written for whoever reads why.
+    if failed {
+        std::process::exit(1);
+    }
 }

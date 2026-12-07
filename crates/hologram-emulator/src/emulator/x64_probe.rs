@@ -7,9 +7,13 @@
 //! change anything else by how long it takes. So while the instruction pointer
 //! is inside the unit's code, the guest's clocks stand still: the unit runs in
 //! no guest time, whatever its instruction count, and everything outside it
-//! sees the same time on both machines. That is the whole normalisation, and
-//! it hides exactly two things: how many instructions the unit ran, and at
-//! which of them an interrupt that was already pending was taken.
+//! sees the same time on both machines. The kernel's work of loading the unit
+//! depends on the unit's shape too (its sections, symbols and relocations), so
+//! the run holds the clocks from before the load until the guest is at rest
+//! after it ([`Cpu::hold_clock`]). That is the whole normalisation, and it
+//! hides exactly three things: how many instructions the unit ran, how many
+//! the kernel ran to load it, and at which of them an interrupt that was
+//! already pending was taken.
 //!
 //! The same probe records every call into the unit's entry points (its
 //! arguments, the bytes its second argument points at, its result) and which
@@ -86,6 +90,20 @@ impl Cpu {
     #[must_use]
     pub fn unit_steps(&self) -> u64 {
         self.probe.as_ref().map_or(0, |p| p.steps)
+    }
+
+    /// Hold the guest's clocks still, or let them run again. While they are
+    /// held every instruction takes no guest time and no timer fires; a halt
+    /// returns at once. A lockstep run holds them across the load of the unit
+    /// it watches.
+    pub fn hold_clock(&mut self, held: bool) {
+        self.clock_held = held;
+    }
+
+    /// Whether the guest's clocks are held.
+    #[must_use]
+    pub fn clock_is_held(&self) -> bool {
+        self.clock_held
     }
 
     /// Keep a record of every `virtio-blk` request from here on.

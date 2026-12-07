@@ -1,6 +1,9 @@
 # Boot the distribution on the kernel under test, exercise the watched unit, power off.
 # A marker is typed as MADE-""$? so that the terminal's echo of the line is not the marker;
 # the marker expected is the one a command that succeeded prints.
+expect UNIT-LOADING
+hold
+send go
 expect UNIT-DESCRIBED
 probe
 send go

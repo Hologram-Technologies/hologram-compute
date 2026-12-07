@@ -6,16 +6,24 @@
 /bin/busybox mount -t proc proc /proc
 /bin/busybox mount -t sysfs sysfs /sys
 /bin/busybox mount -t devtmpfs dev /dev
-for unit in $(/bin/busybox cat /m/order); do
-  /bin/busybox insmod "/m/$unit.ko" || echo "UNIT-FAILED $unit"
-done
 watched=$(/bin/busybox cat /m/watched)
-/bin/busybox awk -v u="$watched" '$1 == u { print "UNIT-TEXT " $6 " " $2 }' /proc/modules
-for entry in $(/bin/busybox cat /m/entries); do
-  /bin/busybox awk -v e="$entry" -v u="[$watched]" '$3 == e && $4 == u { print "UNIT-ENTRY 0x" $1 }' /proc/kallsyms
+for unit in $(/bin/busybox cat /m/order); do
+  if [ "$unit" = "$watched" ]; then
+    # The run holds the clocks from here until it has been told where the unit is: what the
+    # kernel does to load a unit depends on the unit's shape, and must cost no guest time.
+    echo UNIT-LOADING
+    read go < /dev/console
+    /bin/busybox insmod "/m/$unit.ko" || echo "UNIT-FAILED $unit"
+    /bin/busybox awk -v u="$watched" '$1 == u { print "UNIT-TEXT " $6 " " $2 }' /proc/modules
+    for entry in $(/bin/busybox cat /m/entries); do
+      /bin/busybox awk -v e="$entry" -v u="[$watched]" '$3 == e && $4 == u { print "UNIT-ENTRY 0x" $1 }' /proc/kallsyms
+    done
+    echo UNIT-DESCRIBED
+    read go < /dev/console
+  else
+    /bin/busybox insmod "/m/$unit.ko" || echo "UNIT-FAILED $unit"
+  fi
 done
-echo UNIT-DESCRIBED
-read go < /dev/console
 until [ -b /dev/vda ]; do /bin/busybox sleep 0.05; done
 /bin/busybox mount -t ext4 /dev/vda /newroot
 /bin/busybox umount /proc /sys

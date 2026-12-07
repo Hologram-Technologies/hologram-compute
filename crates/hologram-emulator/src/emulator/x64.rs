@@ -1224,6 +1224,8 @@ pub struct Cpu {
     probe: Option<Box<probe::UnitProbe>>,
     /// Every `virtio-blk` request answered, when a lockstep run asked for them.
     blk_trace: Option<Vec<BlkRecord>>,
+    /// A lockstep run is holding the guest's clocks still (`x64_probe.rs`).
+    clock_held: bool,
     /// Delivered-interrupt histogram, indexed by vector — a dev differential
     /// against qemu's `-d int` (e.g. v=0xec LAPIC timer, v=0x24 COM1/IRQ4, v=0x0e
     /// `#PF`). A starved timer count means the scheduler is not ticking.
@@ -1499,6 +1501,7 @@ impl Cpu {
             insns: 0,
             probe: None,
             blk_trace: None,
+            clock_held: false,
             int_counts: Box::new([0; 256]),
             mmu_stats: MmuStats::default(),
             dr: [0; 8],
@@ -2351,7 +2354,10 @@ impl Cpu {
     /// Run up to `max_steps` instructions; returns why it stopped.
     pub fn run(&mut self, max_steps: u64) -> Halt {
         let mut i = 0u64;
-        while i < max_steps {
+        // Steps run while a lockstep run holds the clocks: they take no guest
+        // time, so they are counted apart, only to give the caller its turn.
+        let mut held = 0u64;
+        while i < max_steps && held < max_steps {
             #[cfg(feature = "cc44-trace")]
             if i & 0x3ff_ffff == 0 {
                 use std::io::Write as _;
@@ -2378,8 +2384,10 @@ impl Cpu {
             //
             // A probed unit's instructions take no guest time and none of this
             // run's budget (`x64_probe.rs`): the clocks stand still for them.
+            // The same holds for every instruction while the clocks are held.
             let in_unit = self.probe.is_some() && self.probe_step();
-            if !in_unit {
+            let still = in_unit || self.clock_held;
+            if !still {
                 self.sys_tick();
             }
             if self.sys.as_ref().is_some_and(|s| s.halted) {
@@ -2458,7 +2466,7 @@ impl Cpu {
             // After a quiet instruction that followed an interrupt check, nothing
             // the checks above look at has changed: the stretch of quiet
             // instructions that follows runs without them.
-            let stretch = if quiet && looked && self.probe.is_none() {
+            let stretch = if quiet && looked && self.probe.is_none() && !self.clock_held {
                 match self.run_quiet(i + 1, max_steps) {
                     Ok(n) => n,
                     Err(h) => return h,
@@ -2500,7 +2508,8 @@ impl Cpu {
                 );
                 panic!("[cc44-trace] control transferred to low memory (rip<0x1000)");
             }
-            i += u64::from(!in_unit) + stretch;
+            i += u64::from(!still) + stretch;
+            held += u64::from(self.clock_held);
             // Only under `run_until_idle`: the guest has nothing to do until
             // time passes or input arrives, so this run ends here.
             if self.idle_hit {
@@ -4441,7 +4450,12 @@ impl Cpu {
                 if self.stop_on_idle && !self.input_waiting() {
                     self.idle_hit = true;
                 }
-                self.idle_until_interrupt();
+                // With the clocks held no time passes for the halt to wait
+                // through: it returns at once, as a halt may, and the idle
+                // loop comes round to it again.
+                if !self.clock_held {
+                    self.idle_until_interrupt();
+                }
             }
             0xfe => {
                 let (ext, rm) = self.modrm(rex);
