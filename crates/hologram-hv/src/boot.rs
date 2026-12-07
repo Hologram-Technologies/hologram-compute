@@ -59,8 +59,13 @@ pub fn vmlinux_from_bzimage(bz: &[u8]) -> Result<Vec<u8>, BootError> {
     let payload = bz
         .get(pm + off..pm + off + len)
         .ok_or(BootError::NotBzImage)?;
+    if payload.starts_with(&[0x1f, 0x8b]) {
+        return gunzip(payload);
+    }
     if !payload.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
-        return Err(BootError::Payload("the payload is not a zstd frame".into()));
+        return Err(BootError::Payload(
+            "the payload is neither a zstd frame nor gzip".into(),
+        ));
     }
     let mut out = Vec::new();
     let mut dec = ruzstd::decoding::StreamingDecoder::new(payload)
@@ -68,6 +73,41 @@ pub fn vmlinux_from_bzimage(bz: &[u8]) -> Result<Vec<u8>, BootError> {
     std::io::Read::read_to_end(&mut dec, &mut out)
         .map_err(|e| BootError::Payload(e.to_string()))?;
     Ok(out)
+}
+
+/// The bytes a gzip member holds (RFC 1952): its header skipped, its deflate stream inflated.
+/// Bytes after the stream (the checksum and length, and whatever follows a kernel's payload)
+/// are not read.
+///
+/// # Errors
+///
+/// [`BootError::Payload`] when the header is not gzip's or the stream does not inflate.
+pub fn gunzip(b: &[u8]) -> Result<Vec<u8>, BootError> {
+    let bad = || BootError::Payload("not a gzip member".into());
+    if b.get(..3) != Some(&[0x1f, 0x8b, 8]) {
+        return Err(bad());
+    }
+    let flags = *b.get(3).ok_or_else(bad)?;
+    let mut at = 10;
+    if flags & 4 != 0 {
+        at += 2 + usize::from(u16_at(b, at).ok_or_else(bad)?);
+    }
+    for bit in [8, 16] {
+        if flags & bit != 0 {
+            at += b
+                .get(at..)
+                .ok_or_else(bad)?
+                .iter()
+                .position(|&c| c == 0)
+                .ok_or_else(bad)?
+                + 1;
+        }
+    }
+    if flags & 2 != 0 {
+        at += 2;
+    }
+    miniz_oxide::inflate::decompress_to_vec(b.get(at..).ok_or_else(bad)?)
+        .map_err(|e| BootError::Payload(format!("gzip: {:?}", e.status)))
 }
 
 /// A loadable kernel: its segments and its PVH entry.
@@ -148,26 +188,69 @@ fn find_pvh_note(mut notes: &[u8]) -> Option<u32> {
 }
 
 /// The modules the guest loads before it can mount its root, then the ones its devices need,
-/// in dependency order, as paths under `/usr/lib/modules/<release>/kernel/`.
-pub const MODULES: &[&str] = &[
-    "crypto/crc32c_generic.ko.xz",
-    "lib/crc16.ko.xz",
-    "fs/mbcache.ko.xz",
-    "fs/jbd2/jbd2.ko.xz",
-    "fs/ext4/ext4.ko.xz",
-    "drivers/virtio/virtio_mmio.ko.xz",
-    "drivers/block/virtio_blk.ko.xz",
-    "net/vmw_vsock/vsock.ko.xz",
-    "net/vmw_vsock/vmw_vsock_virtio_transport_common.ko.xz",
-    "net/vmw_vsock/vmw_vsock_virtio_transport.ko.xz",
-    "fs/netfs/netfs.ko.xz",
-    "net/9p/9pnet.ko.xz",
-    "net/9p/9pnet_virtio.ko.xz",
-    "fs/9p/9p.ko.xz",
-    "net/core/failover.ko.xz",
-    "drivers/net/net_failover.ko.xz",
-    "drivers/net/virtio_net.ko.xz",
+/// by name. Each is loaded after what it depends on, as the kernel's own `modules.dep` says; a
+/// name the kernel has built in, or does not have, is not in `modules.dep` and is passed over
+/// (`crc32c_generic` is one ext4 asks for by name on kernels that still build it as a module).
+pub const NEEDED: &[&str] = &[
+    "crc32c_generic",
+    "ext4",
+    "virtio_mmio",
+    "virtio_blk",
+    "vmw_vsock_virtio_transport",
+    "9p",
+    "9pnet_virtio",
+    "virtio_net",
 ];
+
+/// A module file's name as the kernel knows the module: no folder, no `.ko`, no compression
+/// suffix, `-` as `_`.
+fn module_name(path: &str) -> String {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let file = [".xz", ".gz", ".zst"]
+        .iter()
+        .find_map(|s| file.strip_suffix(s))
+        .unwrap_or(file);
+    file.strip_suffix(".ko").unwrap_or(file).replace('-', "_")
+}
+
+/// The files to load for `needed`, in load order, as paths under the kernel release's folder.
+/// `dep` is that folder's `modules.dep`: each line a module's path, a colon, and the modules it
+/// needs, the one to load first written last.
+#[must_use]
+pub fn module_order(dep: &str, needed: &[&str]) -> Vec<String> {
+    let lines: Vec<(&str, Vec<&str>)> = dep
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .map(|(p, d)| (p.trim(), d.split_whitespace().collect()))
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    for want in needed {
+        let Some((path, deps)) = lines.iter().find(|(p, _)| module_name(p) == *want) else {
+            continue;
+        };
+        for p in deps.iter().rev().chain(std::iter::once(path)) {
+            if !out.iter().any(|o| o == p) {
+                out.push((*p).to_string());
+            }
+        }
+    }
+    out
+}
+
+/// A module as the initrd carries it: `(file name, bytes)`. A gzip module is unpacked here and
+/// named `.ko`, since a kernel that packs its modules with gzip need not be able to unpack them
+/// (Alpine's is not); any other is carried as the disk ships it, for the kernel to unpack.
+///
+/// # Errors
+///
+/// [`BootError::Payload`] when a `.gz` module is not gzip.
+pub fn module_file(path: &str, bytes: Vec<u8>) -> Result<(String, Vec<u8>), BootError> {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    match file.strip_suffix(".gz") {
+        Some(plain) => Ok((plain.to_string(), gunzip(&bytes)?)),
+        None => Ok((file.to_string(), bytes)),
+    }
+}
 
 fn cpio_entry(out: &mut Vec<u8>, ino: u32, name: &str, mode: u32, rdev: (u32, u32), data: &[u8]) {
     let hdr = format!(
@@ -501,6 +584,41 @@ mod tests {
         n.extend_from_slice(b"Xen\0");
         n.extend_from_slice(&0x0100_0abcu32.to_le_bytes());
         assert_eq!(find_pvh_note(&n), Some(0x0100_0abc));
+    }
+
+    #[test]
+    fn modules_load_after_what_they_need() {
+        let dep = "kernel/fs/ext4/ext4.ko.xz: kernel/fs/jbd2/jbd2.ko.xz kernel/fs/mbcache.ko.xz\n\
+                   kernel/fs/jbd2/jbd2.ko.xz:\n\
+                   kernel/fs/mbcache.ko.xz:\n\
+                   kernel/drivers/gpu/drm/virtio/virtio-gpu.ko.gz: kernel/fs/mbcache.ko.xz\n";
+        assert_eq!(
+            module_order(dep, &["crc32c_generic", "ext4", "virtio_gpu"]),
+            [
+                "kernel/fs/mbcache.ko.xz",
+                "kernel/fs/jbd2/jbd2.ko.xz",
+                "kernel/fs/ext4/ext4.ko.xz",
+                "kernel/drivers/gpu/drm/virtio/virtio-gpu.ko.gz",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_gzip_module_is_unpacked_and_any_other_is_carried() {
+        let plain = b"a module's bytes, a module's bytes, a module's bytes".to_vec();
+        let mut gz = vec![0x1f, 0x8b, 8, 8, 0, 0, 0, 0, 0, 3];
+        gz.extend_from_slice(b"name\0");
+        gz.extend_from_slice(&miniz_oxide::deflate::compress_to_vec(&plain, 6));
+        gz.extend_from_slice(&[0; 8]);
+        assert_eq!(
+            module_file("kernel/fs/x.ko.gz", gz).unwrap(),
+            ("x.ko".to_string(), plain)
+        );
+        assert_eq!(
+            module_file("kernel/fs/y.ko.xz", vec![1, 2]).unwrap(),
+            ("y.ko.xz".to_string(), vec![1, 2])
+        );
+        assert!(module_file("z.ko.gz", vec![1, 2, 3]).is_err());
     }
 
     #[test]
