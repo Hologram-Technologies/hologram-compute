@@ -44,6 +44,7 @@ The handle's methods are what the desktop app's `machine` plugin calls; the plug
 - The screen keeps no copy of the guest's pixels: a look reads what the guest flushed straight from guest memory and returns only the 64-pixel tiles that differ from what it last returned (one 64-bit sum is kept per tile). Sizes, resources and backing lists are bounded, and a command past a bound is answered with an error.
 - A key or pointer event is in the guest's buffer when the call that brought it returns. Nothing reaches the guest from outside until a port is forwarded; a forward listens on `127.0.0.1` only and ends with the machine's sleep.
 - Screen sizes, input events and forwarded ports are each judged by a projected word (`hvScreen`, `hvInput`, `hvForward`) before the machine acts.
+- Machines of one owner can share a link (`Config::link`, `hv --link DIR --seat N`): a seat's socket in a directory only the owner can write. Each machine is still a process of its own with its own NAT and allow-list. Every frame is judged by a projected word: `hvLinkOut` puts a frame on the wire only from a machine with a seat, only under the seat's own address, and never when it is for the gateway; `hvLinkIn` lets a machine hear only what is addressed to it, or an ARP question about the link's subnet (`10.0.3.0/24`). The link's socket is bound before the device thread is confined; a machine with no seat behaves exactly as before.
 
 ## Snapshot portability
 

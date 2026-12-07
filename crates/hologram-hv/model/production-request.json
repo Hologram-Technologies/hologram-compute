@@ -94,6 +94,45 @@
     },
     {
       "package": {
+        "name": "hv_link_in",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Policy.hvLinkIn",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_link_out",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Policy.hvLinkOut",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_link_seat",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Policy.hvLinkSeat",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
         "name": "hv_listed",
         "version": "1.0.0"
       },

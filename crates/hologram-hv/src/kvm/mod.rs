@@ -42,7 +42,7 @@ use crate::virtio::blk::Blk;
 use crate::virtio::fs::{Workspace, P9};
 use crate::virtio::gpu::{Display, Frame, Gpu};
 use crate::virtio::input::{Input, InputDevice, InputHost, Kind};
-use crate::virtio::net::{Forwards, Net, PolicyEgress};
+use crate::virtio::net::{Forwards, Link, Net, PolicyEgress};
 use crate::virtio::serial::Serial;
 use crate::virtio::vsock::{Stream, Vsock, VsockHost};
 use crate::virtio::{GuestMem, Transport};
@@ -338,13 +338,14 @@ impl KvmMachine {
         let (keys, pointer) = (InputHost::default(), InputHost::default());
         let forwards = Forwards::default();
         // In `Slot` order.
+        let mut net = Net::new(PolicyEgress::new(cfg.allow.clone()), forwards.clone());
+        if let Some((dir, seat)) = &cfg.link {
+            net = net.with_link(Link::join(dir, *seat).map_err(host("link"))?);
+        }
         let transports = vec![
             Mutex::new(Transport::new(Box::new(Blk::new(disk.clone())))),
             Mutex::new(Transport::new(Box::new(P9::new(p.workspace.clone())))),
-            Mutex::new(Transport::new(Box::new(Net::new(
-                PolicyEgress::new(cfg.allow.clone()),
-                forwards.clone(),
-            )))),
+            Mutex::new(Transport::new(Box::new(net))),
             Mutex::new(Transport::new(Box::new(Vsock::new(vsock.clone())))),
             Mutex::new(Transport::new(Box::new(Gpu::new(display.clone())))),
             Mutex::new(Transport::new(Box::new(InputDevice::new(

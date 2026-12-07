@@ -464,5 +464,119 @@ theorem{
   },
   axioms: [Classical.choice, Quot.sound, propext]
 }
+
+definition{
+  name: breaksUnjoinedNeverLinks,
+  parameters: [joined : Nat, own : Nat, arp : Nat, subnet : Nat, gateway : Nat, group : Nat],
+  result: Bool,
+  body: ((joined =? 0) && (not ((Policy::hvLinkOut joined own arp subnet gateway group) =? (Policy::linkNat))))
+}
+
+theorem{
+  name: unjoinedNeverLinks,
+  parameters: [joined : Nat, own : Nat, arp : Nat, subnet : Nat, gateway : Nat, group : Nat],
+  statement: ((breaksUnjoinedNeverLinks joined own arp subnet gateway group) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::hvLinkOut,
+      Policy::linkDrop,
+      Policy::linkNat,
+      Policy::linkWire,
+      breaksUnjoinedNeverLinks
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksLinkNeedsOwnAddress,
+  parameters: [joined : Nat, own : Nat, arp : Nat, subnet : Nat, gateway : Nat, group : Nat],
+  result: Bool,
+  body: (((Policy::hvLinkOut joined own arp subnet gateway group) =? (Policy::linkWire)) && (own =? 0))
+}
+
+theorem{
+  name: linkNeedsOwnAddress,
+  parameters: [joined : Nat, own : Nat, arp : Nat, subnet : Nat, gateway : Nat, group : Nat],
+  statement: ((breaksLinkNeedsOwnAddress joined own arp subnet gateway group) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::hvLinkOut,
+      Policy::linkDrop,
+      Policy::linkNat,
+      Policy::linkWire,
+      breaksLinkNeedsOwnAddress
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksGatewayNeverLinked,
+  parameters: [joined : Nat, own : Nat, arp : Nat, subnet : Nat, gateway : Nat, group : Nat],
+  result: Bool,
+  body: (((Policy::hvLinkOut joined own arp subnet gateway group) =? (Policy::linkWire)) && ((arp =? 0) && ((0 <? gateway) || (0 <? group))))
+}
+
+theorem{
+  name: gatewayNeverLinked,
+  parameters: [joined : Nat, own : Nat, arp : Nat, subnet : Nat, gateway : Nat, group : Nat],
+  statement: ((breaksGatewayNeverLinked joined own arp subnet gateway group) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::hvLinkOut,
+      Policy::linkDrop,
+      Policy::linkNat,
+      Policy::linkWire,
+      breaksGatewayNeverLinked
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksUnjoinedNeverHears,
+  parameters: [joined : Nat, mine : Nat, group : Nat, arp : Nat, subnet : Nat],
+  result: Bool,
+  body: ((Policy::hvLinkIn joined mine group arp subnet) && (joined =? 0))
+}
+
+theorem{
+  name: unjoinedNeverHears,
+  parameters: [joined : Nat, mine : Nat, group : Nat, arp : Nat, subnet : Nat],
+  statement: ((breaksUnjoinedNeverHears joined mine group arp subnet) = false),
+  proof: linear_arithmetic{definitions: [Policy::hvLinkIn, breaksUnjoinedNeverHears]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksStrangerNeverHeard,
+  parameters: [joined : Nat, mine : Nat, group : Nat, arp : Nat, subnet : Nat],
+  result: Bool,
+  body: ((Policy::hvLinkIn joined mine group arp subnet) && ((mine =? 0) && ((group =? 0) || ((arp =? 0) || (subnet =? 0)))))
+}
+
+theorem{
+  name: strangerNeverHeard,
+  parameters: [joined : Nat, mine : Nat, group : Nat, arp : Nat, subnet : Nat],
+  statement: ((breaksStrangerNeverHeard joined mine group arp subnet) = false),
+  proof: linear_arithmetic{definitions: [Policy::hvLinkIn, breaksStrangerNeverHeard]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksSeatsBounded,
+  parameters: [seat : Nat],
+  result: Bool,
+  body: ((Policy::hvLinkSeat seat) && ((seat =? 0) || (32 <? seat)))
+}
+
+theorem{
+  name: seatsBounded,
+  parameters: [seat : Nat],
+  statement: ((breaksSeatsBounded seat) = false),
+  proof: linear_arithmetic{definitions: [Policy::hvLinkSeat, breaksSeatsBounded]},
+  axioms: [Quot.sound, propext]
+}
 \end{semanticmodule}
 \end{lexlean}

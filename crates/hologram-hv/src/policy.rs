@@ -22,6 +22,14 @@
 //! - `inputBounded`: only the four kinds of event are delivered, each within its range.
 //! - `forwardNeverPrivileged`: a forward is to a real guest port and never to a host port
 //!   below 1024.
+//! - `unjoinedNeverLinks`, `unjoinedNeverHears`: a machine with no seat on a link sends every
+//!   frame to the NAT, as before, and hears nothing from a wire.
+//! - `linkNeedsOwnAddress`: a frame goes onto the wire only under the sender's own address.
+//! - `gatewayNeverLinked`: a frame for the gateway, or a broadcast that is not an ARP question
+//!   about the link's subnet, never goes onto the wire.
+//! - `strangerNeverHeard`: a machine hears from the wire only a frame addressed to it, or an ARP
+//!   broadcast about the link's subnet.
+//! - `seatsBounded`: a link has seats 1 to 32.
 
 use std::net::IpAddr;
 
@@ -216,6 +224,63 @@ pub fn input(kind: u8, a: u32, b: u32) -> bool {
     hologram_hv_policy::hv_input::run(u64::from(kind), u64::from(a), u64::from(b))
 }
 
+/// Where a frame from the guest goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// To the NAT: the gateway, and through it the allow-listed network.
+    Nat,
+    /// Onto the link's wire.
+    Wire,
+    /// Nowhere.
+    Drop,
+}
+
+/// `hvLinkOut`: where a frame from the guest goes. `joined`: the machine has a seat on a link;
+/// `own`: the frame's source is the seat's address; `arp` and `subnet`: it is an ARP packet, and
+/// about an address of the link's subnet; `gateway` and `group`: its destination is the gateway,
+/// or a broadcast or multicast address.
+#[must_use]
+pub fn link_out(
+    joined: bool,
+    own: bool,
+    arp: bool,
+    subnet: bool,
+    gateway: bool,
+    group: bool,
+) -> Route {
+    match hologram_hv_policy::hv_link_out::run(
+        u64::from(joined),
+        u64::from(own),
+        u64::from(arp),
+        u64::from(subnet),
+        u64::from(gateway),
+        u64::from(group),
+    ) {
+        0 => Route::Nat,
+        1 => Route::Wire,
+        _ => Route::Drop,
+    }
+}
+
+/// `hvLinkIn`: whether the machine hears a frame from the wire. `mine`: it is addressed to the
+/// machine's seat; the rest as in [`link_out`].
+#[must_use]
+pub fn link_in(joined: bool, mine: bool, group: bool, arp: bool, subnet: bool) -> bool {
+    hologram_hv_policy::hv_link_in::run(
+        u64::from(joined),
+        u64::from(mine),
+        u64::from(group),
+        u64::from(arp),
+        u64::from(subnet),
+    )
+}
+
+/// `hvLinkSeat`: whether `seat` is a seat of a link (1 to 32).
+#[must_use]
+pub fn link_seat(seat: u8) -> bool {
+    hologram_hv_policy::hv_link_seat::run(u64::from(seat))
+}
+
 /// Why a forward was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoForward {
@@ -357,6 +422,37 @@ mod tests {
         assert_eq!(forward(22, 2222), Ok(()));
         assert_eq!(forward(0, 2222), Err(NoForward::GuestPort));
         assert_eq!(forward(22, 22), Err(NoForward::HostPort));
+
+        // No seat: every frame is the NAT's, whatever it says.
+        assert_eq!(link_out(false, true, true, true, false, true), Route::Nat);
+        assert_eq!(
+            link_out(false, true, false, false, false, false),
+            Route::Nat
+        );
+        assert!(!link_in(false, true, true, true, true));
+        // A seat: to another seat, and an ARP question about the link's subnet.
+        assert_eq!(
+            link_out(true, true, false, false, false, false),
+            Route::Wire
+        );
+        assert_eq!(link_out(true, true, true, true, false, true), Route::Wire);
+        // The gateway, the gateway's ARP and other broadcasts stay with the NAT.
+        assert_eq!(link_out(true, true, false, false, true, false), Route::Nat);
+        assert_eq!(link_out(true, true, true, false, false, true), Route::Nat);
+        assert_eq!(link_out(true, true, false, false, false, true), Route::Nat);
+        // Under another address: nowhere.
+        assert_eq!(
+            link_out(true, false, false, false, false, false),
+            Route::Drop
+        );
+        assert_eq!(link_out(true, false, true, true, false, true), Route::Drop);
+        assert!(link_in(true, true, false, false, false));
+        assert!(link_in(true, false, true, true, true));
+        assert!(!link_in(true, false, false, false, false));
+        assert!(!link_in(true, false, true, false, false));
+        assert!(!link_in(true, false, true, true, false));
+        assert!(link_seat(1) && link_seat(32));
+        assert!(!link_seat(0) && !link_seat(33) && !link_seat(255));
 
         let mut s = State::Asleep;
         for e in [Event::Wake, Event::Ready, Event::Sleep, Event::Slept] {
