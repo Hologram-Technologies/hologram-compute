@@ -576,6 +576,9 @@ jobs:
         with:
           repository: ${{ env.MODEL_REPOSITORY }}
           ref: ${{ env.MODEL_REF }}
+      - uses: actions/checkout@v6
+        with:
+          path: repo
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -584,46 +587,62 @@ jobs:
           pattern: run-*
           merge-multiple: true
           path: runs
+      - uses: actions/download-artifact@v4
+        with:
+          name: projected
+          path: projected
       # The verdict is the model's: holo-linux's Kernel.Lockstep word is asked about each pair.
-      - run: |
+      - name: Same bytes, same trace
+        run: |
           set -eu
           ask() {
             # The byte 9 (a tab), then the two records as the text the harness wrote.
             request="$(printf '\011')$(cat "runs/$1.record")$(cat "runs/$2.record")"
             npx --yes "prism-code@$PRISM_CODE" eval "$request" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["summary"]["answers"][0]["response"])'
           }
-          for run in baseline-1 baseline-2 rebuilt othercode defect; do echo "== $run"; cat "runs/$run.trace"; done
-          twice=$(ask baseline-1 baseline-2); rebuilt=$(ask baseline-1 rebuilt); other=$(ask baseline-1 othercode); defect=$(ask baseline-1 defect)
+          for run in baseline-1 baseline-2 rebuilt defect; do echo "== $run"; cat "runs/$run.trace"; done
+          twice=$(ask baseline-1 baseline-2); rebuilt=$(ask baseline-1 rebuilt); defect=$(ask baseline-1 defect)
           echo "baseline twice:        $twice"
           echo "baseline and rebuilt:  $rebuilt"
-          echo "baseline and other code: $other"
           echo "baseline and defect:   $defect"
-          grep -H '^unit-instructions ' runs/baseline-1.trace runs/othercode.trace
           calls=$(grep '^unit-calls ' runs/baseline-1.trace | cut -d' ' -f2)
           echo "calls into the unit on the baseline: $calls"
           test "$(grep '^stop ' runs/baseline-1.trace | cut -d' ' -f2)" = 1
           test "$calls" -gt 0
           test "$twice" = "lockstep equal"
           test "$rebuilt" = "lockstep equal"
-          test "$other" = "lockstep equal"
-          # The other code really is other code: it took a different number of instructions.
-          test "$(grep '^unit-instructions ' runs/baseline-1.trace)" != "$(grep '^unit-instructions ' runs/othercode.trace)"
           case "$defect" in "lockstep differs "*) ;; *) echo "the planted defect was not seen"; exit 1 ;; esac
-      # The unit built from its LexLean model, against the oracle that the step above has shown
-      # to be one.
-      - name: Does the unit from its model agree
+      # Call by call: what each run's unit returned, against the unit's projected model.
+      - name: Every recorded call, against the model
         run: |
           set -eu
-          request="$(printf '\011')$(cat runs/baseline-1.record)$(cat runs/model.record)"
-          model=$(npx --yes "prism-code@$PRISM_CODE" eval "$request" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["summary"]["answers"][0]["response"])')
-          cat runs/model.trace
-          echo "baseline and the unit from its model: $model"
-          grep -H '^unit-instructions \|^unit-calls ' runs/baseline-1.trace runs/model.trace
-          # A call's vector without the address the unit happened to be loaded at.
-          cut -d' ' -f2- runs/baseline-1.calls > oracle.vectors
-          cut -d' ' -f2- runs/model.calls > model.vectors
-          cmp oracle.vectors model.vectors && echo "the same calls, the same answers: $(wc -l < model.vectors) vectors"
-          test "$model" = "lockstep equal"
+          mkdir vectors && cp repo/vv/kernel/units/crc16/vectors.rs projected/crc16_model.rs vectors/
+          rustc --version
+          rustc --edition 2021 -C opt-level=2 vectors/vectors.rs -o vectors/vectors
+          # The original kernel's unit, the same source as other code, and the unit built from
+          # the model: each must have answered every call as the model does.
+          vectors/vectors runs/baseline-1.calls
+          vectors/vectors runs/othercode.calls
+          vectors/vectors runs/model.calls
+          # The planted defect must be seen here too: a run whose unit answers wrongly.
+          if vectors/vectors runs/defect.calls; then echo "the planted defect answered every call as the model does"; exit 1; fi
+          echo "the planted defect is seen: its unit does not answer as the model does"
+      # Other code, loaded by the guest's own loader: reported, with what differs. See the
+      # finding in vv/kernel/README.md: the loader leaves the kernel's memory in a state that
+      # depends on the unit's shape, so these traces are compared call by call above.
+      - name: Other code in lockstep (reported)
+        run: |
+          set -u
+          ask() {
+            request="$(printf '\011')$(cat "runs/$1.record")$(cat "runs/$2.record")"
+            npx --yes "prism-code@$PRISM_CODE" eval "$request" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["summary"]["answers"][0]["response"])'
+          }
+          for run in othercode model; do
+            echo "== $run"; cat "runs/$run.trace"
+            echo "baseline and $run: $(ask baseline-1 "$run")"
+            echo "first call's buffer: baseline $(head -1 runs/baseline-1.calls | cut -d' ' -f3), $run $(head -1 "runs/$run.calls" | cut -d' ' -f3)"
+          done
+          grep -H '^unit-instructions \|^unit-calls ' runs/baseline-1.trace runs/othercode.trace runs/model.trace
 
   reproducible:
     name: The two builds have the same names
