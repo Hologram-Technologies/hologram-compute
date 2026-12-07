@@ -5,7 +5,8 @@
 //! bytes, and what it returned. This program gives each call's value and bytes
 //! to the projected model, the same code the unit is built from, and compares.
 //! It prints how many calls agree and exits 1 if any does not, or if a call's
-//! bytes were not all recorded.
+//! bytes were not all recorded. A run with no call to judge proves nothing:
+//! that exits 2, so it is never taken for agreement or for a defect seen.
 //!
 //! usage: vectors RUN.calls
 #[allow(dead_code, unused_attributes, unused_imports, clippy::all)]
@@ -78,5 +79,9 @@ fn main() {
     );
     if differ != 0 || unrecorded != 0 {
         std::process::exit(1);
+    }
+    if agree == 0 {
+        println!("{path}: no call was recorded, so nothing was decided");
+        std::process::exit(2);
     }
 }

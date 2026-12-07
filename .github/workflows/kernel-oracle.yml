@@ -31,7 +31,7 @@ env:
   MODEL_REF: phase1/crc16-model
   PRISM_CODE: "0.11.14"
   # Raise when the build steps below change: what is built is kept under a name made of its inputs.
-  ORACLE_RECIPE: "2"
+  ORACLE_RECIPE: "3"
   # The released LexLean that projects a unit's model to Rust, and the Rust that compiles it.
   LEXLEAN_REPOSITORY: UOR-Foundation/LexLean
   LEXLEAN_TAG: v0.4.6
@@ -138,7 +138,7 @@ jobs:
         run: |
           set -eu
           cd linux
-          make LLVM=1 x86_64_defconfig kvm_guest.config
+          make LLVM=1 LOCALVERSION= x86_64_defconfig kvm_guest.config
           while IFS='=' read -r option value; do
             case "$value" in
               y) scripts/config --file .config --enable "$option" ;;
@@ -147,7 +147,7 @@ jobs:
               *) echo "the model stated $option=$value"; exit 1 ;;
             esac
           done < ../configuration/fragment.config
-          make LLVM=1 olddefconfig
+          make LLVM=1 LOCALVERSION= olddefconfig
           # Every option must stand as the model states it; a different value is a failure, not a note.
           bad=0
           while IFS='=' read -r option value; do
@@ -165,7 +165,7 @@ jobs:
           set -eu
           cd linux
           export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
-          make LLVM=1 -j"$(nproc)" vmlinux modules
+          make LLVM=1 LOCALVERSION= -j"$(nproc)" vmlinux modules
           ls -l vmlinux
           find . -name '*.ko' | wc -l
       - name: Name what was built
@@ -207,22 +207,28 @@ jobs:
           done
           # The same source, compiled again.
           touch lib/crc16.c
-          make LLVM=1 lib/crc16.ko
+          make LLVM=1 LOCALVERSION= lib/crc16.ko
           cp lib/crc16.ko ../out/oracle/variants/crc16-rebuilt.ko
           # The same source as other code: optimised less and without inlining. It answers the
           # same and takes a different number of instructions, which is what the harness's
           # normalisation has to hide.
           touch lib/crc16.c
-          make LLVM=1 KCFLAGS='-O1 -fno-inline -fno-unroll-loops' lib/crc16.ko
+          make LLVM=1 LOCALVERSION= KCFLAGS='-O1 -fno-inline -fno-unroll-loops' lib/crc16.ko
           cp lib/crc16.ko ../out/oracle/variants/crc16-othercode.ko
           # A planted defect: one entry of the unit's table changed by one bit.
           cp lib/crc16.c /tmp/crc16.c
           test "$(grep -c 0xC0C1 lib/crc16.c)" = 1
           sed -i 's/0xC0C1/0xC0C0/' lib/crc16.c
-          make LLVM=1 lib/crc16.ko
+          make LLVM=1 LOCALVERSION= lib/crc16.ko
           cp lib/crc16.ko ../out/oracle/variants/crc16-defect.ko
           cp /tmp/crc16.c lib/crc16.c
           cd ../out
+          # Every variant must be one the kernel will load: the same version magic as the oracle's.
+          magic=$(modinfo -F vermagic oracle/m/crc16.ko)
+          echo "version magic: $magic"
+          for variant in oracle/variants/*.ko; do
+            test "$(modinfo -F vermagic "$variant")" = "$magic" || { echo "$variant: $(modinfo -F vermagic "$variant")"; exit 1; }
+          done
           if cmp -s oracle/m/crc16.ko oracle/variants/crc16-othercode.ko; then echo "the other code is the same bytes"; exit 1; fi
           b3sum oracle/vmlinux oracle/m/crc16.ko oracle/variants/*.ko
           if cmp -s oracle/m/crc16.ko oracle/variants/crc16-rebuilt.ko; then echo "rebuilt unit: the same bytes"; else echo "rebuilt unit: other bytes"; fi
@@ -408,10 +414,13 @@ jobs:
           cp ../unit/crc16_model.o lib/crc16_model.o_shipped
           test "$(grep -c '^obj-$(CONFIG_CRC16)[[:space:]]*+= crc16.o' lib/Makefile)" = 1
           printf '%s\n' 'crc16-y := crc16_glue.o crc16_model.o' >> lib/Makefile
-          make LLVM=1 lib/crc16.ko
+          make LLVM=1 LOCALVERSION= lib/crc16.ko
           mkdir -p ../unit-out
           cp lib/crc16.ko ../unit-out/crc16-model.ko
           modinfo ../unit-out/crc16-model.ko
+          # The kernel loads a unit only if it carries the kernel's own release.
+          cat include/config/kernel.release
+          modinfo -F vermagic ../unit-out/crc16-model.ko | grep -q "^$(cat include/config/kernel.release) "
           b3sum ../unit-out/crc16-model.ko
       # The built unit stays in this workflow's cache: it is not published.
       - uses: actions/cache/save@v4
@@ -612,6 +621,11 @@ jobs:
           test "$twice" = "lockstep equal"
           test "$rebuilt" = "lockstep equal"
           case "$defect" in "lockstep differs "*) ;; *) echo "the planted defect was not seen"; exit 1 ;; esac
+          # A unit the kernel refused also differs. Every run here must have loaded its unit and been called.
+          for run in baseline-1 baseline-2 rebuilt defect; do
+            if grep -a -q 'UNIT-FAILED' "runs/$run.console"; then echo "$run: the kernel refused the unit"; exit 1; fi
+            test "$(grep '^unit-calls ' "runs/$run.trace" | cut -d' ' -f2)" -gt 0
+          done
       # Call by call: what each run's unit returned, against the unit's projected model.
       - name: Every recorded call, against the model
         run: |
@@ -625,7 +639,9 @@ jobs:
           vectors/vectors runs/othercode.calls
           vectors/vectors runs/model.calls
           # The planted defect must be seen here too: a run whose unit answers wrongly.
-          if vectors/vectors runs/defect.calls; then echo "the planted defect answered every call as the model does"; exit 1; fi
+          # Exit 1 is a call answered wrongly; 2 is a run with no call to judge, which proves nothing.
+          status=0; vectors/vectors runs/defect.calls || status=$?
+          if [ "$status" != 1 ]; then echo "the planted defect was not seen call by call (exit $status)"; exit 1; fi
           echo "the planted defect is seen: its unit does not answer as the model does"
       # Other code, loaded by the guest's own loader: reported, with what differs. See the
       # finding in vv/kernel/README.md: the loader leaves the kernel's memory in a state that
