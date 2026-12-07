@@ -12,7 +12,7 @@
 # Writes <out-folder>/vmlinuz, initrd.img, disk.img, root.tar, packages.txt and SHA256SUMS.
 set -eu
 out=${1:?out folder}
-here=${HERE:?the folder of the Hologram repository's shell/machine/debian}
+here=${HERE:?HERE must name shell/machine/debian in the Hologram repository}
 snapshot=${SNAPSHOT:-20261201T000000Z}
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1796083200}
 export E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH
