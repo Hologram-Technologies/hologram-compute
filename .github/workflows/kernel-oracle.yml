@@ -141,7 +141,7 @@ jobs:
           set -eu
           cd linux
           export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
-          time make LLVM=1 -j"$(nproc)" vmlinux modules
+          make LLVM=1 -j"$(nproc)" vmlinux modules
           ls -l vmlinux
           find . -name '*.ko' | wc -l
       - name: Name what was built
@@ -197,10 +197,10 @@ jobs:
           cp lib/crc16.ko ../oracle/variants/crc16-defect.ko
           cp /tmp/crc16.c lib/crc16.c
           cd ..
-          ! cmp -s oracle/m/crc16.ko oracle/variants/crc16-othercode.ko
+          if cmp -s oracle/m/crc16.ko oracle/variants/crc16-othercode.ko; then echo "the other code is the same bytes"; exit 1; fi
           b3sum oracle/vmlinux oracle/m/crc16.ko oracle/variants/*.ko
-          cmp oracle/m/crc16.ko oracle/variants/crc16-rebuilt.ko && echo "rebuilt unit: the same bytes"
-          ! cmp -s oracle/m/crc16.ko oracle/variants/crc16-defect.ko
+          if cmp -s oracle/m/crc16.ko oracle/variants/crc16-rebuilt.ko; then echo "rebuilt unit: the same bytes"; else echo "rebuilt unit: other bytes"; fi
+          if cmp -s oracle/m/crc16.ko oracle/variants/crc16-defect.ko; then echo "the planted defect changed no byte"; exit 1; fi
           du -sh oracle
       - uses: actions/cache/save@v4
         if: matrix.leg == 'a'
