@@ -3,7 +3,7 @@
 2026-12-06, on this desktop (AMD Ryzen AI Max 390, 24 threads, Windows 11), inside WSL2 (Ubuntu, kernel 6.6.87.2, KVM nested under Hyper-V). Both engines run the same pinned files: `/srv/holo/vmlinuz`, `/root/hdebian/disk.img` and, for QEMU, `/srv/holo/initrd.img`. Both use 4 vCPUs and 2 GiB of RAM.
 
 - **QEMU** is the baseline script `kvmbench.py`: QEMU 10.2.1, q35, `-cpu host`, SeaBIOS, the disk with `snapshot=on`.
-- **hologram-hv** is `hv bench` (cold boot) and `hv wake`, with `HV_SECCOMP=kill`: any system call outside a thread's allowlist ends the process, and none did. Its initrd is the guest agent plus the root's own modules (`boot::MODULES`, taken from the pinned disk).
+- **hologram-hv** is `hv bench` (cold boot) and `hv wake`, with `HV_SECCOMP=kill`: any system call outside a thread's allowlist ends the process, and none did. Its initrd is the guest agent plus the root's own modules (`boot::NEEDED`, resolved through the disk's own `modules.dep`).
 - The workload is the baseline's, byte for byte (`WORKLOAD` in `src/bin/hv.rs`): a perl prime sieve, gzip of perl, and find over `/usr/share`, run twice; then SHA-256 of 16 MB, and a 256 MB `dd` with fsync.
 
 Unless a row says otherwise, figures are the median of three runs with a warm host page cache. Ranges are min–max.
@@ -95,6 +95,39 @@ hv screen --store S --base K --screen 1920x1080 --allow snapshot.debian.org --se
 HV_SECCOMP=kill hv screen --store S --snapshot K2 --disk disk.img --screen 3840x2160 --png shot --measure 4 --app '<start gnome-text-editor>'
 ```
 
+## Alpine with Xfce, on Alpine's own kernel
+
+Alpine 3.24.4 with Xfce 4.20 (lightdm logging one user in, Xorg on the modesetting driver, no GL), a 1.6 GB ext4
+disk, on Alpine's `linux-virt` 6.18.66. That kernel differs from Debian's in three ways the import now handles: its
+bzImage payload is gzip, not zstd; its modules are gzip files it cannot unpack itself (`CONFIG_MODULE_DECOMPRESS` is
+off), so the import unpacks them and the agent loads them plain; and its module files have other names and places,
+so the initrd's modules are found by name through the disk's own `modules.dep` (`boot::NEEDED`). The Debian machine
+was imported, booted and run through its workload again with the same build (`workload_ok true`).
+
+One run each, 2048 MiB, 4 vCPUs, WSL2 on KVM, the machine woken from a snapshot taken with the desktop up. The
+drag is a terminal window moved on a circle with the pointer.
+
+| | 1920x1080 | 3840x2160 |
+|---|---|---|
+| wake to the first frame | 0.29 s | 0.40 s |
+| the new screen size taken by X | (unchanged) | 0.79 s |
+| typing, bytes per look (median) | 16 KB | 32 KB |
+| typing, look (median) | 1.7 ms | 7.9 ms |
+| drag, looks with the guest's frames per second | 188 | 85 |
+| drag, bytes per look (median) | 1.2 MB | 1.2 MB |
+| drag, look (median) | 1.9 ms | 6.2 ms |
+| guest memory resident | 271 MB | 555 MB |
+
+The same image on Debian's 6.12 kernel, before this change, gave 209 and 126 looks per second for the drag and the
+same bytes; the difference is within what one run on a loaded computer shows, and neither is a claim about the
+kernels. X does not take a new screen size by itself: the image has a udev rule that runs `xrandr --auto` when the
+display changes. The pointer's image arrives on the cursor queue and moving the pointer changes no tile.
+
+Not exact once: at 3840x2160 on this run the screen rebuilt from the looks differed from a whole look in 41 of
+8,294,400 pixels; at 1920x1080, and in every earlier run at either size, none differed. The comparison is made after
+the drag ends, and something the guest drew between the last look and the whole look would show this way; that is
+not established.
+
 ## Windows (WHP)
 
 2026-12-07, the same desktop, Windows 11 itself: `hv.exe` is a Windows program that runs the machine through the Windows Hypervisor Platform. WSL2 takes no part. The same pinned kernel, agent, modules and disks as above; the KVM column was measured again the same day, inside WSL2, from the same source.
@@ -169,6 +202,7 @@ cargo build --release -p hologram-hv --bins
 RUSTFLAGS="-C target-feature=+crt-static" cargo build --release -p hologram-hv-agent --target x86_64-unknown-linux-gnu
 hv import --store /root/hvstore --vmlinuz /srv/holo/vmlinuz --agent <agent> \
    --modules /mnt/hd/usr/lib/modules/6.12.118+deb13-amd64/kernel --disk /root/hdebian/disk.img
+# --modules is the kernel release's `kernel` folder; `modules.dep` is read from beside it
 HV_SECCOMP=kill hv bench --store /root/hvstore --base <base κ>
 HV_SECCOMP=kill hv wake  --store /root/hvstore --snapshot <snapshot κ> --disk /root/hdebian/disk.img --workload
 ```

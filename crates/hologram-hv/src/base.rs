@@ -95,10 +95,14 @@ pub fn import(
     let kernel = store.put("blake3", &elf).map_err(store_err("kernel"))?;
     let agent = std::fs::read(agent).map_err(host("read agent"))?;
     let mut mods = Vec::new();
-    for m in boot::MODULES {
-        let b = std::fs::read(modules.join(m)).map_err(host("read module"))?;
-        let name = m.rsplit('/').next().unwrap_or(m).to_string();
-        mods.push((name, b));
+    // `modules` is the release's `kernel` folder; its `modules.dep` is beside it and names its
+    // files from there.
+    let release = modules.parent().unwrap_or(modules);
+    let dep =
+        std::fs::read_to_string(release.join("modules.dep")).map_err(host("read modules.dep"))?;
+    for m in boot::module_order(&dep, boot::NEEDED) {
+        let b = std::fs::read(release.join(&m)).map_err(host("read module"))?;
+        mods.push(boot::module_file(&m, b).map_err(|e| MachineError::Boot(format!("{e:?}")))?);
     }
     let initrd = store
         .put("blake3", &boot::initrd(&agent, &mods))
