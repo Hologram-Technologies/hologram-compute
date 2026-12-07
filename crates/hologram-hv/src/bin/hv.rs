@@ -519,6 +519,21 @@ mod screen {
         );
     }
 
+    /// Processor time this process has used, in seconds.
+    #[cfg(windows)]
+    fn cpu_seconds() -> Option<f64> {
+        hologram_hv::whp::sys::cpu_seconds()
+    }
+
+    /// Processor time this process has used, in seconds (`/proc/self/stat`, 100 ticks a second).
+    #[cfg(not(windows))]
+    fn cpu_seconds() -> Option<f64> {
+        let s = std::fs::read_to_string("/proc/self/stat").ok()?;
+        let mut f = s.rsplit_once(')')?.1.split_whitespace().skip(11);
+        let (u, k): (f64, f64) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?);
+        Some((u + k) / 100.0)
+    }
+
     /// Look until nothing has changed for `quiet`, at most `limit`.
     fn settle(m: &Vm, canvas: &mut Canvas, quiet: Duration, limit: Duration) {
         let (t0, mut last) = (Instant::now(), Instant::now());
@@ -636,7 +651,19 @@ mod screen {
             .get("measure")
             .map(|v| v.parse::<f64>().expect("--measure"))
         {
+            let (cpu, t) = (cpu_seconds(), Instant::now());
             measure(m, &mut canvas, "idle", secs, |_, _| {});
+            if let (Some(a), Some(b)) = (cpu, cpu_seconds()) {
+                // Of one processor: 100 is one host processor busy the whole time.
+                println!(
+                    "idle_host_cpu_percent {:.1}",
+                    (b - a) / t.elapsed().as_secs_f64() * 100.0
+                );
+            }
+            if let Some((mon, guest)) = m.monitor_rss() {
+                println!("idle_monitor_bytes {mon}
+idle_guest_resident_bytes {guest}");
+            }
             if let Some(cmd) = a.get("app") {
                 // GNOME opens on its overview: Escape leaves it, so the app's window has the keys.
                 for down in [true, false] {

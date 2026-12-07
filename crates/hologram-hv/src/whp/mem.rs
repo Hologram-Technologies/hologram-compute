@@ -9,6 +9,12 @@ use windows::Win32::System::Memory::{
     VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
 };
 
+use windows::Win32::System::ProcessStatus::{
+    K32GetProcessMemoryInfo, K32QueryWorkingSetEx, PROCESS_MEMORY_COUNTERS,
+    PSAPI_WORKING_SET_EX_INFORMATION,
+};
+use windows::Win32::System::Threading::GetCurrentProcess;
+
 use crate::layout::PAGE;
 use crate::virtio::{GuestMem, OutOfRange};
 
@@ -104,6 +110,42 @@ impl GuestRam {
         Ok(())
     }
 
+    /// Bytes of guest RAM that hold physical memory now (pages in this process's working set).
+    #[must_use]
+    pub fn resident(&self) -> u64 {
+        const STEP: u64 = 1 << 16;
+        let pages = self.len / PAGE;
+        let mut held = 0u64;
+        let mut first = 0u64;
+        while first < pages {
+            let n = STEP.min(pages - first);
+            let mut info: Vec<PSAPI_WORKING_SET_EX_INFORMATION> = (first..first + n)
+                .map(|p| PSAPI_WORKING_SET_EX_INFORMATION {
+                    // SAFETY: the address is inside the allocation; it is only asked about.
+                    VirtualAddress: unsafe { self.ptr.add((p * PAGE) as usize) }.cast(),
+                    ..Default::default()
+                })
+                .collect();
+            // SAFETY: `info` is ours, of the size given; the call only reads page states.
+            let ok = unsafe {
+                K32QueryWorkingSetEx(
+                    GetCurrentProcess(),
+                    info.as_mut_ptr().cast(),
+                    std::mem::size_of_val(info.as_slice()) as u32,
+                )
+            };
+            if ok.as_bool() {
+                // SAFETY: the union's `Flags` view is plain bits; bit 0 says the page is held.
+                held += info
+                    .iter()
+                    .filter(|i| unsafe { i.VirtualAttributes.Flags } & 1 != 0)
+                    .count() as u64;
+            }
+            first += n;
+        }
+        held * PAGE
+    }
+
     /// The host-written bitmap since the last call, cleared.
     pub fn take_host_dirty(&self) -> Vec<u64> {
         self.host_dirty
@@ -149,4 +191,19 @@ impl Drop for GuestRam {
         // dropped first (field order in the machine).
         let _ = unsafe { VirtualFree(self.ptr.cast(), 0, MEM_RELEASE) };
     }
+}
+
+/// This process's working set, in bytes: every page of it that holds physical memory.
+#[must_use]
+pub fn working_set() -> Option<u64> {
+    let mut c = PROCESS_MEMORY_COUNTERS::default();
+    // SAFETY: `c` is ours and of the size given.
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut c,
+            std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        )
+    };
+    ok.as_bool().then_some(c.WorkingSetSize as u64)
 }

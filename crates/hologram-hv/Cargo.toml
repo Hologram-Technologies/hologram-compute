@@ -33,7 +33,7 @@ objc2-foundation = "0.3"
 objc2-virtualization = "0.3"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.58", features = ["Win32_System_Hypervisor", "Win32_Foundation", "Win32_System_Memory"] }
+windows = { version = "0.58", features = ["Win32_System_Hypervisor", "Win32_Foundation", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [[bin]]
 name = "hv"

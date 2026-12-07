@@ -866,11 +866,12 @@ impl WhpMachine {
         }
     }
 
-    /// Resident memory of the monitor process excluding guest RAM, and of guest RAM.
-    /// Not measured on this backend yet.
+    /// Physical memory this process holds apart from guest RAM, and what guest RAM holds: the
+    /// process's working set, less the pages of it that are guest RAM.
     #[must_use]
     pub fn monitor_rss(&self) -> Option<(u64, u64)> {
-        None
+        let guest = self.bus.ram.resident();
+        Some((mem::working_set()?.saturating_sub(guest), guest))
     }
 
     /// Run `cmd` in `cwd` through the guest agent.
@@ -1195,34 +1196,62 @@ impl Drop for WhpMachine {
 }
 
 /// Read every named page from the store into `ram`, each checked against its name.
+///
+/// Pages are taken in pack order and read in runs: one read call for pages that sit within
+/// [`RUN`] bytes of each other, since a call a page is slow (Windows lets one read at a time
+/// through a file handle, so more threads would not help).
 fn fill(
     ram: &Arc<GuestRam>,
     names: &Arc<Vec<(u64, [u8; 32], u64)>>,
     store: &Arc<PackStore>,
 ) -> Result<(), MachineError> {
+    /// The most one read call covers.
+    const RUN: u64 = 4 << 20;
+    let mut order: Vec<u32> = (0..names.len() as u32).collect();
+    order.sort_unstable_by_key(|&i| names[i as usize].2);
+    // Runs of `order`: (first, one past last).
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut first = 0;
+    for k in 1..=order.len() {
+        let start = names[order[first] as usize].2;
+        if k == order.len() || names[order[k] as usize].2 + PAGE - start > RUN {
+            runs.push((first, k));
+            first = k;
+        }
+    }
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
         .min(8);
-    let chunk = names.len().div_ceil(threads).max(1);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (order, runs, next) = (&order, &runs, &next);
     let bad: Option<u64> = std::thread::scope(|sc| {
-        let hs: Vec<_> = names
-            .chunks(chunk)
-            .map(|part| {
+        let hs: Vec<_> = (0..threads)
+            .map(|_| {
                 sc.spawn(move || {
-                    let mut page = Box::new([0u8; PAGE as usize]);
-                    for &(p, d, off) in part {
-                        let ok = store.read_into(off, &mut page[..]).is_ok()
-                            && kappa::digest(&page[..]) == d
-                            && ram.load(p * PAGE, &page[..]).is_ok();
-                        if !ok {
-                            return Some(p);
+                    let mut buf = vec![0u8; RUN as usize];
+                    loop {
+                        let Some(&(a, b)) = runs.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                            return None;
+                        };
+                        let start = names[order[a] as usize].2;
+                        let end = names[order[b - 1] as usize].2 + PAGE;
+                        let span = &mut buf[..(end - start) as usize];
+                        if store.read_into(start, span).is_err() {
+                            return Some(names[order[a] as usize].0);
+                        }
+                        for &i in &order[a..b] {
+                            let (p, d, off) = names[i as usize];
+                            let page = &span[(off - start) as usize..][..PAGE as usize];
+                            if kappa::digest(page) != d || ram.load(p * PAGE, page).is_err() {
+                                return Some(p);
+                            }
                         }
                     }
-                    None
                 })
             })
             .collect();
-        hs.into_iter().find_map(|h| h.join().unwrap_or(Some(u64::MAX)))
+        hs.into_iter()
+            .find_map(|h| h.join().unwrap_or(Some(u64::MAX)))
     });
     match bad {
         None => Ok(()),

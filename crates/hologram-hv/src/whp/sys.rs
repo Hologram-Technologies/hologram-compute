@@ -199,6 +199,33 @@ pub fn host_tsc() -> u64 {
     }
 }
 
+/// Processor time this process has used so far, in seconds (kernel and user, every thread;
+/// time its virtual processors spend running the guest counts).
+#[must_use]
+pub fn cpu_seconds() -> Option<f64> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let (mut made, mut ended, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: the four out values are ours; the call only writes them.
+    unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut made,
+            &mut ended,
+            &mut kernel,
+            &mut user,
+        )
+    }
+    .ok()?;
+    let ticks = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    Some((ticks(kernel) + ticks(user)) as f64 / 1e7)
+}
+
 /// A partition: the platform's virtual machine.
 pub struct Partition(WHV_PARTITION_HANDLE);
 
