@@ -369,6 +369,22 @@ pub trait Machine {
     fn look(&mut self, _window: Window, _whole: bool) -> Result<Frame, MachineError> {
         Err(MachineError::Host("this backend has no screen".into()))
     }
+    /// [`Machine::look`] with the changed tiles written into `out`, a buffer the caller keeps
+    /// and hands to every look, so the machine allocates nothing for one; the frame returned
+    /// has no rectangles and no pixels. The layout is that of
+    /// `hologram_hv::virtio::gpu::Display::look_tiles`.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn look_tiles(
+        &mut self,
+        _window: Window,
+        _whole: bool,
+        _out: &mut Vec<u8>,
+    ) -> Result<Frame, MachineError> {
+        Err(MachineError::Host("this backend has no screen".into()))
+    }
     /// The pointer's image, 64 by 64 pixels of B8G8R8A8 (see [`Frame::pointer`]).
     ///
     /// # Errors
@@ -460,6 +476,8 @@ pub trait Engine: Sized {
     fn display(&self) -> crate::virtio::gpu::Display;
     /// The rectangles of the screen that changed since the last look (`whole`: all of it).
     fn look(&self, whole: bool) -> Frame;
+    /// [`Engine::look`] with the changed tiles written into `out` (see [`Machine::look_tiles`]).
+    fn look_tiles(&self, whole: bool, out: &mut Vec<u8>) -> Frame;
     /// Offer the guest a screen of another size.
     fn resize(&self, width: u32, height: u32);
     /// Deliver `input` now; `false` when the guest is taking none.

@@ -70,6 +70,9 @@ const RESP_ERR_INVALID_PARAMETER: u32 = 0x1204;
 const FLAG_FENCE: u32 = 1;
 const EVENT_DISPLAY: u32 = 1;
 
+/// What one tile takes in the buffer [`Display::look_tiles`] fills: four `u32`, then its pixels.
+pub const TILE_BYTES: usize = 16 + (TILE * TILE) as usize * BPP;
+
 /// A rectangle of the screen, in pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
@@ -257,6 +260,10 @@ struct Shared {
     events: u32,
     config_irq: bool,
     seen: Seen,
+    /// Scratch a look reuses, so a look allocates nothing once it has run: the tiles what was
+    /// flushed touches, and the band of pixels being compared.
+    marked: Vec<bool>,
+    band: Vec<u8>,
 }
 
 impl Shared {
@@ -345,6 +352,23 @@ impl Display {
     /// screen instead).
     #[must_use]
     pub fn look(&self, mem: &dyn GuestMem, whole: bool) -> Frame {
+        self.scan(mem, whole, None)
+    }
+
+    /// [`Display::look`], with the changed tiles written into `out` in place of rectangles (the
+    /// frame returned has no rectangles and no pixels). `out` is emptied first and keeps its
+    /// room, so a caller that hands the same buffer to every look has the machine allocate
+    /// nothing. Each tile is [`TILE_BYTES`]: its place and size on the screen as four
+    /// little-endian `u32` (x, y, width, height), then `TILE` rows of `TILE` pixels, 4 bytes a
+    /// pixel. A tile at the screen's right or bottom edge is narrower or shorter than `TILE`;
+    /// its pixels are still laid out `TILE` wide and `TILE` high, the rest zero.
+    #[must_use]
+    pub fn look_tiles(&self, mem: &dyn GuestMem, whole: bool, out: &mut Vec<u8>) -> Frame {
+        out.clear();
+        self.scan(mem, whole, Some(out))
+    }
+
+    fn scan(&self, mem: &dyn GuestMem, whole: bool, mut tiles: Option<&mut Vec<u8>>) -> Frame {
         let Ok(mut s) = self.0 .0.lock() else {
             return Frame::default();
         };
@@ -373,7 +397,9 @@ impl Display {
         // The tiles what was flushed touches, in screen pixels. A changed tile is returned
         // whole, never cut to what was flushed: its sum is of all of it, and the guest may
         // already have drawn in the rest of it for a frame it has not flushed yet.
-        let mut marked = vec![false; s.seen.sums.len()];
+        let mut marked = std::mem::take(&mut s.marked);
+        marked.clear();
+        marked.resize(s.seen.sums.len(), false);
         for r in if whole { vec![view] } else { damage } {
             let Some(r) = r.clip(shown) else {
                 continue;
@@ -391,7 +417,7 @@ impl Display {
         }
         let (limit_x, limit_y) = (shown.x - view.x + shown.w, shown.y - view.y + shown.h);
         let stride = u64::from(res.width) * BPP as u64;
-        let mut band = Vec::new();
+        let mut band = std::mem::take(&mut s.band);
         for ty in 0..rows {
             let row = &marked[(ty * cols) as usize..((ty + 1) * cols) as usize];
             let (Some(first), Some(last)) =
@@ -435,6 +461,27 @@ impl Display {
                     *seen = now;
                     differs || whole
                 };
+                // As tiles: this one goes out now, padded to a whole tile, and joins no run.
+                let changed = match tiles.as_deref_mut() {
+                    Some(out) if changed => {
+                        let (from, to) = part(tx);
+                        let head = [
+                            x0 + (from / BPP) as u32,
+                            top,
+                            ((to - from) / BPP) as u32,
+                            bottom - top,
+                        ];
+                        out.extend(head.iter().flat_map(|v| v.to_le_bytes()));
+                        let full = TILE as usize * BPP;
+                        for r in band.chunks(wide) {
+                            out.extend_from_slice(&r[from..to]);
+                            out.resize(out.len() + full - (to - from), 0);
+                        }
+                        out.resize(out.len() + (TILE - (bottom - top)) as usize * full, 0);
+                        false
+                    }
+                    _ => changed,
+                };
                 match (changed, run) {
                     (true, None) => run = Some((tx, tx)),
                     (true, Some((a, _))) => run = Some((a, tx)),
@@ -467,6 +514,7 @@ impl Display {
                 }
             }
         }
+        (s.marked, s.band) = (marked, band);
         f
     }
 }
@@ -875,6 +923,35 @@ mod tests {
         );
         drop(s);
         d
+    }
+
+    #[test]
+    fn a_look_as_tiles_holds_the_same_pixels_padded_to_whole_tiles() {
+        let mem = VecMem(Mutex::new(vec![0; 0x10000]));
+        mem.write(0x1000 + (16 + 3) * 4, &[1, 2, 3, 4]).unwrap();
+        let rects = screen(&mem, 16, 8).look(&mem, false);
+        let d = screen(&mem, 16, 8);
+        let mut out = vec![9; 5];
+        let f = d.look_tiles(&mem, false, &mut out);
+        assert_eq!((f.width, f.height), (16, 8));
+        assert!(f.rects.is_empty() && f.pixels.is_empty());
+        assert_eq!(out.len(), TILE_BYTES);
+        let head: Vec<u32> = out[..16]
+            .chunks(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        assert_eq!(head, [0, 0, 16, 8]);
+        let row = TILE as usize * BPP;
+        for y in 0..8 {
+            let at = 16 + y * row;
+            assert_eq!(out[at..at + 64], rects.pixels[y * 64..(y + 1) * 64]);
+            assert!(out[at + 64..at + row].iter().all(|b| *b == 0));
+        }
+        assert!(out[16 + 8 * row..].iter().all(|b| *b == 0));
+        // Nothing changed since: the buffer comes back empty, its room kept.
+        let room = out.capacity();
+        let _ = d.look_tiles(&mem, false, &mut out);
+        assert!(out.is_empty() && out.capacity() == room);
     }
 
     #[test]
