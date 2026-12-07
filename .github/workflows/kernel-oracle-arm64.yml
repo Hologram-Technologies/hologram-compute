@@ -37,7 +37,7 @@ env:
   MODEL_REF: phase1/arm64
   PRISM_CODE: "0.11.14"
   # Raise when the build steps below change: what is built is kept under a name made of its inputs.
-  ORACLE_RECIPE: "arm64-2"
+  ORACLE_RECIPE: "arm64-3"
   # drivers/gpu/drm/msm/registers/gen_header.py (built by arm64's defconfig) writes a header by
   # iterating a Python set of strings, whose order follows Python's hash seed: without a fixed
   # seed two builds of msm.ko differ. Fixing the seed is an input of the build, not a patch.
@@ -146,6 +146,11 @@ jobs:
           git checkout -q FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$LINUX_COMMIT"
           test "$(git status --porcelain | wc -l)" = 0
+          # Every file's time is the commit's, not the checkout's: msm's header generator
+          # (drivers/gpu/drm/msm/registers/gen_header.py, line 885) writes each XML file's time into
+          # the header's comment, and clang's DWARF 5 line table records an MD5 of each source file,
+          # so without this msm.ko differs with the time of checkout. An input, not a patch.
+          git ls-files -z | xargs -0 touch -h -d "@$(git log -1 --format=%ct)"
       - name: Configure
         if: steps.built.outputs.cache-hit != 'true'
         run: |
