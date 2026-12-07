@@ -22,13 +22,18 @@
 #![cfg_attr(not(test), warn(missing_docs))]
 
 pub mod agent_proto;
+pub mod base;
 pub mod boot;
 pub mod disk;
+pub mod insn;
+pub mod ioapic;
 pub mod kappa;
 pub mod layout;
 pub mod machine;
+pub mod native;
 pub mod pack;
 pub mod policy;
+pub mod rtc;
 pub mod virtio;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -39,7 +44,7 @@ pub mod vz;
 pub mod whp;
 
 pub use machine::{
-    Base, Config, Entry, Frame, Input, Listener, Machine, MachineError, Output, Pointer, Rect,
-    Slept, Snapshot, Stats, Woke,
+    Base, Config, Engine, Entry, Frame, Input, Listener, Machine, MachineError, Output, Pointer,
+    Rect, Slept, Snapshot, Stats, Woke,
 };
 pub use policy::{Answer, Window};
