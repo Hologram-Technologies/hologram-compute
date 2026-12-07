@@ -29,8 +29,8 @@ pub use crate::base::{import, load_base, workspace_of};
 use crate::boot;
 use crate::disk::KappaDisk;
 use crate::insn;
-use crate::kappa::{self, Manifest, Reader};
 use crate::ioapic::IoApic;
+use crate::kappa::{self, Manifest, Reader};
 use crate::layout::{self, Slot, PAGE};
 use crate::machine::{Base, Config, Lifecycle, MachineError, Output, Snapshot, Stats};
 use crate::pack::PackStore;
@@ -206,10 +206,7 @@ impl Bus {
 
     fn mmio_read(&self, addr: u64, data: &mut [u8]) {
         data.fill(0);
-        if let Some(off) = addr
-            .checked_sub(layout::IOAPIC_ADDR)
-            .filter(|o| *o < 0x20)
-        {
+        if let Some(off) = addr.checked_sub(layout::IOAPIC_ADDR).filter(|o| *o < 0x20) {
             let v = self.ioapic.lock().map_or(0, |a| a.read(off));
             let n = data.len().min(4);
             data[..n].copy_from_slice(&v.to_le_bytes()[..n]);
@@ -221,10 +218,7 @@ impl Bus {
     }
 
     fn mmio_write(&self, addr: u64, data: &[u8]) {
-        if let Some(off) = addr
-            .checked_sub(layout::IOAPIC_ADDR)
-            .filter(|o| *o < 0x20)
-        {
+        if let Some(off) = addr.checked_sub(layout::IOAPIC_ADDR).filter(|o| *o < 0x20) {
             let mut b = [0u8; 4];
             let n = data.len().min(4);
             b[..n].copy_from_slice(&data[..n]);
@@ -317,8 +311,7 @@ impl Bus {
                             width,
                             signed,
                         );
-                        self.part
-                            .set(vp, &[sys::RIP, name], &[next, Val::r64(new)])
+                        self.part.set(vp, &[sys::RIP, name], &[next, Val::r64(new)])
                     }
                     kind => {
                         let src = match kind {
@@ -747,8 +740,8 @@ impl WhpMachine {
         let bad = || MachineError::Store("machine state".into());
         let part = &self.bus.part;
         let mut r = Reader::new(b);
-        let ioapic = IoApic::restore(&mut Reader::new(r.bytes().map_err(|_| bad())?))
-            .ok_or_else(bad)?;
+        let ioapic =
+            IoApic::restore(&mut Reader::new(r.bytes().map_err(|_| bad())?)).ok_or_else(bad)?;
         *self.bus.ioapic.lock().map_err(|_| bad())? = ioapic;
         let reference = r.u64().map_err(|_| bad())?;
         let tsc = r.u64().map_err(|_| bad())?;
@@ -1230,9 +1223,7 @@ fn fill(
                 sc.spawn(move || {
                     let mut buf = vec![0u8; RUN as usize];
                     loop {
-                        let Some(&(a, b)) = runs.get(next.fetch_add(1, Ordering::Relaxed)) else {
-                            return None;
-                        };
+                        let &(a, b) = runs.get(next.fetch_add(1, Ordering::Relaxed))?;
                         let start = names[order[a] as usize].2;
                         let end = names[order[b - 1] as usize].2 + PAGE;
                         let span = &mut buf[..(end - start) as usize];
@@ -1313,12 +1304,7 @@ impl crate::machine::Engine for WhpMachine {
     fn wake(cfg: Config, snapshot: &Snapshot, disk_path: &Path) -> Result<Self, MachineError> {
         WhpMachine::wake(cfg, snapshot, disk_path)
     }
-    fn run_cmd(
-        &mut self,
-        cmd: &str,
-        cwd: &str,
-        timeout: Duration,
-    ) -> Result<Output, MachineError> {
+    fn run_cmd(&mut self, cmd: &str, cwd: &str, timeout: Duration) -> Result<Output, MachineError> {
         WhpMachine::run_cmd(self, cmd, cwd, timeout)
     }
     fn type_bytes(&self, bytes: &[u8]) {

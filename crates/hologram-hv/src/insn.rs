@@ -309,7 +309,10 @@ mod tests {
         assert_eq!(loaded(u64::MAX, 0x80, 1, r, 4, false), 0x80);
         assert_eq!(loaded(0, 0x80, 1, r, 4, true), 0xffff_ff80);
         assert_eq!(loaded(0, 0x80, 1, r, 8, true), 0xffff_ffff_ffff_ff80);
-        assert_eq!(loaded(0xaaaa_aaaa_aaaa_aaaa, 0x55, 1, r, 1, false), 0xaaaa_aaaa_aaaa_aa55);
+        assert_eq!(
+            loaded(0xaaaa_aaaa_aaaa_aaaa, 0x55, 1, r, 1, false),
+            0xaaaa_aaaa_aaaa_aa55
+        );
         assert_eq!(
             loaded(0xaaaa_aaaa_aaaa_aaaa, 0x1234, 2, r, 2, false),
             0xaaaa_aaaa_aaaa_1234
@@ -321,6 +324,9 @@ mod tests {
         assert_eq!(loaded(0, 0x7f, 1, ah, 1, false), 0x7f00);
         assert_eq!(stored(Kind::StoreReg(ah), 1, 0x1234), 0x12);
         assert_eq!(stored(Kind::StoreReg(r), 2, 0x1234_5678), 0x5678);
-        assert_eq!(stored(Kind::StoreImm(0xffff_ffff_8000_0000), 8, 0), 0xffff_ffff_8000_0000);
+        assert_eq!(
+            stored(Kind::StoreImm(0xffff_ffff_8000_0000), 8, 0),
+            0xffff_ffff_8000_0000
+        );
     }
 }

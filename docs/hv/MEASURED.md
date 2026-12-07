@@ -84,7 +84,7 @@ Not measured or not working:
 
 - **7680x4320 does not work yet.** The guest took the size (its pointer range became 7680x4320), then the device refused one of its buffers (`RESOURCE_CREATE_2D` answered `INVALID_PARAMETER`) and the screen stayed blank. Not yet diagnosed.
 - Time from a key press to the changed pixel. The parts are measured (delivery is in the call; a frame reaches the host in 3–12 ms) but not the sum.
-- The path from these rectangles to pixels in the app's window (the Tauri side), and anything on macOS or Windows.
+- The path from these rectangles to pixels in the app's window (the Tauri side), and anything on macOS. Windows is measured below.
 - The SSH test ran with seccomp in its default mode (a refused call fails), not `kill`.
 - One wake of about a dozen did not reach the agent in 30 s; not reproduced, not diagnosed.
 
@@ -95,9 +95,71 @@ hv screen --store S --base K --screen 1920x1080 --allow snapshot.debian.org --se
 HV_SECCOMP=kill hv screen --store S --snapshot K2 --disk disk.img --screen 3840x2160 --png shot --measure 4 --app '<start gnome-text-editor>'
 ```
 
-## Windows (WHP), tried here
+## Windows (WHP)
 
-`hv whp` creates a WHP partition, loads the same kernel through the same PVH code, and runs it. The pinned kernel takes the PVH entry, switches to long mode and runs its own code until its first I/O APIC access (`exit reason 1`, memory access at `gpa 0xfec00000`). WHP has no in-kernel I/O APIC or PIT, and its MMIO exits need an instruction emulator (`WHvEmulator`). Those two pieces are what remain before the shared virtio devices can be attached on Windows. Until then, a Windows computer with WSL2 runs the machine on KVM there, as measured above.
+2026-12-07, the same desktop, Windows 11 itself: `hv.exe` is a Windows program that runs the machine through the Windows Hypervisor Platform. WSL2 takes no part. The same pinned kernel, agent, modules and disks as above; the KVM column was measured again the same day, inside WSL2, from the same source.
+
+The pinned Debian, 4 vCPUs, 2 GiB (`hv bench`, then `hv wake`):
+
+| | WHP on Windows | KVM in WSL2 |
+|---|---|---|
+| Cold boot to the agent's first answer | 0.89 s | 0.67 s |
+| Cold boot to the login prompt | 3.65 s | 3.27 s |
+| Cold boot to a shell | 3.69 s | 3.31 s |
+| Workload, first run / again | 0.293 s / 0.143 s | 0.320 s / 0.164 s |
+| SHA-256 of 16 MB | 0.025 s | 0.036 s |
+| Write 256 MB and sync | 0.73 s | 1.29 s |
+| First sleep | 0.51 s | 2.10 s |
+| Wake to a shell | 0.10–0.13 s (3 runs) | 0.13 s |
+| Bytes read from the store by then | 196 MB (every named page) | 24 MB (the pages touched) |
+| Monitor memory after the workload | 6.9 MB | 4.6 MB |
+| Monitor memory after a wake | 12.4 MB | 10.2 MB |
+
+The GNOME desktop (the Debian 13 image of the section above), 4 vCPUs, 3 GiB, 1920x1080, woken from sleep, each phase 4 s (`hv screen --measure 4`):
+
+| | WHP on Windows | KVM in WSL2 (from above) |
+|---|---|---|
+| Wake to the first command | 0.49 s | 2.1 s |
+| Wake to the first frame on the screen | 0.51 s | 5.7 s |
+| A look at the whole screen | 8.3 MB in 4.4 ms | 8.3 MB in 3.5–4.7 ms |
+| Idle desktop: frames, bytes | 0, 0 | 0, 0 |
+| Idle desktop: host processor time | 4.7 % of one processor | not measured |
+| Idle desktop: monitor memory / guest memory held | 46.9 MB / 1.65 GB | 5.7 MB / not recorded |
+| Pointer moving: frames, bytes | 0, 0 | 0, 0 |
+| Typing in the text editor: frames a second | 12.8 | 12.8 |
+| Typing: frame finished to rectangles in the host, median (p95) | 1.1 ms (1.5) | 1.5 ms (1.8–2.3) |
+| Dragging a 700x520 window: frames a second | 97 (93 in an earlier run) | 106 |
+| Dragging: frame finished to rectangles in the host, median (p95) | 1.3 ms (1.6) | 1.8 ms (2.5) |
+| The screen rebuilt from the looks' rectangles alone equals the screen | yes, every pixel | yes, every pixel |
+
+Also checked on Windows: the guest sees 4 processors and can run on each; a listed name is reached and an unlisted one is refused; guest port 22 forwarded to `127.0.0.1` gave the SSH banner in 25.8 ms and was refused after the forward closed; the pointer sent to the centre is at (949, 528) in the guest; `hv api` (the plugin's handle: files while asleep, wake on first use, sleep, wake again, stop) passes every check; a machine that slept on WHP is refused by KVM by name, and the same check refuses the other direction.
+
+How it differs from KVM, and what that costs:
+
+- **The platform gives a processor and a local APIC, nothing else.** The I/O APIC, the CMOS clock and the decoding of the instruction behind a device access are this crate's (`ioapic.rs`, `rtc.rs`, `insn.rs`).
+- **The guest's clock is Hyper-V's**, not KVM's, so the guest finds a different clock device. A machine therefore wakes only on the backend it slept on; the other refuses it by name (`whp.backend`). One snapshot for both needs a clock both offer; see `snapshot-portability.md`.
+- **A wake reads every named page first** (1.65 GB in 0.5 s for the desktop, from a warm file cache). KVM fetches a page on first touch. With a cold cache or a store on another computer the Windows wake grows with the machine's size; fetching on first touch there is not built.
+- **Guest memory is committed whole.** Windows charges all of the machine's RAM against the commit limit at boot, though physical memory is taken only as pages are touched.
+- **No system-call filter.** Linux threads run under seccomp; Windows has no equivalent built here. The guest is still confined by the partition, the devices' bounds and the policy words.
+- **The monitor holds more memory with a screen** (46.9 MB against 5.7 MB). The measuring tool's own copy of the screen and its PNGs are in that figure on Windows; the split was not taken.
+
+Not measured or not working on Windows:
+
+- A cold boot straight to the GNOME desktop (only the wake was timed; the one cold boot also installed packages).
+- 3840x2160 and larger; resizing a woken screen.
+- SSH through the forward (the banner arrived; no key was installed to log in).
+- A wake with a cold file cache.
+- In CI: the hosted Windows runner runs the crate's unit tests and one test that runs guest code in a partition if the platform is present there, and says so if it is not. The whole-machine test (`tests/whp_machine.rs`: boot, run, sleep, wake) needs the pinned files and runs on a computer that has them, as on Linux.
+
+Reproduce:
+
+```sh
+cargo build --release -p hologram-hv --bin hv
+hv import --store S --vmlinuz vmlinuz --agent hologram-hv-agent --modules <kernel modules dir> --disk disk.img
+hv bench --store S --base <base κ> ; hv wake --store S --snapshot <κ> --disk disk.img --workload
+hv api --store S --base <base κ>
+HV_STORE=S HV_BASE=<base κ> HV_DISK=disk.img cargo test --release -p hologram-hv --test whp_machine
+```
 
 ## Reproduce
 

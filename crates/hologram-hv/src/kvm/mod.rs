@@ -1252,12 +1252,7 @@ impl crate::machine::Engine for KvmMachine {
     fn wake(cfg: Config, snapshot: &Snapshot, disk_path: &Path) -> Result<Self, MachineError> {
         KvmMachine::wake(cfg, snapshot, disk_path)
     }
-    fn run_cmd(
-        &mut self,
-        cmd: &str,
-        cwd: &str,
-        timeout: Duration,
-    ) -> Result<Output, MachineError> {
+    fn run_cmd(&mut self, cmd: &str, cwd: &str, timeout: Duration) -> Result<Output, MachineError> {
         KvmMachine::run_cmd(self, cmd, cwd, timeout)
     }
     fn type_bytes(&self, bytes: &[u8]) {

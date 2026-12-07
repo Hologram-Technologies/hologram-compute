@@ -330,8 +330,9 @@ fn main() {
             let t0 = Instant::now();
             let mut m = match a.get("snapshot") {
                 Some(k) => Vm::wake(cfg, &label(k.clone()), &PathBuf::from(get("disk"))),
-                None => load_base(&cfg.store, &label(get("base")))
-                    .and_then(|base| Vm::boot(cfg, &base)),
+                None => {
+                    load_base(&cfg.store, &label(get("base"))).and_then(|base| Vm::boot(cfg, &base))
+                }
             }
             .unwrap_or_else(|e| fail(e));
             println!("agent_ready_s {:.3}", m.ready_after.as_secs_f64());
@@ -471,13 +472,7 @@ mod screen {
     }
 
     /// Look at the screen for `secs` while `act` drives it, and print what the looks cost.
-    fn measure(
-        m: &Vm,
-        canvas: &mut Canvas,
-        name: &str,
-        secs: f64,
-        mut act: impl FnMut(&Vm, f64),
-    ) {
+    fn measure(m: &Vm, canvas: &mut Canvas, name: &str, secs: f64, mut act: impl FnMut(&Vm, f64)) {
         let d = m.display();
         let first = m.look(false);
         canvas.apply(&first);
@@ -661,8 +656,10 @@ mod screen {
                 );
             }
             if let Some((mon, guest)) = m.monitor_rss() {
-                println!("idle_monitor_bytes {mon}
-idle_guest_resident_bytes {guest}");
+                println!(
+                    "idle_monitor_bytes {mon}
+idle_guest_resident_bytes {guest}"
+                );
             }
             if let Some(cmd) = a.get("app") {
                 // GNOME opens on its overview: Escape leaves it, so the app's window has the keys.

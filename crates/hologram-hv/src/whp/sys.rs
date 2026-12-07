@@ -12,20 +12,18 @@ use std::ffi::c_void;
 use windows::Win32::System::Hypervisor::{
     WHvCancelRunVirtualProcessor, WHvCapabilityCodeHypervisorPresent,
     WHvCapabilityCodeSyntheticProcessorFeaturesBanks, WHvCreatePartition,
-    WHvCreateVirtualProcessor, WHvDeletePartition, WHvGetCapability,
-    WHvGetPartitionProperty, WHvGetVirtualProcessorCpuidOutput,
-    WHvGetVirtualProcessorInterruptControllerState2, WHvGetVirtualProcessorRegisters,
-    WHvGetVirtualProcessorXsaveState, WHvMapGpaRange, WHvPartitionPropertyCodeReferenceTime,
-    WHvSetVirtualProcessorInterruptControllerState2, WHvSetVirtualProcessorXsaveState,
-    WHvSuspendPartitionTime,
+    WHvCreateVirtualProcessor, WHvDeletePartition, WHvGetCapability, WHvGetPartitionProperty,
+    WHvGetVirtualProcessorCpuidOutput, WHvGetVirtualProcessorInterruptControllerState2,
+    WHvGetVirtualProcessorRegisters, WHvGetVirtualProcessorXsaveState, WHvMapGpaRange,
     WHvMapGpaRangeFlagExecute, WHvMapGpaRangeFlagRead, WHvMapGpaRangeFlagTrackDirtyPages,
     WHvMapGpaRangeFlagWrite, WHvPartitionPropertyCodeLocalApicEmulationMode,
-    WHvPartitionPropertyCodeProcessorCount,
-    WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks, WHvQueryGpaRangeDirtyBitmap, WHvRequestInterrupt,
-    WHvRunVirtualProcessor, WHvSetPartitionProperty, WHvSetVirtualProcessorRegisters,
-    WHvSetupPartition, WHvX64LocalApicEmulationModeXApic, WHV_INTERRUPT_CONTROL,
-    WHV_PARTITION_HANDLE, WHV_PARTITION_PROPERTY_CODE, WHV_REGISTER_NAME, WHV_REGISTER_VALUE,
-    WHV_RUN_VP_EXIT_CONTEXT,
+    WHvPartitionPropertyCodeProcessorCount, WHvPartitionPropertyCodeReferenceTime,
+    WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks, WHvQueryGpaRangeDirtyBitmap,
+    WHvRequestInterrupt, WHvRunVirtualProcessor, WHvSetPartitionProperty,
+    WHvSetVirtualProcessorInterruptControllerState2, WHvSetVirtualProcessorRegisters,
+    WHvSetVirtualProcessorXsaveState, WHvSetupPartition, WHvSuspendPartitionTime,
+    WHvX64LocalApicEmulationModeXApic, WHV_INTERRUPT_CONTROL, WHV_PARTITION_HANDLE,
+    WHV_PARTITION_PROPERTY_CODE, WHV_REGISTER_NAME, WHV_REGISTER_VALUE, WHV_RUN_VP_EXIT_CONTEXT,
 };
 
 /// A register's name (the platform's number for it).
@@ -468,12 +466,7 @@ impl Partition {
         area.0[..state.len()].copy_from_slice(state);
         // SAFETY: an aligned buffer of ours holding `state.len()` bytes.
         unsafe {
-            WHvSetVirtualProcessorXsaveState(
-                self.0,
-                vp,
-                area.0.as_ptr().cast(),
-                state.len() as u32,
-            )
+            WHvSetVirtualProcessorXsaveState(self.0, vp, area.0.as_ptr().cast(), state.len() as u32)
         }
         .map_err(err("set xsave"))
     }
@@ -561,7 +554,11 @@ impl Partition {
     ///
     /// The platform's.
     pub fn set_reference_time(&self, t: u64) -> Result<(), String> {
-        self.property(WHvPartitionPropertyCodeReferenceTime, &t, "set reference time")
+        self.property(
+            WHvPartitionPropertyCodeReferenceTime,
+            &t,
+            "set reference time",
+        )
     }
 
     /// Make a running (or the next) [`Partition::run`] of `vp` return [`Exit::Canceled`].
@@ -636,5 +633,49 @@ impl Drop for Partition {
     fn drop(&mut self) {
         // SAFETY: the handle is ours and deleted once; its processors go with it.
         let _ = unsafe { WHvDeletePartition(self.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{present, Exit, Partition, Val, CS, RFLAGS, RIP};
+    use crate::virtio::GuestMem;
+    use crate::whp::mem::GuestRam;
+
+    /// A partition runs guest code and hands back its port write. Where the platform is not
+    /// present (a computer or a CI runner without it), the test says so and checks nothing.
+    #[test]
+    fn a_partition_runs_guest_code() {
+        if !present() {
+            eprintln!("whp.absent: the Windows Hypervisor Platform is not present; not run");
+            return;
+        }
+        let ram = GuestRam::new(1 << 20).expect("guest memory");
+        // mov al, 0x41; out 0xf8, al; hlt
+        ram.write(0x1000, &[0xb0, 0x41, 0xe6, 0xf8, 0xf4])
+            .expect("in range");
+        let part = Partition::new(1).expect("partition");
+        // SAFETY: `ram` is committed and outlives `part` (declared first, dropped last).
+        unsafe { part.map(ram.host_ptr(), 0, ram.len(), true) }.expect("map");
+        part.set(
+            0,
+            &[CS, RIP, RFLAGS],
+            &[
+                Val::segment(0, 0xffff, 0, 0x9b),
+                Val::r64(0x1000),
+                Val::r64(2),
+            ],
+        )
+        .expect("registers");
+        match part.run(0).expect("run") {
+            Exit::Io {
+                port, write, rax, ..
+            } => {
+                assert_eq!(port, 0xf8);
+                assert!(write);
+                assert_eq!(rax as u8, 0x41);
+            }
+            _ => panic!("the guest's port write did not come back"),
+        }
     }
 }

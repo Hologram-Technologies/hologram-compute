@@ -41,14 +41,8 @@ impl GuestRam {
     /// The system's (most often: not enough commit left for a machine this size).
     pub fn new(len: u64) -> io::Result<Self> {
         // SAFETY: a fresh allocation; no existing memory is affected.
-        let ptr = unsafe {
-            VirtualAlloc(
-                None,
-                len as usize,
-                MEM_COMMIT | MEM_RESERVE,
-                PAGE_READWRITE,
-            )
-        };
+        let ptr =
+            unsafe { VirtualAlloc(None, len as usize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
         if ptr.is_null() {
             return Err(io::Error::last_os_error());
         }

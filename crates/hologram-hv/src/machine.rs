@@ -439,8 +439,7 @@ pub trait Engine: Sized {
     /// # Errors
     ///
     /// [`MachineError::Agent`] when the agent does not answer.
-    fn run_cmd(&mut self, cmd: &str, cwd: &str, timeout: Duration)
-        -> Result<Output, MachineError>;
+    fn run_cmd(&mut self, cmd: &str, cwd: &str, timeout: Duration) -> Result<Output, MachineError>;
     /// Type into the serial console.
     fn type_bytes(&self, bytes: &[u8]);
     /// The console's recent output.

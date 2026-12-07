@@ -31,7 +31,9 @@ fn msrs() -> Vec<Name> {
         .chain(0x2010..=0x201f)
         .chain(0x2040..=0x204f)
         .chain(0x2070..=0x207a)
-        .chain([0x207b, 0x2084, 0x208b, 0x208c, 0x208d, 0x208e, 0x208f, 0x2090])
+        .chain([
+            0x207b, 0x2084, 0x208b, 0x208c, 0x208d, 0x208e, 0x208f, 0x2090,
+        ])
         .chain(0x2091..=0x2093)
         .chain([0x5002, 0x5001, 0x5017, 0x5013])
         .collect()
@@ -78,10 +80,7 @@ pub fn save(part: &Partition, vp: u32) -> Result<Vec<u8>, String> {
     let mut o = Vec::with_capacity(8192);
     let names = core();
     let values = part.get(vp, &names)?;
-    put_regs(
-        &mut o,
-        &names.into_iter().zip(values).collect::<Vec<_>>(),
-    );
+    put_regs(&mut o, &names.into_iter().zip(values).collect::<Vec<_>>());
     // Only the registers this processor has.
     let kept: Vec<(Name, Val)> = msrs()
         .into_iter()
@@ -91,10 +90,7 @@ pub fn save(part: &Partition, vp: u32) -> Result<Vec<u8>, String> {
     put(&mut o, &part.xsave(vp)?);
     put(&mut o, &part.apic(vp)?);
     let values = part.get(vp, &EVENTS)?;
-    put_regs(
-        &mut o,
-        &EVENTS.into_iter().zip(values).collect::<Vec<_>>(),
-    );
+    put_regs(&mut o, &EVENTS.into_iter().zip(values).collect::<Vec<_>>());
     Ok(o)
 }
 
