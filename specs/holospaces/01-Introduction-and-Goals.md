@@ -1,7 +1,7 @@
 # Introduction and Goals
 
 holospaces is a UOR-native *workload control plane* over the
-[hologram](https://github.com/Hologram-Technologies/hologram) substrate.
+[hologram](https://github.com/Hologram-Technologies/hologram-compute) substrate.
 It provisions, places, and runs *holospaces* — bootable,
 content-addressed **workloads** that range from a single compute
 artifact to a full Linux development environment — across every compute
@@ -81,4 +81,4 @@ Constraints).
 |--------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------|
 | **Operator**                                                                                                                               | Provision and manage holospaces from a familiar console; sign in once and find their holospaces on every instance.                                   |
 | **Contributors / agents**                                                                                                                  | A single authoritative specification (this documentation) with no gaps, inconsistencies, or assumptions; every implemented feature links back to it. |
-| **Upstream projects** ([hologram](https://github.com/Hologram-Technologies/hologram), [UOR-Foundation](https://github.com/UOR-Foundation)) | holospaces consumes their published interfaces and describes them by reference, never forking or restating their internals.                          |
+| **Upstream projects** ([hologram](https://github.com/Hologram-Technologies/hologram-compute), [UOR-Foundation](https://github.com/UOR-Foundation)) | holospaces consumes their published interfaces and describes them by reference, never forking or restating their internals.                          |

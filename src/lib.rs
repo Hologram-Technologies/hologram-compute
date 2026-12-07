@@ -6,7 +6,7 @@
 //! ```toml
 //! [dependencies]
 //! hologram = {
-//!     git = "https://github.com/Hologram-Technologies/hologram",
+//!     git = "https://github.com/Hologram-Technologies/hologram-compute",
 //!     features = ["backend", "compiler", "exec"],
 //! }
 //! ```

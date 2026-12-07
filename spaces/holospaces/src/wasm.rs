@@ -2,7 +2,7 @@
 //!
 //! Realizes the cross-cutting concept *Two compute forms* (arc42 chapter 8,
 //! `docs/src/arc42/adoc/08_concepts.adoc`): general/system code is a *Wasm code
-//! module*, run by [hologram](https://github.com/Hologram-Technologies/hologram)'s
+//! module*, run by [hologram](https://github.com/Hologram-Technologies/hologram-compute)'s
 //! runtime via its `ContainerEngine` seam.
 //!
 //! A Wasm code module is accepted only if it is *specification-valid* (the

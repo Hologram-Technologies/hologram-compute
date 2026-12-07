@@ -6,7 +6,7 @@ The project’s life-cycle model is this documentation system itself: arc42 + C4
 
 ## Infrastructure management
 
-Development and build infrastructure is declared as code: the devcontainer (toolchain), the documentation pipeline (`docs/scripts/`), and CI (`.github/workflows/`). The runtime infrastructure is the [hologram](https://github.com/Hologram-Technologies/hologram) substrate, consumed by reference — holospaces operates no infrastructure of its own (ADR-001).
+Development and build infrastructure is declared as code: the devcontainer (toolchain), the documentation pipeline (`docs/scripts/`), and CI (`.github/workflows/`). The runtime infrastructure is the [hologram](https://github.com/Hologram-Technologies/hologram-compute) substrate, consumed by reference — holospaces operates no infrastructure of its own (ADR-001).
 
 ## Portfolio management
 

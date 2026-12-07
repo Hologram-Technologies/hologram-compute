@@ -3,7 +3,7 @@
 //! Realizes the *.holo Engine* building block (arc42 chapter 5,
 //! `docs/src/arc42/adoc/05_building_block_view.adoc`) and the cross-cutting
 //! concept *Two compute forms* (arc42 chapter 8): a `.holo` (tensor) artifact
-//! is run by the [hologram](https://github.com/Hologram-Technologies/hologram)
+//! is run by the [hologram](https://github.com/Hologram-Technologies/hologram-compute)
 //! executor. holospaces supplies this execution backend (arc42 chapter 7); it
 //! does not re-implement the executor — it binds to `hologram-exec`.
 //!

@@ -15,7 +15,7 @@
 | *Hologram (the platform)* | holospaces' first-party holospace; its code is the Platform Manager.
 | *Platform Manager* | The operator console that manages holospaces; served from GitHub Pages.
 | *Sign-in / identity* | Unlocking a self-sovereign key (not a server account) that links an operator's instances for sync.
-| *The substrate* | The https://github.com/Hologram-Technologies/hologram[hologram] storage (KappaStore) · network (KappaSync) · runtime (ContainerRuntime), plus the `.holo` executor. Authoritative in hologram.
+| *The substrate* | The https://github.com/Hologram-Technologies/hologram-compute[hologram] storage (KappaStore) · network (KappaSync) · runtime (ContainerRuntime), plus the `.holo` executor. Authoritative in hologram.
 | *Two compute forms* | A Wasm code module (general/system code) or a tensor `.holo` (compute); both κ-addressed.
 | *Verify by re-derivation* | Accepting a received byte only after re-computing its κ.
 | *The store is the memory* | The content-addressed store is the address space; RAM is a cache.

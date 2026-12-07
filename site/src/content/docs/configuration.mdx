@@ -27,7 +27,7 @@ Enable features in `Cargo.toml`:
 
 ```toml
 [dependencies]
-hologram-backend = { git = "https://github.com/Hologram-Technologies/hologram", features = ["parallel"] }
+hologram-backend = { git = "https://github.com/Hologram-Technologies/hologram-compute", features = ["parallel"] }
 ```
 
 Enable source frontend features on `hologram-compiler` when a build needs to
@@ -36,7 +36,7 @@ parse host-language files:
 ```toml
 [dependencies]
 hologram-compiler = {
-  git = "https://github.com/Hologram-Technologies/hologram",
+  git = "https://github.com/Hologram-Technologies/hologram-compute",
   features = ["frontend-python", "frontend-typescript", "frontend-rust"],
 }
 ```

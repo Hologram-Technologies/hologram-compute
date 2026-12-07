@@ -27,8 +27,8 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Hologram-Technologies/hologram"
-Repository = "https://github.com/Hologram-Technologies/hologram"
+Homepage = "https://github.com/Hologram-Technologies/hologram-compute"
+Repository = "https://github.com/Hologram-Technologies/hologram-compute"
 
 [tool.setuptools.packages.find]
 where = ["."]

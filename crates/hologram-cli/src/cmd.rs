@@ -680,7 +680,7 @@ fn browser_boot_page(kappa: &str, archive_sha256: &str) -> String {
 <label>Input bytes (hex)<textarea id="input"></textarea></label><button id="run" disabled>Run</button>
 <pre id="status">Verifying application and browser engine…</pre>
 <script type="module">
-const COMMIT='{commit}', BASE=`https://cdn.jsdelivr.net/gh/Hologram-Technologies/hologram@${{COMMIT}}/site/public/demo/pkg/`;
+const COMMIT='{commit}', BASE=`https://cdn.jsdelivr.net/gh/Hologram-Technologies/hologram-compute@${{COMMIT}}/site/public/demo/pkg/`;
 const expected={{app:'{archive_sha256}',js:'{js_sha}',wasm:'{wasm_sha}'}};
 const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
 async function checked(url,want){{const b=await (await fetch(url)).arrayBuffer();if(hex(await crypto.subtle.digest('SHA-256',b))!==want)throw new Error(`digest mismatch: ${{url}}`);return b}}

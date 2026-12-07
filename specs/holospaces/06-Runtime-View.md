@@ -79,7 +79,7 @@ container daemon, no POSIX checkout.
 
 2.  The Boot Layer resolves the κ (locally, else fetched and verified,
     Law L5) and runs it via the **.holo Engine** over the
-    [hologram](https://github.com/Hologram-Technologies/hologram)
+    [hologram](https://github.com/Hologram-Technologies/hologram-compute)
     executor (a tensor-compute run, distinct from the Wasm
     `ContainerEngine`).
 

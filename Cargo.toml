@@ -94,7 +94,7 @@ edition = "2021"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 authors = ["UOR Foundation"]
-repository = "https://github.com/Hologram-Technologies/hologram"
+repository = "https://github.com/Hologram-Technologies/hologram-compute"
 
 [workspace.dependencies]
 hologram-types    = { version = "=0.14.0", path = "crates/hologram-types", default-features = false }

@@ -242,9 +242,9 @@ jobs:
           ```toml
           [dependencies]
           # Depend on the specific crates you need (all share one version):
-          hologram-compiler = { git = "https://github.com/Hologram-Technologies/hologram", tag = "v${{ needs.verify.outputs.version }}" }
-          hologram-exec     = { git = "https://github.com/Hologram-Technologies/hologram", tag = "v${{ needs.verify.outputs.version }}" }
-          hologram-compute  = { git = "https://github.com/Hologram-Technologies/hologram", tag = "v${{ needs.verify.outputs.version }}" }
+          hologram-compiler = { git = "https://github.com/Hologram-Technologies/hologram-compute", tag = "v${{ needs.verify.outputs.version }}" }
+          hologram-exec     = { git = "https://github.com/Hologram-Technologies/hologram-compute", tag = "v${{ needs.verify.outputs.version }}" }
+          hologram-compute  = { git = "https://github.com/Hologram-Technologies/hologram-compute", tag = "v${{ needs.verify.outputs.version }}" }
           ```
 
           #### CLI Binary
@@ -254,7 +254,7 @@ jobs:
           #### Source provenance
 
           The deterministic source archive and commit manifest are signed with GitHub OIDC build
-          provenance. Verify them with `gh attestation verify <file> --repo Hologram-Technologies/hologram`;
+          provenance. Verify them with `gh attestation verify <file> --repo Hologram-Technologies/hologram-compute`;
           the unsigned Git tag is a locator, not the release trust root.
 
           ### Changes
@@ -292,11 +292,11 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "1. **Git Dependency** (Recommended for Libraries)" >> $GITHUB_STEP_SUMMARY
           echo "   \`\`\`toml" >> $GITHUB_STEP_SUMMARY
-          echo "   hologram-exec = { git = \"https://github.com/Hologram-Technologies/hologram\", tag = \"v${{ needs.verify.outputs.version }}\" }" >> $GITHUB_STEP_SUMMARY
+          echo "   hologram-exec = { git = \"https://github.com/Hologram-Technologies/hologram-compute\", tag = \"v${{ needs.verify.outputs.version }}\" }" >> $GITHUB_STEP_SUMMARY
           echo "   \`\`\`" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "2. **Binary Download** (For CLI Tool)" >> $GITHUB_STEP_SUMMARY
-          echo "   - Download from [GitHub Releases](https://github.com/Hologram-Technologies/hologram/releases/tag/v${{ needs.verify.outputs.version }})" >> $GITHUB_STEP_SUMMARY
+          echo "   - Download from [GitHub Releases](https://github.com/Hologram-Technologies/hologram-compute/releases/tag/v${{ needs.verify.outputs.version }})" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### Note on GitHub Packages" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
