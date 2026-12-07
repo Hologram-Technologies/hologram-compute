@@ -12,6 +12,8 @@
 //! `screen` gives the machine a screen, a keyboard and a pointer, waits for the guest's desktop,
 //! saves it as a PNG, and measures what looking at it costs while it idles, while keys are
 //! typed, while the pointer moves and while a window is dragged (see `mod screen`).
+//! `--serve PORT` then shows the screen in a browser on this computer (`http://127.0.0.1:PORT/`),
+//! with its keys and pointer: a tool for a person to try the machine, not the app.
 //!
 //! `bench` boots cold, logs in on the console as the QEMU baseline does, runs the baseline's
 //! workload through the agent, and sleeps; `wake` wakes the snapshot, runs the workload again
@@ -825,6 +827,118 @@ mod screen {
                 }
                 Err(e) => println!("forward_failed {e}"),
             }
+        }
+
+        if let Some(port) = a.get("serve").map(|v| v.parse::<u16>().expect("--serve")) {
+            serve(m, port);
+        }
+    }
+
+    /// One request: its first line and its body.
+    fn request(s: &mut std::net::TcpStream) -> Option<(String, Vec<u8>)> {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let end = loop {
+            if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break i + 4;
+            }
+            let n = s.read(&mut chunk).ok()?;
+            if n == 0 || buf.len() > 1 << 16 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        };
+        let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+        let len = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(1 << 20);
+        let mut body = buf[end..].to_vec();
+        while body.len() < len {
+            let n = s.read(&mut chunk).ok()?;
+            if n == 0 {
+                return None;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        let line = String::from_utf8_lossy(&buf[..end]);
+        Some((line.lines().next()?.to_string(), body))
+    }
+
+    /// `--serve PORT`: the screen in a browser on this computer, for a person to try. A page on
+    /// `127.0.0.1` posts its keys and pointer and gets back the tiles that changed. One request
+    /// at a time, one connection each; nothing leaves the computer. A test tool, not the app.
+    fn serve(m: &KvmMachine, port: u16) {
+        let l = match std::net::TcpListener::bind(("127.0.0.1", port)) {
+            Ok(l) => l,
+            Err(e) => return println!("serve_failed {e}"),
+        };
+        println!("serve http://127.0.0.1:{port}/");
+        for mut s in l.incoming().flatten() {
+            let _ = s.set_nodelay(true);
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            let Some((line, body)) = request(&mut s) else {
+                continue;
+            };
+            let (kind, out): (&str, Vec<u8>) = if line.starts_with("GET / ") {
+                (
+                    "text/html; charset=utf-8",
+                    include_bytes!("view.html").to_vec(),
+                )
+            } else if line.starts_with("POST /off") {
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                println!("serve_off");
+                return;
+            } else if line.starts_with("POST /io") {
+                for e in body.as_chunks::<8>().0 {
+                    let word = |i: usize| u16::from_le_bytes([e[i], e[i + 1]]);
+                    let (down, code) = (e[1] != 0, word(2));
+                    let _ = m.send_input(match e[0] {
+                        0 => Input::Key { code, down },
+                        1 => Input::Move {
+                            x: word(4),
+                            y: word(6),
+                        },
+                        2 => Input::Button { code, down },
+                        _ => Input::Wheel {
+                            dx: i32::from(word(4) as i16),
+                            dy: i32::from(word(6) as i16),
+                        },
+                    });
+                }
+                let whole = line.contains("whole=1");
+                if !whole {
+                    // The page asks again at once: wait here a little for the guest to draw.
+                    let _ = m.display().wait(Duration::from_millis(8));
+                }
+                let t = Instant::now();
+                let f = m.look(whole);
+                let took = t.elapsed().as_micros() as u32;
+                let mut out = Vec::with_capacity(16 + f.rects.len() * 16 + f.pixels.len());
+                for v in [f.width, f.height, f.rects.len() as u32, took] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+                for r in &f.rects {
+                    for v in [r.x, r.y, r.w, r.h] {
+                        out.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+                out.extend_from_slice(&f.pixels);
+                ("application/octet-stream", out)
+            } else {
+                ("text/plain", Vec::new())
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                out.len()
+            );
+            let _ = s
+                .write_all(head.as_bytes())
+                .and_then(|()| s.write_all(&out));
         }
     }
 }
