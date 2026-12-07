@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>jit spike</title><pre id="out">running</pre>
+<script type="module">
+const q = new URLSearchParams(location.search);
+const w = new Worker("./worker.mjs?" + q.toString(), { type: "module" });
+w.onmessage = ({ data }) => { window.result = data; document.getElementById("out").textContent = JSON.stringify(data); };
+w.onerror = (e) => { window.result = { error: String(e.message || e) }; };
+</script>

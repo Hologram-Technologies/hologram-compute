@@ -64,6 +64,10 @@ pub mod pc;
 /// machines (one κ-disk/9p/NAT implementation, two thin MMIO transports).
 mod devbus;
 
+/// SPIKE: a block compiler for the RISC-V core (wasm32 only, behind the `jit` feature).
+#[cfg(all(feature = "jit", target_arch = "wasm32"))]
+mod jit;
+
 /// The instruction-set architecture a holospace's guest runs (ADR-021). The
 /// system emulator is one of two ISA targets — the RISC-V `RV64GC` core (this
 /// module, `CC-9`) or the AArch64 `ARMv8-A` core ([`aarch64`], `CC-35`/`CC-36`).
@@ -402,6 +406,26 @@ pub struct Emulator {
     tlb: Box<[[TlbEntry; TLB_SETS]; 3]>,
     /// The current TLB generation; an entry is live iff its `gen` matches.
     tlb_gen: u64,
+    /// SPIKE: the block compiler (a pure cache; never part of a snapshot).
+    #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+    jit: Option<Box<jit::Jit>>,
+    /// SPIKE: the physical byte range of the block now running.
+    #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+    jit_lo: u64,
+    #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+    jit_hi: u64,
+    /// SPIKE: what compiled code reads directly.
+    #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+    jit_ctx: jit::Ctx,
+    /// SPIKE: one flag per page of RAM: a region was translated from bytes in it.
+    #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+    jit_code: Vec<u8>,
+    /// SPIKE: bumped for a page when it is flagged and something stores into it.
+    #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+    jit_page_gen: Vec<u32>,
+    /// SPIKE: bumped whenever a device is given guest memory to write.
+    #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+    jit_dev: u32,
 }
 
 /// The CLINT memory-mapped region (one hart): `msip` at +0, `mtimecmp` at
@@ -476,6 +500,7 @@ const MSTATUS_XLATE_BITS: u64 = (1 << 17) | (1 << 18) | (1 << 19) | (3 << 11);
 /// Valid iff `gen` equals the emulator's current `tlb_gen` (a generation bump is
 /// a whole-TLB flush — see [`Emulator::tlb_flush`]).
 #[derive(Clone, Copy)]
+#[repr(C)] // SPIKE: compiled blocks read entries directly, so the field order is fixed.
 struct TlbEntry {
     /// The virtual page number (`vaddr >> 12`) this entry translates.
     tag: u64,
@@ -713,6 +738,10 @@ impl Plic {
 
     /// True if `context` has a deliverable external interrupt (drives `*EIP`).
     fn pending_for(&self, context: usize) -> bool {
+        // No source both pending and enabled: nothing to rank (the common case, every instruction).
+        if self.pending & self.enable[context] == 0 {
+            return false;
+        }
         self.best(context) != 0
     }
 
@@ -3246,6 +3275,20 @@ impl Emulator {
                 }; TLB_SETS]; 3],
             ),
             tlb_gen: 1,
+            #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+            jit: None,
+            #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+            jit_lo: 0,
+            #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+            jit_hi: 0,
+            #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+            jit_ctx: jit::Ctx::zero(),
+            #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+            jit_code: Vec::new(),
+            #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+            jit_page_gen: Vec::new(),
+            #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+            jit_dev: 0,
         }
     }
 
@@ -4009,6 +4052,10 @@ impl Emulator {
 
     /// Run until the guest exits, traps, or `max_steps` is reached.
     pub fn run(&mut self, max_steps: u64) -> Halt {
+        #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+        if self.jit.is_some() {
+            return self.run_jit(max_steps);
+        }
         for _ in 0..max_steps {
             // At each instruction boundary: advance the timer, reconcile the
             // CLINT interrupt latches into `mip`, and take a pending interrupt
@@ -4078,6 +4125,8 @@ impl Emulator {
         if addr >= DEVICE_MMIO_END {
             let o = self.offset(addr, width)?;
             store_le(&mut self.ram, o, width, value);
+            #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+            self.jit_wrote(o);
             return Ok(());
         }
         if (CLINT_BASE..CLINT_END).contains(&addr) {
@@ -4102,6 +4151,8 @@ impl Emulator {
         }
         let o = self.offset(addr, width)?;
         store_le(&mut self.ram, o, width, value);
+        #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+        self.jit_wrote(o);
         Ok(())
     }
 
@@ -4219,6 +4270,10 @@ impl Emulator {
     /// split virtqueue; §5.2 block device).
     fn virtio_process_queue(&mut self) {
         let mut dev = self.virtio.take().unwrap();
+        #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+        {
+            self.jit_dev = self.jit_dev.wrapping_add(1);
+        }
         let mut mem = devbus::GuestRam {
             ram: &mut self.ram,
             base: self.base,
@@ -4249,6 +4304,10 @@ impl Emulator {
         let notify = devbus::p9_mmio_write(&mut dev, addr - VIRTIO9P_BASE, value);
         let mut raise = false;
         if notify {
+            #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+            {
+                self.jit_dev = self.jit_dev.wrapping_add(1);
+            }
             let mut mem = devbus::GuestRam {
                 ram: &mut self.ram,
                 base: self.base,
@@ -4281,6 +4340,10 @@ impl Emulator {
         let mut raise = false;
         match notify {
             devbus::NetNotify::Transmit => {
+                #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+                {
+                    self.jit_dev = self.jit_dev.wrapping_add(1);
+                }
                 let mut mem = devbus::GuestRam {
                     ram: &mut self.ram,
                     base: self.base,
@@ -4292,6 +4355,10 @@ impl Emulator {
                 raise |= devbus::net_pump(&mut mem, &mut dev);
             }
             devbus::NetNotify::Receive => {
+                #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+                {
+                    self.jit_dev = self.jit_dev.wrapping_add(1);
+                }
                 let mut mem = devbus::GuestRam {
                     ram: &mut self.ram,
                     base: self.base,
@@ -4316,6 +4383,10 @@ impl Emulator {
         let Some(mut dev) = self.virtionet.take() else {
             return;
         };
+        #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+        {
+            self.jit_dev = self.jit_dev.wrapping_add(1);
+        }
         let mut mem = devbus::GuestRam {
             ram: &mut self.ram,
             base: self.base,

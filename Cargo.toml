@@ -86,6 +86,8 @@ exclude = [
     "crates/hologram-compute/conformance-wasm",
     # Out-of-tree cargo-fuzz targets (nightly + libfuzzer; run explicitly, spec 03 §Parser hardening).
     "crates/hologram-space/fuzz",
+    # SPIKE: the harness for the RISC-V block compiler (wasm32; own lockfile).
+    "jitspike",
 ]
 
 [workspace.package]
