@@ -1,0 +1,19 @@
+# Boot the distribution on the kernel under test, exercise the watched unit, power off.
+expect UNIT-DESCRIBED
+probe
+send go
+expect login:
+send root
+expect :~#
+send mke2fs -q -t ext4 -O ^metadata_csum,uninit_bg -U 0f0e0d0c-0b0a-4908-8706-050403020101 -E hash_seed=0f0e0d0c-0b0a-4908-8706-050403020101 /root/unit.img 32M; echo MADE-""$?
+expect MADE-
+send mkdir -p /mnt/u; mount -o loop /root/unit.img /mnt/u; echo MOUNTED-""$?
+expect MOUNTED-
+send cp -a /usr/share/common-licenses /etc /mnt/u/ ; sync; ls /mnt/u | wc -l; umount /mnt/u; echo WROTE-""$?
+expect WROTE-
+send e2fsck -fn /root/unit.img; echo CHECKED-""$?
+expect CHECKED-
+send sha256sum /root/unit.img; systemctl is-system-running; echo EXERCISED-""$?
+expect EXERCISED-
+send systemctl poweroff
+halt

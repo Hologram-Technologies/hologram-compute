@@ -1,0 +1,368 @@
+name: Kernel oracle
+
+# The oracle of the lockstep harness: the original Linux kernel, built unpatched from one commit of
+# torvalds/linux with the configuration holo-linux's model states, twice, and the two builds
+# compared by BLAKE3. Nothing of the kernel is committed here and nothing built is published: the
+# source is fetched by commit, and what is built stays in this workflow's cache.
+run-name: "Kernel oracle · ${{ github.ref_name }} · ${{ github.sha }}"
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: ["phase1/**"]
+    paths:
+      - ".github/workflows/kernel-oracle.yml"
+      - "vv/kernel/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-oracle-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # torvalds/linux at v6.12 (owner decision K13: default).
+  LINUX_COMMIT: adc218676eef25575469234709c2d87185ca223a
+  # Debian's archive at one instant: the toolchain's packages are exactly these.
+  DEBIAN_SNAPSHOT: 20261201T000000Z
+  # The model that states the configuration, and the prism-code that reads it.
+  MODEL_REPOSITORY: ${{ github.repository_owner }}/holo-linux
+  MODEL_REF: phase1/crc16-model
+  PRISM_CODE: "0.11.14"
+
+jobs:
+  configuration:
+    name: Configuration from the model
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ env.MODEL_REPOSITORY }}
+          ref: ${{ env.MODEL_REF }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Ask the model for every option
+        run: |
+          set -eu
+          git rev-parse HEAD | tee model-commit.txt
+          : > fragment.config
+          i=0
+          while :; do
+            request=$(printf '0x08%02x' "$i")
+            answer=$(npx --yes "prism-code@$PRISM_CODE" eval "$request" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["summary"]["answers"][0]["response"])')
+            [ "$answer" = "invalid request" ] && break
+            echo "$answer" >> fragment.config
+            i=$((i + 1))
+          done
+          test "$i" -gt 17
+          echo "$i options"
+          cat fragment.config
+      - uses: actions/upload-artifact@v4
+        with:
+          name: configuration
+          path: |
+            fragment.config
+            model-commit.txt
+
+  build:
+    name: Build the oracle (${{ matrix.leg }})
+    needs: configuration
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [a, b]
+    steps:
+      - name: Toolchain from Debian's snapshot
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd tar
+          clang --version | head -1
+          ld.lld --version
+          dpkg-query -W -f '${Package} ${Version}\n' clang lld llvm make flex bison bc libelf-dev | tee /toolchain.txt
+          b3sum "$(readlink -f "$(command -v clang)")" "$(readlink -f "$(command -v ld.lld)")" | tee -a /toolchain.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: configuration
+          path: configuration
+      - name: Fetch the kernel by commit
+        run: |
+          set -eu
+          mkdir linux && cd linux
+          git init -q
+          git fetch -q --depth 1 https://github.com/torvalds/linux.git "$LINUX_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$LINUX_COMMIT"
+          git status --porcelain | wc -l
+      - name: Configure
+        run: |
+          set -eu
+          cd linux
+          make LLVM=1 x86_64_defconfig kvm_guest.config
+          while IFS='=' read -r option value; do
+            case "$value" in
+              y) scripts/config --file .config --enable "$option" ;;
+              m) scripts/config --file .config --module "$option" ;;
+              n) scripts/config --file .config --disable "$option" ;;
+              *) echo "the model stated $option=$value"; exit 1 ;;
+            esac
+          done < ../configuration/fragment.config
+          make LLVM=1 olddefconfig
+          # Every option must stand as the model states it; a different value is a failure, not a note.
+          bad=0
+          while IFS='=' read -r option value; do
+            if [ "$value" = n ]; then
+              if grep -q "^$option=" .config; then echo "DIFFERS: $option is $(grep "^$option=" .config), the model states n"; bad=1; fi
+            else
+              if ! grep -q "^$option=$value\$" .config; then echo "DIFFERS: $option is '$(grep "^$option=" .config || echo unset)', the model states $value"; bad=1; fi
+            fi
+          done < ../configuration/fragment.config
+          test "$bad" = 0
+          b3sum .config
+      - name: Build
+        run: |
+          set -eu
+          cd linux
+          export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
+          time make LLVM=1 -j"$(nproc)" vmlinux modules
+          ls -l vmlinux
+          find . -name '*.ko' | wc -l
+      - name: Name what was built
+        run: |
+          set -eu
+          cd linux
+          { b3sum .config vmlinux; find . -name '*.ko' | LC_ALL=C sort | xargs b3sum; } > ../kappa-${{ matrix.leg }}.txt
+          wc -l ../kappa-${{ matrix.leg }}.txt
+          head -3 ../kappa-${{ matrix.leg }}.txt
+          cp /toolchain.txt ../toolchain-${{ matrix.leg }}.txt
+          # The 17 units of the machine, each a module in this build.
+          for unit in crc32c_generic crc16 mbcache jbd2 ext4 virtio_mmio virtio_blk vsock \
+            vmw_vsock_virtio_transport_common vmw_vsock_virtio_transport netfs 9pnet 9pnet_virtio 9p \
+            failover net_failover virtio_net; do
+            find . -name "$unit.ko" | grep -q . || { echo "MISSING UNIT: $unit.ko"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kappa-${{ matrix.leg }}
+          path: |
+            kappa-${{ matrix.leg }}.txt
+            toolchain-${{ matrix.leg }}.txt
+      # What the lockstep runs load: the oracle's image, its 17 units, and two variants of the
+      # watched unit built in this same tree. They stay in this workflow's cache.
+      - name: The oracle and the watched unit's variants
+        if: matrix.leg == 'a'
+        run: |
+          set -eu
+          export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
+          mkdir -p oracle/m oracle/variants
+          cd linux
+          cp vmlinux System.map .config ../oracle/
+          for unit in crc32c_generic crc16 mbcache jbd2 ext4 virtio_mmio virtio_blk vsock \
+            vmw_vsock_virtio_transport_common vmw_vsock_virtio_transport netfs 9pnet 9pnet_virtio 9p \
+            failover net_failover virtio_net; do
+            cp "$(find . -name "$unit.ko")" ../oracle/m/
+          done
+          # The same source, compiled again.
+          touch lib/crc16.c
+          make LLVM=1 lib/crc16.ko
+          cp lib/crc16.ko ../oracle/variants/crc16-rebuilt.ko
+          # A planted defect: one entry of the unit's table changed by one bit.
+          cp lib/crc16.c /tmp/crc16.c
+          test "$(grep -c 0xC0C1 lib/crc16.c)" = 1
+          sed -i 's/0xC0C1/0xC0C0/' lib/crc16.c
+          make LLVM=1 lib/crc16.ko
+          cp lib/crc16.ko ../oracle/variants/crc16-defect.ko
+          cp /tmp/crc16.c lib/crc16.c
+          cd ..
+          b3sum oracle/vmlinux oracle/m/crc16.ko oracle/variants/*.ko
+          cmp oracle/m/crc16.ko oracle/variants/crc16-rebuilt.ko && echo "rebuilt unit: the same bytes"
+          ! cmp -s oracle/m/crc16.ko oracle/variants/crc16-defect.ko
+          du -sh oracle
+      - uses: actions/cache/save@v4
+        if: matrix.leg == 'a'
+        with:
+          path: oracle
+          key: oracle-${{ github.run_id }}-${{ github.run_attempt }}
+
+  root:
+    name: The distribution's root, unmodified
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ vars.HOLOGRAM_REPOSITORY || format('{0}/holospace', github.repository_owner) }}
+          sparse-checkout: shell/machine/debian
+      - uses: actions/cache@v4
+        id: root
+        with:
+          path: root/disk.img.zst
+          key: debian-root-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('shell/machine/debian/**') }}
+      - name: Build Debian 13 from its snapshot archive
+        if: steps.root.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          sudo apt-get update -q
+          sudo apt-get install -y -q mmdebstrap debian-archive-keyring zstd
+          sudo env SNAPSHOT="$DEBIAN_SNAPSHOT" sh shell/machine/debian/root.sh "$PWD/root"
+          sudo chown -R "$(id -u)" root
+          cat root/SHA256SUMS
+          # The pin the browser machine uses (shell/machine/base.json, debian.root.disk.img).
+          if grep -q '^049d326d7b3e0a813c2c4627f9c005af5f99f51f3983b16561dfec2fb24e0a4a  disk.img' root/SHA256SUMS; then
+            echo "the root is the pinned root, byte for byte"
+          else
+            echo "::warning::this root is Debian's snapshot built by the same script, but its bytes are not the pinned disk's"
+          fi
+          zstd -q -T0 root/disk.img -o root/disk.img.zst
+          ls -l root
+
+  lockstep:
+    name: Lockstep run (${{ matrix.run }})
+    needs: [build, root]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - run: baseline-1
+            unit: m/crc16.ko
+          - run: baseline-2
+            unit: m/crc16.ko
+          - run: rebuilt
+            unit: variants/crc16-rebuilt.ko
+          - run: defect
+            unit: variants/crc16-defect.ko
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ vars.HOLOGRAM_REPOSITORY || format('{0}/holospace', github.repository_owner) }}
+          sparse-checkout: shell/machine/debian
+          path: shell-repo
+      - uses: actions/cache/restore@v4
+        with:
+          path: oracle
+          key: oracle-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: root/disk.img.zst
+          key: debian-root-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('shell-repo/shell/machine/debian/**') }}
+          fail-on-cache-miss: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the harness
+        run: cargo build --release -p holospaces --example lockstep
+      - name: The first program's shell, from Debian's snapshot
+        run: |
+          set -eu
+          docker run --rm -v "$PWD/busybox:/out" -e DEBIAN_SNAPSHOT debian:trixie-slim sh -euc '
+            rm -f /etc/apt/sources.list.d/*
+            echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+            apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update -q
+            cd /tmp && apt-get download -q busybox-static && dpkg-deb -x busybox-static_*.deb x
+            cp x/usr/bin/busybox /out/busybox || cp x/bin/busybox /out/busybox
+            dpkg-deb -f busybox-static_*.deb Version > /out/version'
+          cat busybox/version
+          sha256sum busybox/busybox
+      - name: The initrd, with the unit this run tests
+        run: |
+          set -eu
+          mkdir -p initrd/bin initrd/m
+          cp busybox/busybox initrd/bin/busybox
+          install -m 755 vv/kernel/init initrd/init
+          cp oracle/m/*.ko initrd/m/
+          cp "oracle/${{ matrix.unit }}" initrd/m/crc16.ko
+          # The load order is the native monitor's own list (crates/hologram-hv/src/boot.rs, MODULES).
+          sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed 's/\.ko$//' > initrd/m/order
+          test "$(wc -l < initrd/m/order)" = 17
+          echo crc16 > initrd/m/watched
+          echo crc16 > initrd/m/entries
+          find initrd -exec touch -h -d @0 {} +
+          (cd initrd && find . | LC_ALL=C sort | cpio --quiet -o -H newc --reproducible --owner=0:0) > initrd.cpio
+          b3sum initrd.cpio initrd/m/crc16.ko
+      - name: Run
+        run: |
+          set -eu
+          zstd -q -d root/disk.img.zst -o disk.img
+          target/release/examples/lockstep \
+            --kernel oracle/vmlinux --initrd initrd.cpio --disk disk.img --ram-mib 1024 \
+            --cmdline "console=ttyS0 root=/dev/vda rw rdinit=/init nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0 init_on_free=1 systemd.default_device_timeout_sec=600 systemd.default_timeout_start_sec=600" \
+            --script vv/kernel/exercise.script --out "${{ matrix.run }}"
+          echo "--- the last of the console"
+          tail -c 3000 "${{ matrix.run }}.console"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: run-${{ matrix.run }}
+          path: |
+            ${{ matrix.run }}.trace
+            ${{ matrix.run }}.record
+            ${{ matrix.run }}.console
+            ${{ matrix.run }}.blocks
+            ${{ matrix.run }}.calls
+            ${{ matrix.run }}.coverage
+
+  verdict:
+    name: Is the oracle an oracle
+    needs: lockstep
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ env.MODEL_REPOSITORY }}
+          ref: ${{ env.MODEL_REF }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: run-*
+          merge-multiple: true
+          path: runs
+      # The verdict is the model's: holo-linux's Kernel.Lockstep word is asked about each pair.
+      - run: |
+          set -eu
+          ask() {
+            request="0x09$(xxd -p -c 256 "runs/$1.record")$(xxd -p -c 256 "runs/$2.record")"
+            npx --yes "prism-code@$PRISM_CODE" eval "$request" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["summary"]["answers"][0]["response"])'
+          }
+          for run in baseline-1 baseline-2 rebuilt defect; do echo "== $run"; cat "runs/$run.trace"; done
+          twice=$(ask baseline-1 baseline-2); rebuilt=$(ask baseline-1 rebuilt); defect=$(ask baseline-1 defect)
+          echo "baseline twice:        $twice"
+          echo "baseline and rebuilt:  $rebuilt"
+          echo "baseline and defect:   $defect"
+          calls=$(grep '^unit-calls ' runs/baseline-1.trace | cut -d' ' -f2)
+          echo "calls into the unit on the baseline: $calls"
+          test "$(grep '^stop ' runs/baseline-1.trace | cut -d' ' -f2)" = 1
+          test "$calls" -gt 0
+          test "$twice" = "lockstep equal"
+          test "$rebuilt" = "lockstep equal"
+          case "$defect" in "lockstep differs "*) ;; *) echo "the planted defect was not seen"; exit 1 ;; esac
+
+  reproducible:
+    name: The two builds have the same names
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kappa-*
+          merge-multiple: true
+      - run: |
+          set -eu
+          diff toolchain-a.txt toolchain-b.txt
+          if diff kappa-a.txt kappa-b.txt > differences.txt; then
+            echo "equal: $(wc -l < kappa-a.txt) files, vmlinux $(grep ' vmlinux$' kappa-a.txt)"
+          else
+            echo "the two builds differ in $(grep -c '^<' differences.txt) files:"
+            head -60 differences.txt
+            exit 1
+          fi

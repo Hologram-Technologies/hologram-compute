@@ -1,0 +1,283 @@
+//! One lockstep run: boot a kernel on the x86-64 core from given bytes, drive
+//! its console from a script, and write down what the machine did to the world.
+//!
+//! Two runs from the same bytes are compared by their traces. The trace is the
+//! console, every `virtio-blk` request in order, the disk left behind and how
+//! the machine stopped; each is named by BLAKE3. Whether two traces agree is
+//! not decided here: the 97-byte record this writes is what holo-linux's
+//! `Kernel.Lockstep` word is asked about.
+//!
+//! With `--unit LO:HI` the run watches one kernel unit (a module's code): the
+//! guest's clocks stand still while it runs, every call into an `--entry` is
+//! recorded as a test vector, and the instructions that ran are listed. That
+//! is what lets a unit built from other code be compared with the reference.
+//!
+//! ```text
+//! cargo run --release -p holospaces --example lockstep -- \
+//!   --kernel vmlinux --initrd initrd.cpio --disk disk.img --ram-mib 1024 \
+//!   --cmdline "console=ttyS0 root=/dev/vda rw" --script boot.script --out run-a
+//! ```
+//!
+//! The script is lines of `expect TEXT` (run until the console shows TEXT after
+//! the last match), `send TEXT` (type TEXT and a newline), `halt` (run until
+//! the machine powers off), `stop` (end the run here) and `probe` (watch the
+//! unit the guest has just described on its console). The script is read
+//! between slices of `--slice` clock steps, so a line is typed at the same
+//! guest time in every run.
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use holospaces::emulator::x64::{Cpu, Halt};
+
+struct Args {
+    kernel: PathBuf,
+    initrd: PathBuf,
+    disk: Option<PathBuf>,
+    ram_mib: usize,
+    cmdline: String,
+    script: PathBuf,
+    out: PathBuf,
+    unit: Option<(u64, u64)>,
+    entries: Vec<u64>,
+    slice: u64,
+    budget: u64,
+    acpi: bool,
+}
+
+fn hex(text: &str) -> u64 {
+    u64::from_str_radix(text.trim_start_matches("0x"), 16)
+        .unwrap_or_else(|_| panic!("not a hexadecimal address: {text}"))
+}
+
+fn args() -> Args {
+    let mut a = Args {
+        kernel: PathBuf::new(),
+        initrd: PathBuf::new(),
+        disk: None,
+        ram_mib: 1024,
+        cmdline: String::new(),
+        script: PathBuf::new(),
+        out: PathBuf::from("lockstep"),
+        unit: None,
+        entries: Vec::new(),
+        slice: 2_000_000,
+        budget: 200_000_000_000,
+        acpi: true,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(flag) = it.next() {
+        let mut value = || it.next().unwrap_or_else(|| panic!("{flag} needs a value"));
+        match flag.as_str() {
+            "--kernel" => a.kernel = value().into(),
+            "--initrd" => a.initrd = value().into(),
+            "--disk" => a.disk = Some(value().into()),
+            "--ram-mib" => a.ram_mib = value().parse().expect("--ram-mib is a number"),
+            "--cmdline" => a.cmdline = value(),
+            "--script" => a.script = value().into(),
+            "--out" => a.out = value().into(),
+            "--unit" => {
+                let v = value();
+                let (lo, hi) = v.split_once(':').expect("--unit is LO:HI");
+                a.unit = Some((hex(lo), hex(hi)));
+            }
+            "--entry" => a.entries.push(hex(&value())),
+            "--slice" => a.slice = value().parse().expect("--slice is a number"),
+            "--budget" => a.budget = value().parse().expect("--budget is a number"),
+            "--no-acpi-devices" => a.acpi = false,
+            other => panic!("unknown argument {other}"),
+        }
+    }
+    assert!(
+        !a.kernel.as_os_str().is_empty() && !a.initrd.as_os_str().is_empty(),
+        "--kernel and --initrd are required"
+    );
+    a
+}
+
+fn read(path: &PathBuf) -> Vec<u8> {
+    std::fs::read(path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+}
+
+fn name(bytes: &[u8]) -> blake3::Hash {
+    blake3::hash(bytes)
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn main() {
+    let a = args();
+    let kernel = read(&a.kernel);
+    let initrd = read(&a.initrd);
+    let disk = a.disk.as_ref().map(read);
+    let script = String::from_utf8(read(&a.script)).expect("the script is text");
+
+    let mut cpu = Cpu::boot_linux_initrd(a.ram_mib << 20, &kernel, &initrd, disk, &a.cmdline);
+    if a.acpi {
+        cpu.describe_devices_in_acpi();
+    }
+    cpu.trace_block_requests();
+    if let Some((lo, hi)) = a.unit {
+        cpu.probe_unit(lo..hi, &a.entries, 1 << 16);
+    }
+
+    let started = Instant::now();
+    let mut seen = 0usize; // console bytes the script has matched past
+    let mut spent = 0u64;
+    let mut stop = Halt::OutOfBudget;
+    let mut ended = false;
+    'script: for line in script.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match verb {
+            "send" => {
+                cpu.feed_console(rest.as_bytes());
+                cpu.feed_console(b"\n");
+            }
+            "expect" | "halt" => loop {
+                if verb == "expect" {
+                    if let Some(at) = find(&cpu.console()[seen..], rest.as_bytes()) {
+                        seen += at + rest.len();
+                        break;
+                    }
+                }
+                if spent >= a.budget {
+                    eprintln!("lockstep: out of budget waiting at `{line}`");
+                    break 'script;
+                }
+                let halt = cpu.run(a.slice);
+                spent += a.slice;
+                if halt != Halt::OutOfBudget {
+                    stop = halt;
+                    ended = true;
+                    if verb == "expect" {
+                        eprintln!("lockstep: the machine stopped ({halt:?}) waiting at `{line}`");
+                    }
+                    break 'script;
+                }
+            },
+            "stop" => {
+                ended = true;
+                break 'script;
+            }
+            // The guest has said where the unit is: `UNIT-TEXT base size` and one
+            // `UNIT-ENTRY address` for each entry point. Watch it from here on.
+            "probe" => {
+                let text = String::from_utf8_lossy(cpu.console()).into_owned();
+                let mut unit = None;
+                let mut entries = Vec::new();
+                for said in text.lines() {
+                    let mut words = said.split_whitespace();
+                    match words.next() {
+                        Some("UNIT-TEXT") => {
+                            let base = hex(words.next().expect("UNIT-TEXT base"));
+                            let size: u64 = words
+                                .next()
+                                .and_then(|s| s.parse().ok())
+                                .expect("UNIT-TEXT size");
+                            unit = Some((base, base + size));
+                        }
+                        Some("UNIT-ENTRY") => entries.push(hex(words.next().expect("UNIT-ENTRY address"))),
+                        _ => {}
+                    }
+                }
+                let (lo, hi) = unit.expect("the guest printed no UNIT-TEXT line");
+                assert!(lo != 0, "the guest hid the unit's address");
+                eprintln!("lockstep: probing {lo:#x}..{hi:#x}, entries {entries:x?}");
+                cpu.probe_unit(lo..hi, &entries, 1 << 16);
+            }
+            other => panic!("unknown script verb {other}"),
+        }
+    }
+    let seconds = started.elapsed().as_secs_f64();
+    eprintln!(
+        "lockstep: {} instructions in {seconds:.1} s ({:.1} million a second), stop {stop:?}",
+        cpu.insns(),
+        cpu.insns() as f64 / seconds / 1e6
+    );
+
+    // The block requests as text, one a line, and their name.
+    let mut blocks = String::new();
+    for r in cpu.block_trace() {
+        let _ = writeln!(
+            blocks,
+            "{} {} {} {} {}",
+            r.kind,
+            r.sector,
+            r.bytes,
+            blake3::Hash::from(r.data).to_hex(),
+            r.status
+        );
+    }
+    let console = cpu.console().to_vec();
+    let disk = cpu.disk_digest().unwrap_or([0u8; 32]);
+    let stop_byte: u8 = match stop {
+        Halt::Halted => 1,
+        Halt::OutOfBudget => u8::from(ended) * 2,
+        _ => 3,
+    };
+
+    // What `Kernel.Lockstep` compares: three names and how the machine stopped.
+    let mut record = Vec::with_capacity(97);
+    record.extend_from_slice(name(&console).as_bytes());
+    record.extend_from_slice(name(blocks.as_bytes()).as_bytes());
+    record.extend_from_slice(&disk);
+    record.push(stop_byte);
+
+    let mut calls = String::new();
+    for c in cpu.unit_calls() {
+        let data: String = c.data.iter().map(|b| format!("{b:02x}")).collect();
+        let ret = c.ret.map_or_else(|| "-".into(), |r| format!("{r:x}"));
+        let _ = writeln!(
+            calls,
+            "{:x} {:x} {:x} {:x} {data} {ret}",
+            c.entry, c.args[0], c.args[1], c.args[2]
+        );
+    }
+    let coverage: String = cpu
+        .unit_coverage()
+        .iter()
+        .map(|o| format!("{o:x}\n"))
+        .collect();
+
+    let mut summary = String::new();
+    let _ = writeln!(summary, "stop {stop_byte} {stop:?}");
+    let _ = writeln!(
+        summary,
+        "console {} {}",
+        name(&console).to_hex(),
+        console.len()
+    );
+    let _ = writeln!(
+        summary,
+        "blocks {} {}",
+        name(blocks.as_bytes()).to_hex(),
+        cpu.block_trace().len()
+    );
+    let _ = writeln!(summary, "disk {}", blake3::Hash::from(disk).to_hex());
+    let _ = writeln!(summary, "clock {}", cpu.clock());
+    let _ = writeln!(summary, "instructions {}", cpu.insns());
+    let _ = writeln!(summary, "unit-instructions {}", cpu.unit_steps());
+    let _ = writeln!(summary, "unit-calls {}", cpu.unit_calls().len());
+    let _ = writeln!(summary, "unit-covered {}", cpu.unit_coverage().len());
+    let _ = writeln!(summary, "seconds {seconds:.1}");
+
+    let write = |suffix: &str, bytes: &[u8]| {
+        let mut path = a.out.clone().into_os_string();
+        path.push(suffix);
+        std::fs::write(&path, bytes)
+            .unwrap_or_else(|e| panic!("cannot write {}: {e}", PathBuf::from(&path).display()));
+    };
+    write(".trace", summary.as_bytes());
+    write(".record", &record);
+    write(".console", &console);
+    write(".blocks", blocks.as_bytes());
+    write(".calls", calls.as_bytes());
+    write(".coverage", coverage.as_bytes());
+    print!("{summary}");
+}
