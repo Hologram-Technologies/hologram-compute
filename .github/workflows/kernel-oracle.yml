@@ -31,7 +31,14 @@ env:
   MODEL_REF: phase1/crc16-model
   PRISM_CODE: "0.11.14"
   # Raise when the build steps below change: what is built is kept under a name made of its inputs.
-  ORACLE_RECIPE: "1"
+  ORACLE_RECIPE: "2"
+  # The released LexLean that projects a unit's model to Rust, and the Rust that compiles it.
+  LEXLEAN_REPOSITORY: UOR-Foundation/LexLean
+  LEXLEAN_TAG: v0.4.6
+  LEXLEAN_BINARIES: lexlean-0.4.6-binaries.tar.gz
+  LEXLEAN_BINARIES_SHA256: 1d95d6c135ff3a992e036cb4fa9919bd556113c52f3c9e2fb1014fa6f1d18c16
+  LEXLEAN_BIN_SHA256: f3792df5f7c302742c4ee5ebb4104d40316afca645eb66da5a14859b9360c862
+  RUST_VERSION: "1.97.1"
 
 jobs:
   configuration:
@@ -221,6 +228,20 @@ jobs:
           if cmp -s oracle/m/crc16.ko oracle/variants/crc16-rebuilt.ko; then echo "rebuilt unit: the same bytes"; else echo "rebuilt unit: other bytes"; fi
           if cmp -s oracle/m/crc16.ko oracle/variants/crc16-defect.ko; then echo "the planted defect changed no byte"; exit 1; fi
           du -sh oracle
+      - name: Keep the tree a unit is built in
+        if: matrix.leg == 'a' && steps.built.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          cd linux
+          rm -rf .git
+          find . \( -name '*.o' -o -name '*.ko' -o -name '*.a' -o -name '*.mod.c' \) -not -path './scripts/*' -not -path './tools/*' -delete
+          rm -f vmlinux vmlinux.o vmlinux.a arch/x86/boot/bzImage arch/x86/boot/vmlinux.bin arch/x86/boot/compressed/vmlinux
+          du -sh .
+      - uses: actions/cache/save@v4
+        if: matrix.leg == 'a' && steps.built.outputs.cache-hit != 'true'
+        with:
+          path: linux
+          key: tree-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
       - name: Read back from an earlier run of the same inputs
         if: steps.built.outputs.cache-hit == 'true'
         run: |
@@ -231,6 +252,133 @@ jobs:
         with:
           path: out
           key: oracle-${{ matrix.leg }}-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
+
+  projection:
+    name: Project the unit's model to Rust
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ env.MODEL_REPOSITORY }}
+          ref: ${{ env.MODEL_REF }}
+      - name: The released LexLean, by name
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git rev-parse HEAD
+          mkdir -p "$RUNNER_TEMP/lexlean" && cd "$RUNNER_TEMP/lexlean"
+          gh release download "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          tar -xzf "$LEXLEAN_BINARIES"
+          bin=$(find . -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          chmod +x "$bin"
+          mkdir -p "$HOME/.local/bin" && cp "$bin" "$HOME/.local/bin/lexlean"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/lexlean" --version
+      - name: Lean's toolchain, as the unit pins it
+        run: |
+          set -eu
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat units/crc16/lean-toolchain)"
+      - name: Check, verify and project
+        working-directory: units/crc16
+        run: |
+          set -eu
+          if [ ! -f lexlean.lock ]; then echo "::warning::no lexlean.lock is committed; locking here"; lexlean lock; fi
+          lexlean check
+          lexlean build
+          lexlean verify
+          crate=$(find .lexlean -name '*.rust-core.rs' | LC_ALL=C sort)
+          test "$(echo "$crate" | grep -c .)" = 1
+          mkdir -p "$GITHUB_WORKSPACE/projected"
+          cp "$crate" "$GITHUB_WORKSPACE/projected/crc16_model.rs"
+          sha256sum "$GITHUB_WORKSPACE/projected/crc16_model.rs"
+          grep -n 'forbid(unsafe_code)' "$GITHUB_WORKSPACE/projected/crc16_model.rs"
+          sed -n '/^pub fn f0/,$p' "$GITHUB_WORKSPACE/projected/crc16_model.rs"
+      # The projected model is the model's own text in another notation: not kernel code.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: projected
+          path: projected/
+
+  unit:
+    name: Build the unit from its model
+    needs: [build, projection, configuration]
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    steps:
+      - name: Debian's archive at one instant, and the toolchain
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd tar curl
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/download-artifact@v4
+        with:
+          name: configuration
+          path: configuration
+      - uses: actions/download-artifact@v4
+        with:
+          name: projected
+          path: projected
+      - uses: actions/cache/restore@v4
+        with:
+          path: linux
+          key: tree-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
+          fail-on-cache-miss: true
+      - name: Rust, by version
+        run: |
+          set -eu
+          curl -sSfL https://sh.rustup.rs -o rustup-init.sh
+          sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
+          "$HOME/.cargo/bin/rustc" --version
+      - name: The model and its boundary, as one object
+        run: |
+          set -eu
+          mkdir unit && cp repo/vv/kernel/units/crc16/boundary.rs projected/crc16_model.rs unit/
+          cd unit
+          "$HOME/.cargo/bin/rustc" --edition 2021 --crate-type lib --crate-name crc16_model --emit obj \
+            --target x86_64-unknown-none -C opt-level=3 -C codegen-units=1 -C panic=abort \
+            -C relocation-model=static -C code-model=kernel -C debuginfo=0 \
+            boundary.rs -o crc16_model.o
+          echo "--- what the object asks of the kernel (must be nothing)"
+          llvm-nm -u crc16_model.o | tee undefined.txt
+          test ! -s undefined.txt
+          llvm-nm --defined-only crc16_model.o
+          llvm-size crc16_model.o
+          echo "--- the boundary, in lines"
+          wc -l boundary.rs ../repo/vv/kernel/units/crc16/crc16_glue.c
+      - name: The unit, built in the kernel's tree
+        run: |
+          set -eu
+          export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
+          cd linux
+          # In this copy of the tree only: the kernel's own crc16 gives way to the unit's boundary.
+          rm lib/crc16.c
+          cp ../repo/vv/kernel/units/crc16/crc16_glue.c lib/crc16_glue.c
+          cp ../unit/crc16_model.o lib/crc16_model.o_shipped
+          test "$(grep -c '^obj-$(CONFIG_CRC16)[[:space:]]*+= crc16.o' lib/Makefile)" = 1
+          printf '%s\n' 'crc16-y := crc16_glue.o crc16_model.o' >> lib/Makefile
+          make LLVM=1 lib/crc16.ko
+          mkdir -p ../unit-out
+          cp lib/crc16.ko ../unit-out/crc16-model.ko
+          modinfo ../unit-out/crc16-model.ko
+          b3sum ../unit-out/crc16-model.ko
+      # The built unit stays in this workflow's cache: it is not published.
+      - uses: actions/cache/save@v4
+        with:
+          path: unit-out
+          key: unit-${{ github.run_id }}-${{ github.run_attempt }}
 
   root:
     name: The distribution's root, unmodified
@@ -265,7 +413,8 @@ jobs:
 
   lockstep:
     name: Lockstep run (${{ matrix.run }})
-    needs: [build, root]
+    needs: [build, root, unit]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.root.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
@@ -282,6 +431,8 @@ jobs:
             unit: variants/crc16-othercode.ko
           - run: defect
             unit: variants/crc16-defect.ko
+          - run: model
+            unit: model/crc16-model.ko
     steps:
       - uses: actions/checkout@v6
       - uses: actions/checkout@v6
@@ -298,7 +449,14 @@ jobs:
           path: out
           key: oracle-a-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
           fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        if: matrix.run == 'model'
+        with:
+          path: unit-out
+          key: unit-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
       - run: |
+          if [ -d unit-out ]; then mkdir -p out/oracle/model && cp unit-out/crc16-model.ko out/oracle/model/; fi
           ln -s out/oracle oracle
           sudo apt-get install -y -q b3sum
           b3sum oracle/vmlinux
@@ -364,6 +522,7 @@ jobs:
   verdict:
     name: Is the oracle an oracle
     needs: lockstep
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -403,6 +562,21 @@ jobs:
           # The other code really is other code: it took a different number of instructions.
           test "$(grep '^unit-instructions ' runs/baseline-1.trace)" != "$(grep '^unit-instructions ' runs/othercode.trace)"
           case "$defect" in "lockstep differs "*) ;; *) echo "the planted defect was not seen"; exit 1 ;; esac
+      # The unit built from its LexLean model, against the oracle that the step above has shown
+      # to be one.
+      - name: Does the unit from its model agree
+        run: |
+          set -eu
+          request="$(printf '\011')$(cat runs/baseline-1.record)$(cat runs/model.record)"
+          model=$(npx --yes "prism-code@$PRISM_CODE" eval "$request" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["summary"]["answers"][0]["response"])')
+          cat runs/model.trace
+          echo "baseline and the unit from its model: $model"
+          grep -H '^unit-instructions \|^unit-calls ' runs/baseline-1.trace runs/model.trace
+          # A call's vector without the address the unit happened to be loaded at.
+          cut -d' ' -f2- runs/baseline-1.calls > oracle.vectors
+          cut -d' ' -f2- runs/model.calls > model.vectors
+          cmp oracle.vectors model.vectors && echo "the same calls, the same answers: $(wc -l < model.vectors) vectors"
+          test "$model" = "lockstep equal"
 
   reproducible:
     name: The two builds have the same names
