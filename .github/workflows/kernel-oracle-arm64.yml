@@ -37,7 +37,11 @@ env:
   MODEL_REF: phase1/arm64
   PRISM_CODE: "0.11.14"
   # Raise when the build steps below change: what is built is kept under a name made of its inputs.
-  ORACLE_RECIPE: "arm64-1"
+  ORACLE_RECIPE: "arm64-2"
+  # drivers/gpu/drm/msm/registers/gen_header.py (built by arm64's defconfig) writes a header by
+  # iterating a Python set of strings, whose order follows Python's hash seed: without a fixed
+  # seed two builds of msm.ko differ. Fixing the seed is an input of the build, not a patch.
+  PYTHONHASHSEED: "0"
   LEXLEAN_REPOSITORY: UOR-Foundation/LexLean
   LEXLEAN_TAG: v0.4.6
   LEXLEAN_BINARIES: lexlean-0.4.6-binaries.tar.gz
@@ -495,11 +499,23 @@ jobs:
           path: unit-out
           key: unit-arm64-${{ github.run_id }}-${{ github.run_attempt }}
           fail-on-cache-miss: true
+      # The repository's cache is shared and evicts when full, so a boot builds the root itself when
+      # the root job's copy is gone: the same script, the same snapshot, the same bytes.
       - uses: actions/cache/restore@v4
+        id: root
         with:
           path: root/disk.img.zst
           key: debian-root-arm64-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('vv/kernel/arm64/root.sh', 'hologram/shell/machine/debian/net/**') }}
-          fail-on-cache-miss: true
+      - name: Build Debian 13 for arm64 here (the cached copy was evicted)
+        if: steps.root.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          sudo apt-get update -q
+          sudo apt-get install -y -q mmdebstrap debian-archive-keyring zstd
+          sudo env SNAPSHOT="$DEBIAN_SNAPSHOT" HERE="$PWD/hologram/shell/machine/debian" sh vv/kernel/arm64/root.sh "$PWD/root"
+          sudo chown -R "$(id -u)" root
+          cat root/SHA256SUMS
+          zstd -q -T0 root/disk.img -o root/disk.img.zst
       - name: qemu, and the first program's shell from Debian's snapshot
         run: |
           set -eu
