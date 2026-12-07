@@ -292,6 +292,15 @@ impl Shared {
     }
 }
 
+/// The size a guest will take when offered `width` by `height`: within the limits, and the width a
+/// whole number of eights. Linux's driver makes the offered size a CVT mode (`drm_cvt_mode`), whose
+/// width is rounded down to 8 pixels; offering what it will take keeps [`Display::size`] equal to
+/// the screen the guest then draws, so nothing waits for a width that never comes.
+#[must_use]
+pub fn offered(width: u32, height: u32) -> (u32, u32) {
+    ((width.min(MAX_WIDTH) & !7).max(8), height.min(MAX_HEIGHT))
+}
+
 /// The host's side of the screen.
 #[derive(Clone, Default)]
 pub struct Display(Arc<(Mutex<Shared>, Condvar)>);
@@ -302,7 +311,7 @@ impl Display {
     pub fn new(size: Option<(u32, u32)>) -> Self {
         let d = Self::default();
         if let Ok(mut s) = d.0 .0.lock() {
-            s.size = size.map(|(w, h)| (w.min(MAX_WIDTH), h.min(MAX_HEIGHT)));
+            s.size = size.map(|(w, h)| offered(w, h));
         }
         d
     }
@@ -316,7 +325,7 @@ impl Display {
     /// Offer the guest another size. The guest hears of it once the device is next polled.
     pub fn resize(&self, width: u32, height: u32) {
         if let Ok(mut s) = self.0 .0.lock() {
-            let size = Some((width.min(MAX_WIDTH), height.min(MAX_HEIGHT)));
+            let size = Some(offered(width, height));
             if s.size != size {
                 s.size = size;
                 s.events |= EVENT_DISPLAY;
@@ -1082,6 +1091,18 @@ mod tests {
         assert_eq!(d.look(&mem, true).rects, vec![all]);
         flush(&d, &mem, [0, 0, w, h]);
         assert!(d.look(&mem, false).rects.is_empty());
+    }
+
+    #[test]
+    fn the_size_offered_is_one_the_guest_takes() {
+        assert_eq!(offered(1627, 1217), (1624, 1217));
+        assert_eq!(offered(1920, 1080), (1920, 1080));
+        assert_eq!(offered(9000, 5000), (MAX_WIDTH, MAX_HEIGHT));
+        assert_eq!(offered(3, 2), (8, 2));
+        let d = Display::new(Some((1627, 1217)));
+        assert_eq!(d.size(), Some((1624, 1217)));
+        d.resize(1001, 700);
+        assert_eq!(d.size(), Some((1000, 700)));
     }
 
     #[test]
