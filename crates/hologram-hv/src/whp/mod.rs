@@ -13,6 +13,7 @@
 
 pub mod mem;
 pub mod sys;
+pub mod vcpu;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -28,6 +29,7 @@ pub use crate::base::{import, load_base, workspace_of};
 use crate::boot;
 use crate::disk::KappaDisk;
 use crate::insn;
+use crate::kappa::{self, Manifest, Reader};
 use crate::ioapic::IoApic;
 use crate::layout::{self, Slot, PAGE};
 use crate::machine::{Base, Config, Lifecycle, MachineError, Output, Snapshot, Stats};
@@ -43,6 +45,12 @@ use crate::virtio::serial::Serial;
 use crate::virtio::vsock::{Stream, Vsock, VsockHost};
 use crate::virtio::{GuestMem, Transport};
 use mem::GuestRam;
+
+/// The manifest's backend tag: a machine slept here wakes only here.
+const BACKEND: &[u8] = b"whp-x86_64";
+
+/// A page looked at by a sleep: its index and, unless it is zero, its digest and pack offset.
+type Looked = (u64, Option<([u8; 32], u64)>);
 use sys::{Exit, Partition, Val};
 
 /// The handle the desktop app holds, on Windows.
@@ -88,7 +96,8 @@ struct Bus {
     /// The CMOS register the guest last selected.
     rtc_index: AtomicU8,
     transports: Vec<Mutex<Transport>>,
-    kick: Kick,
+    /// Shared with the vsock host alone, which must not keep the partition alive.
+    kick: Arc<Kick>,
     stop: AtomicBool,
     why: Mutex<Option<String>>,
 }
@@ -415,7 +424,6 @@ pub struct WhpMachine {
     bus: Arc<Bus>,
     vcpus: Vec<VcpuThread>,
     device: Option<JoinHandle<()>>,
-    #[allow(dead_code)]
     store: Arc<PackStore>,
     disk: Arc<Mutex<KappaDisk>>,
     workspace: Workspace,
@@ -425,6 +433,10 @@ pub struct WhpMachine {
     keys: InputHost,
     pointer: InputHost,
     forwards: Forwards,
+    /// RAM names, ascending: the page, its digest, and where its piece sits in the pack.
+    names: Arc<Vec<(u64, [u8; 32], u64)>>,
+    /// Pages a wake read from the store before the guest ran.
+    pages_fetched: u64,
     /// How long the last boot or wake took, to the agent's first answer.
     pub ready_after: Duration,
 }
@@ -498,13 +510,13 @@ impl WhpMachine {
             ioapic: Mutex::new(IoApic::new()),
             rtc_index: AtomicU8::new(0),
             transports,
-            kick: Kick::default(),
+            kick: Arc::new(Kick::default()),
             stop: AtomicBool::new(false),
             why: Mutex::new(None),
         });
         {
-            let b = bus.clone();
-            vsock.set_wake(Arc::new(move || b.kick.notify()));
+            let k = bus.kick.clone();
+            vsock.set_wake(Arc::new(move || k.notify()));
         }
         Ok(Self {
             life: Lifecycle::default(),
@@ -521,6 +533,8 @@ impl WhpMachine {
             keys,
             pointer,
             forwards,
+            names: Arc::new(Vec::new()),
+            pages_fetched: 0,
             ready_after: Duration::ZERO,
         })
     }
@@ -644,20 +658,159 @@ impl WhpMachine {
         Ok(m)
     }
 
-    /// Wake the machine named by `snapshot`.
+    /// Wake the machine named by `snapshot`; its base disk's bytes are at `disk_path`. Every
+    /// named page is read from the store and checked against its name before the guest runs
+    /// (this backend does not yet fetch pages on first touch, as the KVM backend does).
     ///
     /// # Errors
     ///
-    /// Always, for now: this backend does not yet restore a machine (refused by name, never a
-    /// silent cold boot).
-    pub fn wake(
-        _cfg: Config,
-        _snapshot: &Snapshot,
-        _disk_path: &Path,
-    ) -> Result<Self, MachineError> {
-        Err(MachineError::Host(
-            "whp.wake: the Windows backend does not yet wake a machine from a snapshot".into(),
-        ))
+    /// [`MachineError`]. A machine that slept on another backend is refused by name.
+    pub fn wake(cfg: Config, snapshot: &Snapshot, disk_path: &Path) -> Result<Self, MachineError> {
+        let t0 = Instant::now();
+        let store = Arc::new(PackStore::open(&cfg.store).map_err(store_err("open store"))?);
+        let located = store.read_locator(snapshot);
+        let bytes = match &located {
+            Some((m, _, _)) => m.clone(),
+            None => store
+                .get(snapshot)
+                .map_err(store_err("manifest"))?
+                .ok_or_else(|| MachineError::Store("manifest not in the store".into()))?
+                .to_vec(),
+        };
+        if hologram_space::kappa::address_bytes(&bytes) != *snapshot {
+            return Err(MachineError::Store(
+                "the manifest is not what its name names".into(),
+            ));
+        }
+        let man = Manifest::decode(&bytes).map_err(store_err("manifest"))?;
+        drop(bytes);
+        if man.backend != BACKEND {
+            return Err(MachineError::Boot(format!(
+                "whp.backend: this machine slept on {}, and wakes only there",
+                String::from_utf8_lossy(&man.backend)
+            )));
+        }
+        let offsets: Vec<u64> =
+            match located.filter(|(_, o, _)| o.len() == man.ram.len() + man.disk_blocks.len()) {
+                Some((_, o, _)) => o,
+                None => man
+                    .ram
+                    .iter()
+                    .chain(&man.disk_blocks)
+                    .map(|(_, d)| {
+                        store.locate(d).map(|l| l.0).ok_or_else(|| {
+                            MachineError::Store("a named piece is not in the store".into())
+                        })
+                    })
+                    .collect::<Result<_, _>>()?,
+            };
+        let (ram_off, disk_off) = offsets.split_at(man.ram.len());
+        let names: Arc<Vec<(u64, [u8; 32], u64)>> = Arc::new(
+            man.ram
+                .iter()
+                .zip(ram_off)
+                .map(|((p, d), o)| (*p, *d, *o))
+                .collect(),
+        );
+        let ram = Arc::new(GuestRam::new(man.mem_bytes).map_err(host("guest memory"))?);
+        fill(&ram, &names, &store)?;
+        let disk = open_disk(
+            &cfg,
+            &store,
+            man.disk_base,
+            man.disk_tree,
+            disk_path,
+            &man.disk_blocks,
+            Some(disk_off),
+        )?;
+        store.forget_index();
+        let workspace: Workspace =
+            Arc::new(Mutex::new(hologram_emulator::emulator::ninep::Fs9p::new()));
+        let mut cfg = cfg;
+        cfg.mem_mib = man.mem_bytes >> 20;
+        cfg.vcpus = man.vcpus;
+        let mut m = Self::assemble(cfg, store, ram, disk, workspace, man.vcpus)?;
+        m.pages_fetched = names.len() as u64;
+        m.names = names;
+        m.restore_machine(&man.machine)?;
+        m.restore_devices(&man.devices)?;
+        m.life.on(Event::Wake);
+        m.start()?;
+        // A screen of another size than the one it slept with: the guest is told now.
+        m.bus.poll(Slot::Gpu);
+        drop(man);
+        m.wait_agent(t0, Duration::from_secs(30))?;
+        Ok(m)
+    }
+
+    fn restore_machine(&self, b: &[u8]) -> Result<(), MachineError> {
+        let bad = || MachineError::Store("machine state".into());
+        let part = &self.bus.part;
+        let mut r = Reader::new(b);
+        let ioapic = IoApic::restore(&mut Reader::new(r.bytes().map_err(|_| bad())?))
+            .ok_or_else(bad)?;
+        *self.bus.ioapic.lock().map_err(|_| bad())? = ioapic;
+        let reference = r.u64().map_err(|_| bad())?;
+        let tsc = r.u64().map_err(|_| bad())?;
+        part.set_reference_time(reference)
+            .map_err(MachineError::Host)?;
+        for vp in 0..self.bus.vcpus {
+            vcpu::restore(part, vp, r.bytes().map_err(|_| bad())?).map_err(MachineError::Host)?;
+        }
+        // Every processor's counter continues from the one sleeping value, each advanced by
+        // the host's own counter for the time the loop took, so they stay equal.
+        let first = sys::host_tsc();
+        for vp in 0..self.bus.vcpus {
+            let now = tsc.wrapping_add(sys::host_tsc().wrapping_sub(first));
+            part.set(vp, &[vcpu::TSC], &[Val::r64(now)])
+                .map_err(MachineError::Host)?;
+        }
+        Ok(())
+    }
+
+    fn restore_devices(&self, b: &[u8]) -> Result<(), MachineError> {
+        let bad = || MachineError::Store("device state".into());
+        let mut r = Reader::new(b);
+        self.bus
+            .serial
+            .lock()
+            .map_err(|_| bad())?
+            .restore(&mut r)
+            .ok_or_else(bad)?;
+        for t in &self.bus.transports {
+            t.lock()
+                .map_err(|_| bad())?
+                .restore(&mut r)
+                .ok_or_else(bad)?;
+        }
+        Ok(())
+    }
+
+    /// Stop every processor between two instructions; they wait until the machine ends.
+    fn pause(&self) -> Result<(), MachineError> {
+        let poisoned = |_| MachineError::Host("poisoned".into());
+        for t in &self.vcpus {
+            t.ctl.state.lock().map_err(poisoned)?.pause = true;
+        }
+        for (i, t) in self.vcpus.iter().enumerate() {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                self.bus.part.cancel(i as u32);
+                let s = t.ctl.state.lock().map_err(poisoned)?;
+                let (s, _) = t
+                    .ctl
+                    .cv
+                    .wait_timeout(s, Duration::from_millis(1))
+                    .map_err(|_| MachineError::Host("poisoned".into()))?;
+                if s.paused {
+                    break;
+                }
+                if Instant::now() > deadline {
+                    return Err(MachineError::Host("a processor did not pause".into()));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn halt_threads(&mut self) {
@@ -706,7 +859,8 @@ impl WhpMachine {
     pub fn read_stats(&self) -> Stats {
         let d = self.disk.lock().map(|d| d.stats).unwrap_or_default();
         Stats {
-            bytes_read: d.named_bytes_read,
+            pages_fetched: self.pages_fetched,
+            bytes_read: self.pages_fetched * PAGE + d.named_bytes_read,
             base_bytes_read: d.base_bytes_read,
             ..Stats::default()
         }
@@ -812,15 +966,210 @@ impl WhpMachine {
         self.forwards.clone()
     }
 
-    /// Sleep now.
+    /// Sleep now (the caller has asked the model).
     ///
     /// # Errors
     ///
-    /// Always, for now: this backend does not yet name a machine's state (refused by name).
+    /// [`MachineError`].
     pub fn sleep_now(&mut self) -> Result<(Snapshot, Stats), MachineError> {
-        Err(MachineError::Host(
-            "whp.sleep: the Windows backend does not yet put a machine to sleep".into(),
-        ))
+        self.life.on(Event::Sleep);
+        let r = self.sleep_inner();
+        if r.is_err() {
+            self.life.on(Event::Failed);
+        }
+        r
+    }
+
+    fn sleep_inner(&mut self) -> Result<(Snapshot, Stats), MachineError> {
+        let written_before = self.store.bytes_written();
+        let mut stats = self.read_stats();
+        self.agent = None;
+        self.pause()?;
+        // No device may write RAM past this point: the device thread ends.
+        self.bus.stop.store(true, Ordering::SeqCst);
+        self.bus.kick.notify();
+        if let Some(d) = self.device.take() {
+            let _ = d.join();
+        }
+        self.vsock.drop_all();
+
+        let part = self.bus.part.clone();
+        part.suspend_time().map_err(MachineError::Host)?;
+        let mut machine = Vec::new();
+        let put = |o: &mut Vec<u8>, b: &[u8]| {
+            o.extend_from_slice(&(b.len() as u64).to_le_bytes());
+            o.extend_from_slice(b);
+        };
+        put(
+            &mut machine,
+            &self
+                .bus
+                .ioapic
+                .lock()
+                .map_err(|_| MachineError::Host("ioapic".into()))?
+                .save(),
+        );
+        machine.extend_from_slice(
+            &part
+                .reference_time()
+                .map_err(MachineError::Host)?
+                .to_le_bytes(),
+        );
+        let tsc = part.get(0, &[vcpu::TSC]).map_err(MachineError::Host)?[0].lo;
+        machine.extend_from_slice(&tsc.to_le_bytes());
+        for vp in 0..self.bus.vcpus {
+            put(
+                &mut machine,
+                &vcpu::save(&part, vp).map_err(MachineError::Host)?,
+            );
+        }
+
+        // The pages to look at: those the guest wrote since the partition mapped them (the
+        // platform's dirty bitmap) and those the host wrote. Each is hashed and kept unless
+        // its name is unchanged.
+        let ram = self.bus.ram.clone();
+        let mut dirty = part.dirty(0, ram.len()).map_err(MachineError::Host)?;
+        for (w, h) in dirty.iter_mut().zip(ram.take_host_dirty()) {
+            *w |= h;
+        }
+        let pages: Vec<u64> = dirty
+            .iter()
+            .enumerate()
+            .flat_map(|(i, w)| {
+                let w = *w;
+                (0..64)
+                    .filter(move |b| w & (1 << b) != 0)
+                    .map(move |b| i as u64 * 64 + b)
+            })
+            .filter(|p| *p < ram.len() / PAGE)
+            .collect();
+        let threads = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .min(8);
+        let chunk = pages.len().div_ceil(threads).max(1);
+        let store = self.store.clone();
+        let old = self.names.clone();
+        let results: Vec<Vec<Looked>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = pages
+                .chunks(chunk)
+                .map(|part| {
+                    let (ram, store, old) = (ram.clone(), store.clone(), old.clone());
+                    sc.spawn(move || {
+                        let mut buf = Box::new([0u8; PAGE as usize]);
+                        part.iter()
+                            .map(|&i| {
+                                if ram.read_page(i, &mut buf).is_err() || kappa::is_zero(&buf[..]) {
+                                    return (i, None);
+                                }
+                                let d = kappa::digest(&buf[..]);
+                                // Unchanged since it was named: nothing to store.
+                                if let Ok(k) = old.binary_search_by_key(&i, |n| n.0) {
+                                    if old[k].1 == d {
+                                        return (i, Some((d, old[k].2)));
+                                    }
+                                }
+                                match store.put_hashed(&d, &buf[..]) {
+                                    Ok((off, _)) => (i, Some((d, off))),
+                                    // Not stored: the page cannot be named, so the sleep fails below.
+                                    Err(_) => (i, Some((d, u64::MAX))),
+                                }
+                            })
+                            .collect()
+                    })
+                })
+                .collect();
+            hs.into_iter()
+                .map(|h| h.join().unwrap_or_default())
+                .collect()
+        });
+        // Merge: the old names of pages not looked at, and the new name (or none) of each page
+        // that was. Both lists ascend.
+        let new: Vec<Looked> = results.into_iter().flatten().collect();
+        let mut merged = Vec::with_capacity(old.len() + new.len() / 2);
+        let (mut i, mut j) = (0, 0);
+        while i < old.len() || j < new.len() {
+            if j < new.len() && (i >= old.len() || new[j].0 <= old[i].0) {
+                if i < old.len() && old[i].0 == new[j].0 {
+                    i += 1;
+                }
+                if let Some((d, o)) = new[j].1 {
+                    merged.push((new[j].0, d, o));
+                }
+                j += 1;
+            } else {
+                merged.push(old[i]);
+                i += 1;
+            }
+        }
+        self.names = Arc::new(merged);
+        stats.pages_hashed = pages.len() as u64;
+        if self.names.iter().any(|n| n.2 == u64::MAX) {
+            return Err(MachineError::Store("a page could not be stored".into()));
+        }
+
+        let (blocks, block_offsets, hashed) = self
+            .disk
+            .lock()
+            .map_err(|_| MachineError::Host("disk".into()))?
+            .sleep_names()
+            .map_err(store_err("disk"))?;
+        stats.blocks_hashed = hashed;
+
+        let mut devices = self
+            .bus
+            .serial
+            .lock()
+            .map_err(|_| MachineError::Host("serial".into()))?
+            .save();
+        for t in &self.bus.transports {
+            devices.extend_from_slice(
+                &t.lock()
+                    .map_err(|_| MachineError::Host("device".into()))?
+                    .save(),
+            );
+        }
+
+        let (base, tree, disk_bytes) = {
+            let d = self
+                .disk
+                .lock()
+                .map_err(|_| MachineError::Host("disk".into()))?;
+            (d.base_kappa, d.tree_kappa, d.len())
+        };
+        let man = Manifest {
+            mem_bytes: ram.len(),
+            vcpus: self.bus.vcpus,
+            backend: BACKEND.to_vec(),
+            machine,
+            devices,
+            disk_base: base,
+            disk_tree: tree,
+            disk_bytes,
+            disk_blocks: blocks,
+            ram: self.names.iter().map(|(i, d, _)| (*i, *d)).collect(),
+        };
+        let bytes = man.encode();
+        let k = self
+            .store
+            .put("blake3", &bytes)
+            .map_err(store_err("manifest"))?;
+        let offsets: Vec<u64> = self
+            .names
+            .iter()
+            .map(|n| n.2)
+            .chain(block_offsets)
+            .collect();
+        self.store
+            .write_locator(&k, &offsets, &[])
+            .map_err(host("locator"))?;
+        self.store.flush().map_err(store_err("flush"))?;
+        self.store.forget_index();
+        stats.pages_named = man.ram.len() as u64;
+        stats.manifest_bytes = bytes.len() as u64;
+        stats.bytes_written = self.store.bytes_written() - written_before;
+        self.halt_threads();
+        self.life.on(Event::Slept);
+        Ok((k, stats))
     }
 
     /// Replace the workspace with one saved in the emulator's encoding.
@@ -842,6 +1191,44 @@ impl WhpMachine {
 impl Drop for WhpMachine {
     fn drop(&mut self) {
         self.halt_threads();
+    }
+}
+
+/// Read every named page from the store into `ram`, each checked against its name.
+fn fill(
+    ram: &Arc<GuestRam>,
+    names: &Arc<Vec<(u64, [u8; 32], u64)>>,
+    store: &Arc<PackStore>,
+) -> Result<(), MachineError> {
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8);
+    let chunk = names.len().div_ceil(threads).max(1);
+    let bad: Option<u64> = std::thread::scope(|sc| {
+        let hs: Vec<_> = names
+            .chunks(chunk)
+            .map(|part| {
+                sc.spawn(move || {
+                    let mut page = Box::new([0u8; PAGE as usize]);
+                    for &(p, d, off) in part {
+                        let ok = store.read_into(off, &mut page[..]).is_ok()
+                            && kappa::digest(&page[..]) == d
+                            && ram.load(p * PAGE, &page[..]).is_ok();
+                        if !ok {
+                            return Some(p);
+                        }
+                    }
+                    None
+                })
+            })
+            .collect();
+        hs.into_iter().find_map(|h| h.join().unwrap_or(Some(u64::MAX)))
+    });
+    match bad {
+        None => Ok(()),
+        Some(p) => Err(MachineError::Store(format!(
+            "page {p} is missing from the store or is not what its name names"
+        ))),
     }
 }
 

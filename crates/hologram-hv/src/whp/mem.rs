@@ -89,6 +89,21 @@ impl GuestRam {
         }
     }
 
+    /// Put back a page a wake read from the store: written, but not marked as changed (its
+    /// name is already known).
+    ///
+    /// # Errors
+    ///
+    /// [`OutOfRange`].
+    pub fn load(&self, gpa: u64, data: &[u8]) -> Result<(), OutOfRange> {
+        self.check(gpa, data.len())?;
+        // SAFETY: the range is inside the allocation (checked above).
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr.add(gpa as usize), data.len());
+        };
+        Ok(())
+    }
+
     /// The host-written bitmap since the last call, cleared.
     pub fn take_host_dirty(&self) -> Vec<u64> {
         self.host_dirty

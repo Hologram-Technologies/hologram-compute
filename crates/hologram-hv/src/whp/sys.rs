@@ -13,7 +13,11 @@ use windows::Win32::System::Hypervisor::{
     WHvCancelRunVirtualProcessor, WHvCapabilityCodeHypervisorPresent,
     WHvCapabilityCodeSyntheticProcessorFeaturesBanks, WHvCreatePartition,
     WHvCreateVirtualProcessor, WHvDeletePartition, WHvGetCapability,
-    WHvGetVirtualProcessorCpuidOutput, WHvGetVirtualProcessorRegisters, WHvMapGpaRange,
+    WHvGetPartitionProperty, WHvGetVirtualProcessorCpuidOutput,
+    WHvGetVirtualProcessorInterruptControllerState2, WHvGetVirtualProcessorRegisters,
+    WHvGetVirtualProcessorXsaveState, WHvMapGpaRange, WHvPartitionPropertyCodeReferenceTime,
+    WHvSetVirtualProcessorInterruptControllerState2, WHvSetVirtualProcessorXsaveState,
+    WHvSuspendPartitionTime,
     WHvMapGpaRangeFlagExecute, WHvMapGpaRangeFlagRead, WHvMapGpaRangeFlagTrackDirtyPages,
     WHvMapGpaRangeFlagWrite, WHvPartitionPropertyCodeLocalApicEmulationMode,
     WHvPartitionPropertyCodeProcessorCount,
@@ -178,6 +182,22 @@ pub enum Exit {
 
 #[repr(C, align(16))]
 struct ExitCell(WHV_RUN_VP_EXIT_CONTEXT);
+
+/// The most bytes of XSAVE or local APIC state this backend carries for one processor.
+const AREA: usize = 16 << 10;
+
+#[repr(C, align(64))]
+struct Area([u8; AREA]);
+
+/// The host's time-stamp counter, now.
+#[must_use]
+pub fn host_tsc() -> u64 {
+    // SAFETY: `rdtsc` reads a counter; every x86-64 processor has it.
+    #[allow(unused_unsafe)]
+    unsafe {
+        std::arch::x86_64::_rdtsc()
+    }
+}
 
 /// A partition: the platform's virtual machine.
 pub struct Partition(WHV_PARTITION_HANDLE);
@@ -384,6 +404,137 @@ impl Partition {
         // SAFETY: a live struct of the size passed.
         unsafe { WHvRequestInterrupt(self.0, &c, std::mem::size_of_val(&c) as u32) }
             .map_err(err("request interrupt"))
+    }
+
+    /// The floating-point and vector state of processor `vp` (the processor's XSAVE area).
+    ///
+    /// # Errors
+    ///
+    /// The platform's.
+    pub fn xsave(&self, vp: u32) -> Result<Vec<u8>, String> {
+        let mut area = Box::new(Area([0u8; AREA]));
+        let mut written = 0u32;
+        // SAFETY: the buffer is ours, 64-byte aligned, and its size is passed.
+        unsafe {
+            WHvGetVirtualProcessorXsaveState(
+                self.0,
+                vp,
+                area.0.as_mut_ptr().cast(),
+                AREA as u32,
+                &mut written,
+            )
+        }
+        .map_err(err("get xsave"))?;
+        Ok(area.0[..(written as usize).min(AREA)].to_vec())
+    }
+
+    /// Restore what [`Partition::xsave`] gave.
+    ///
+    /// # Errors
+    ///
+    /// The platform's, or a state larger than this backend carries.
+    pub fn set_xsave(&self, vp: u32, state: &[u8]) -> Result<(), String> {
+        if state.len() > AREA {
+            return Err("set xsave: the saved state is larger than this backend carries".into());
+        }
+        let mut area = Box::new(Area([0u8; AREA]));
+        area.0[..state.len()].copy_from_slice(state);
+        // SAFETY: an aligned buffer of ours holding `state.len()` bytes.
+        unsafe {
+            WHvSetVirtualProcessorXsaveState(
+                self.0,
+                vp,
+                area.0.as_ptr().cast(),
+                state.len() as u32,
+            )
+        }
+        .map_err(err("set xsave"))
+    }
+
+    /// The local APIC of processor `vp`, as the platform encodes it.
+    ///
+    /// # Errors
+    ///
+    /// The platform's.
+    pub fn apic(&self, vp: u32) -> Result<Vec<u8>, String> {
+        let mut area = Box::new(Area([0u8; AREA]));
+        let mut written = 0u32;
+        // SAFETY: as for `xsave`.
+        unsafe {
+            WHvGetVirtualProcessorInterruptControllerState2(
+                self.0,
+                vp,
+                area.0.as_mut_ptr().cast(),
+                AREA as u32,
+                Some(&mut written),
+            )
+        }
+        .map_err(err("get apic"))?;
+        Ok(area.0[..(written as usize).min(AREA)].to_vec())
+    }
+
+    /// Restore what [`Partition::apic`] gave.
+    ///
+    /// # Errors
+    ///
+    /// The platform's, or a state larger than this backend carries.
+    pub fn set_apic(&self, vp: u32, state: &[u8]) -> Result<(), String> {
+        if state.len() > AREA {
+            return Err("set apic: the saved state is larger than this backend carries".into());
+        }
+        let mut area = Box::new(Area([0u8; AREA]));
+        area.0[..state.len()].copy_from_slice(state);
+        // SAFETY: as for `set_xsave`.
+        unsafe {
+            WHvSetVirtualProcessorInterruptControllerState2(
+                self.0,
+                vp,
+                area.0.as_ptr().cast(),
+                state.len() as u32,
+            )
+        }
+        .map_err(err("set apic"))
+    }
+
+    /// Stop the partition's clocks (its reference time and the processors' time-stamp
+    /// counters), so that what a sleep reads from them is one instant.
+    ///
+    /// # Errors
+    ///
+    /// The platform's.
+    pub fn suspend_time(&self) -> Result<(), String> {
+        // SAFETY: a plain call on our partition.
+        unsafe { WHvSuspendPartitionTime(self.0) }.map_err(err("suspend time"))
+    }
+
+    /// The partition's reference time, in units of 100 ns since it started.
+    ///
+    /// # Errors
+    ///
+    /// The platform's.
+    pub fn reference_time(&self) -> Result<u64, String> {
+        let mut t = 0u64;
+        // SAFETY: a `u64` of ours, whose size is passed.
+        unsafe {
+            WHvGetPartitionProperty(
+                self.0,
+                WHvPartitionPropertyCodeReferenceTime,
+                std::ptr::addr_of_mut!(t).cast(),
+                8,
+                None,
+            )
+        }
+        .map_err(err("get reference time"))?;
+        Ok(t)
+    }
+
+    /// Set the partition's reference time (a wake continues the sleeping machine's).
+    ///
+    /// # Errors
+    ///
+    /// The platform's.
+    pub fn set_reference_time(&self, t: u64) -> Result<(), String> {
+        self.property(WHvPartitionPropertyCodeReferenceTime, &t, "set reference time")
     }
 
     /// Make a running (or the next) [`Partition::run`] of `vp` return [`Exit::Canceled`].
