@@ -1,0 +1,8 @@
+# Boot a distribution on its own kernel, read how long the boot took and what memory is in use, power off.
+expect login:
+send root
+expect :~#
+send systemctl is-system-running --wait; systemd-analyze time; free -k; grep -E '^(MemTotal|MemAvailable|Slab):' /proc/meminfo; echo RELEASE $(uname -r); echo CONFIG-AT $(ls /boot/config-$(uname -r)); echo MEASURED-""done
+expect MEASURED-done
+send systemctl poweroff
+halt

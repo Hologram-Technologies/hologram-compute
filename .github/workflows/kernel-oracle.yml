@@ -31,7 +31,10 @@ env:
   MODEL_REF: phase1/crc16-model
   PRISM_CODE: "0.11.14"
   # Raise when the build steps below change: what is built is kept under a name made of its inputs.
-  ORACLE_RECIPE: "3"
+  ORACLE_RECIPE: "4"
+  # k3s v1.37.3+k3s1: the script `k3s check-config` runs, by commit and by its bytes.
+  K3S_COMMIT: 77c474604bef328a4fd421fd5161c9ab3acedf32
+  K3S_CHECK_SHA256: 6bcb732ad5185b8e6589d38b2d21a67c677b45336e418dddba027283ebfea5d4
   # The released LexLean that projects a unit's model to Rust, and the Rust that compiles it.
   LEXLEAN_REPOSITORY: UOR-Foundation/LexLean
   LEXLEAN_TAG: v0.4.6
@@ -200,6 +203,7 @@ jobs:
           mkdir -p out/oracle/m out/oracle/variants
           cd linux
           cp vmlinux System.map .config ../out/oracle/
+          mkdir -p ../out/oracle/tools && cp scripts/extract-vmlinux ../out/oracle/tools/
           for unit in crc32c_generic crc16 mbcache jbd2 ext4 virtio_mmio virtio_blk vsock \
             vmw_vsock_virtio_transport_common vmw_vsock_virtio_transport netfs 9pnet 9pnet_virtio 9p \
             failover net_failover virtio_net; do
@@ -439,8 +443,11 @@ jobs:
       - uses: actions/cache@v4
         id: root
         with:
-          path: root/disk.img.zst
-          key: debian-root-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('shell/machine/debian/**') }}
+          path: |
+            root/disk.img.zst
+            root/vmlinuz
+            root/initrd.img
+          key: debian-root-kernel-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('shell/machine/debian/**') }}
       - name: Build Debian 13 from its snapshot archive
         if: steps.root.outputs.cache-hit != 'true'
         run: |
@@ -479,6 +486,8 @@ jobs:
             unit: variants/crc16-othercode.ko
           - run: defect
             unit: variants/crc16-defect.ko
+            # A unit with a planted defect must not get through the exercise.
+            exercise: fails
           - run: model
             unit: model/crc16-model.ko
     steps:
@@ -510,8 +519,11 @@ jobs:
           b3sum oracle/vmlinux
       - uses: actions/cache/restore@v4
         with:
-          path: root/disk.img.zst
-          key: debian-root-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('shell-repo/shell/machine/debian/**') }}
+          path: |
+            root/disk.img.zst
+            root/vmlinuz
+            root/initrd.img
+          key: debian-root-kernel-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('shell-repo/shell/machine/debian/**') }}
           fail-on-cache-miss: true
       - uses: dtolnay/rust-toolchain@stable
       - name: Build the harness
@@ -535,6 +547,7 @@ jobs:
           cp busybox/busybox initrd/bin/busybox
           install -m 755 vv/kernel/init initrd/init
           cp oracle/m/*.ko initrd/m/
+          cp oracle/.config initrd/m/config
           cp "oracle/${{ matrix.unit }}" initrd/m/crc16.ko
           # The watched unit's file is the same length whatever was built: the kernel unpacks
           # the initrd before the run can hold its clocks, and a longer file would cost it time.
@@ -557,11 +570,20 @@ jobs:
           target/release/examples/lockstep \
             --kernel oracle/vmlinux --initrd initrd.cpio --disk disk.img --ram-mib 1024 \
             --cmdline "console=ttyS0 root=/dev/vda rw rdinit=/init nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0 init_on_free=1 systemd.default_device_timeout_sec=600 systemd.default_timeout_start_sec=600" \
-            --budget 60000000000 --script vv/kernel/exercise.script --out "${{ matrix.run }}" || status=$?
+            --budget "${{ matrix.exercise == 'fails' && '14000000000' || '60000000000' }}" --script vv/kernel/exercise.script --out "${{ matrix.run }}" || status=$?
           echo "--- what the first program said"
           grep -a 'UNIT-\|insmod\|crc16' "${{ matrix.run }}.console" | head -40 || true
           echo "--- the last of the console"
           tail -c 3000 "${{ matrix.run }}.console"
+          if [ "${{ matrix.exercise }}" = fails ]; then
+            # The planted defect: the kernel must have loaded the unit, and the file system the
+            # unit checks must have been refused. A defect that gets through is the failure.
+            if [ "${status:-0}" = 0 ]; then echo "the exercise completed on a unit with a planted defect"; exit 1; fi
+            if grep -a -q 'UNIT-FAILED' "${{ matrix.run }}.console"; then echo "the kernel refused the unit: nothing was tested"; exit 1; fi
+            grep -a 'ext4_check_descriptors: Checksum for group' "${{ matrix.run }}.console"
+            echo "the planted defect stopped the exercise, as it must"
+            exit 0
+          fi
           exit "${status:-0}"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -575,9 +597,109 @@ jobs:
             ${{ matrix.run }}.calls
             ${{ matrix.run }}.coverage
 
+  node:
+    name: A Kubernetes node's check of the configuration
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: configuration
+          path: configuration
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: oracle-a-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
+          fail-on-cache-miss: true
+      # Upstream's own script, the one `k3s check-config` runs, by commit and by its bytes. It is a
+      # static read of a configuration file; here it is given the oracle's. What it says of the
+      # system it runs on (cgroups, AppArmor, iptables) is this runner's, not the kernel's, and is
+      # not judged: the node going Ready on this kernel is the test of that, and is not run here.
+      - name: k3s check-config, on the configuration the oracle was built with
+        run: |
+          set -u
+          curl -fsSL --retry 5 -o check-config.sh "https://raw.githubusercontent.com/k3s-io/k3s/$K3S_COMMIT/contrib/util/check-config.sh"
+          echo "$K3S_CHECK_SHA256  check-config.sh" | sha256sum -c -
+          bash check-config.sh out/oracle/.config > said.txt 2>&1
+          echo "exit $?"
+          sed 's/\x1b\[[0-9;]*m//g' said.txt > check.txt
+          sed -n '/reading kernel config/,$p' check.txt
+          named=$(grep -c '^ *- CONFIG_[A-Z0-9_]*: ' check.txt)
+          missing=$(grep -c 'CONFIG_[A-Z0-9_]*: missing' check.txt)
+          failed=$(grep -c 'CONFIG_[A-Z0-9_]*: missing (fail)' check.txt)
+          echo "options the check names: $named; missing: $missing; of those it requires: $failed"
+          grep 'CONFIG_[A-Z0-9_]*: missing' check.txt || true
+          test "$named" -ge 50
+          test "$failed" = 0
+          # The planted defect: the same check on the same configuration with cpusets taken out
+          # must name it. A check that cannot fail decides nothing.
+          grep -v '^CONFIG_CPUSETS=' out/oracle/.config > defect.config
+          bash check-config.sh defect.config 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -q 'CONFIG_CPUSETS: missing (fail)'
+          echo "the planted defect is seen: the check names a configuration without cpusets"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-check
+          path: check.txt
+
+  beside:
+    name: Debian's own kernel on the same machine
+    needs: [build, root]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ vars.HOLOGRAM_REPOSITORY || format('{0}/Hologram', github.repository_owner) }}
+          sparse-checkout: shell/machine/debian
+          path: shell-repo
+      - uses: actions/download-artifact@v4
+        with:
+          name: configuration
+          path: configuration
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: oracle-a-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            root/disk.img.zst
+            root/vmlinuz
+            root/initrd.img
+          key: debian-root-kernel-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('shell-repo/shell/machine/debian/**') }}
+          fail-on-cache-miss: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the harness
+        run: cargo build --release -p holospaces --example lockstep
+      # Debian's kernel as Debian ships it, with Debian's own initrd, on the machine the oracle
+      # runs on: so that time to a finished boot and memory in use are read on one machine.
+      - name: Run
+        run: |
+          set -eu
+          sudo apt-get install -y -q lz4 >/dev/null
+          sh out/oracle/tools/extract-vmlinux root/vmlinuz > debian-vmlinux
+          ls -l root/vmlinuz debian-vmlinux root/initrd.img out/oracle/vmlinux
+          zstd -q -d root/disk.img.zst -o disk.img
+          target/release/examples/lockstep \
+            --kernel debian-vmlinux --initrd root/initrd.img --disk disk.img --ram-mib 1024 \
+            --cmdline "console=ttyS0 root=/dev/vda rw nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0 init_on_free=1 systemd.default_device_timeout_sec=600 systemd.default_timeout_start_sec=600" \
+            --budget 90000000000 --script vv/kernel/measure.script --out debian || status=$?
+          echo "--- the last of the console"
+          tail -c 3000 debian.console
+          exit "${status:-0}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: run-debian
+          path: |
+            debian.trace
+            debian.console
+
   verdict:
     name: Is the oracle an oracle
-    needs: lockstep
+    needs: [lockstep, beside]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
@@ -659,6 +781,20 @@ jobs:
             echo "first call's buffer: baseline $(head -1 runs/baseline-1.calls | cut -d' ' -f3), $run $(head -1 "runs/$run.calls" | cut -d' ' -f3)"
           done
           grep -H '^unit-instructions \|^unit-calls ' runs/baseline-1.trace runs/othercode.trace runs/model.trace
+
+      # Read on one machine, the emulator, whose clock is its count of instructions: the times are
+      # the guest's, not a person's wait, and compare the two kernels with each other only.
+      - name: Our kernel beside Debian's (reported)
+        run: |
+          set -u
+          for run in baseline-1 debian; do
+            echo "== $run"
+            grep '^instructions \|^clock ' "runs/$run.trace"
+            grep -a 'Startup finished\|^Mem:\|^MemTotal\|^MemAvailable\|^Slab\|^RELEASE \|^CONFIG-AT ' "runs/$run.console"
+          done
+          grep -a -q 'Startup finished' runs/baseline-1.console
+          grep -a -q 'Startup finished' runs/debian.console
+          grep -a -q '^CONFIG-AT /boot/config-6.12.0' runs/baseline-1.console
 
   reproducible:
     name: The two builds have the same names

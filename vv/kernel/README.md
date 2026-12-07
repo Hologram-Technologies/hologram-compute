@@ -5,9 +5,12 @@ repository and nothing the workflow builds is published.
 
 - `init`: the first program of a lockstep machine. It loads the 17 units in
   the native monitor's order and tells the run where the watched unit is.
-- `exercise.script`: boots an unmodified Debian 13 root, makes an ext4 file
-  system without `metadata_csum` (so its group descriptors are checked with
-  `crc16`), writes to it, checks it, powers off.
+- `exercise.script`: boots an unmodified Debian 13 root, reads how long the
+  boot took and what memory is in use, makes an ext4 file system without
+  `metadata_csum` (so its group descriptors are checked with `crc16`), writes
+  to it, checks it, powers off.
+- `measure.script`: the same reading on Debian's own kernel and initrd, so the
+  two kernels are read on one machine.
 - `units/crc16/`: the boundary between the kernel and the `crc16` unit built
   from its LexLean model: `boundary.rs` and `crc16_glue.c`. `table.rs` computes
   the unit's table from the model when the unit is built. `vectors.rs` decides
@@ -52,6 +55,40 @@ real workload made; it is not equality of traces and is not called that.
 **What would make other code exact.** Let the guest load the oracle's unit, so
 the kernel's state is the oracle's, and have the emulator put the candidate's
 code in place of the unit's code. Not built.
+
+## The unit from its model (run 47862197517, 2026-12-07)
+
+The `crc16` unit built from its LexLean model (holo-linux `units/crc16`,
+projected to Rust by LexLean 0.4.6) was loaded by the oracle kernel from the
+initrd, booted Debian 13 to a login, and got through the exercise. Its 3,956
+calls are Vector-agreed with the model, as are the 3,956 of the kernel's own
+`crc16` and of the other-code build (1,981 distinct inputs). It ran 4,321,930
+instructions inside the unit for the kernel's own 611,202: 7.1 times, because
+the model steps one bit at a time where the kernel's unit reads a table.
+
+The planted defect (one table entry changed by one bit) is seen three ways:
+the kernel refuses the file system (`ext4_check_descriptors: Checksum for
+group 1 failed`), the trace differs from the baseline's, and 2 of its 12
+recorded calls do not answer as the model does. A unit the kernel refuses to
+load, or a run with no call recorded, fails the verdict: it proves nothing.
+
+The kernel's release is its version alone (`CONFIG_LOCALVERSION_AUTO=n`,
+`LOCALVERSION=`): a unit built in another copy of the tree must carry the
+release the kernel checks when it loads a unit.
+
+## A Kubernetes node's check
+
+`Kernel.Config` states the options `k3s check-config` names. The workflow
+runs upstream's script (k3s v1.37.3+k3s1, by commit and by its bytes) on the
+configuration the oracle was built with, and again on that configuration with
+cpusets taken out, which it must name. It is a static read. What the script
+says of the system it runs on is the runner's and is not judged; a node going
+Ready on this kernel is not run here. The first program copies the kernel's
+configuration to `/boot/config-<release>` in the root, where the check reads
+it on a machine.
+
+Cpusets need a kernel built for many processors, so the oracle is now built
+with `CONFIG_SMP=y`. One processor is the machine's: the emulator has one.
 
 ## Limits of the unit from its model
 

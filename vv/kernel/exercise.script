@@ -10,6 +10,8 @@ send go
 expect login:
 send root
 expect :~#
+send systemctl is-system-running --wait; systemd-analyze time; free -k; grep -E '^(MemTotal|MemAvailable|Slab):' /proc/meminfo; echo RELEASE $(uname -r); echo CONFIG-AT $(ls /boot/config-$(uname -r)); echo MEASURED-""done
+expect MEASURED-done
 send mke2fs -q -t ext4 -O ^metadata_csum,uninit_bg -U 0f0e0d0c-0b0a-4908-8706-050403020101 -E hash_seed=0f0e0d0c-0b0a-4908-8706-050403020101 /root/unit.img 32M; echo MADE-""$?
 expect MADE-0
 send mkdir -p /mnt/u; mount -o loop /root/unit.img /mnt/u; echo MOUNTED-""$?
