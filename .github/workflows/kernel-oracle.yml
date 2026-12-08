@@ -4,6 +4,9 @@ name: Kernel oracle
 # torvalds/linux with the configuration holo-linux's model states, twice, and the two builds
 # compared by BLAKE3. Nothing of the kernel is committed here and nothing built is published: the
 # source is fetched by commit, and what is built stays in this workflow's cache.
+#
+# Alpine 3.25.0 ships linux-lts 7.3.7; torvalds/linux has only v7.3, which is what is built here.
+# So the oracle is without the fixes of the stable releases after v7.3 that Alpine's kernel has.
 run-name: "Kernel oracle · ${{ github.ref_name }} · ${{ github.sha }}"
 
 on:
@@ -39,7 +42,7 @@ env:
   MODEL_REF: phase1/alpine-base
   PRISM_CODE: "0.11.14"
   # Raise when the build steps below change: what is built is kept under a name made of its inputs.
-  ORACLE_RECIPE: "5"
+  ORACLE_RECIPE: "6"
   # k3s v1.37.3+k3s1: the script `k3s check-config` runs, by commit and by its bytes.
   K3S_COMMIT: 77c474604bef328a4fd421fd5161c9ab3acedf32
   K3S_CHECK_SHA256: 6bcb732ad5185b8e6589d38b2d21a67c677b45336e418dddba027283ebfea5d4
@@ -265,7 +268,12 @@ jobs:
           cd linux
           rm -rf .git
           find . \( -name '*.o' -o -name '*.ko' -o -name '*.a' -o -name '*.mod.c' \) -not -path './scripts/*' -not -path './tools/*' -delete
-          rm -f vmlinux vmlinux.o vmlinux.a arch/x86/boot/bzImage arch/x86/boot/vmlinux.bin arch/x86/boot/compressed/vmlinux
+          # Alpine's configuration gives every exported symbol a version, and a unit built later
+          # reads the kernel's from vmlinux.o and the command files beside it; so that one object
+          # stays, without its debugging information.
+          llvm-strip --strip-debug vmlinux.o
+          ls -l vmlinux.o .vmlinux.objs Module.symvers
+          rm -f vmlinux vmlinux.a arch/x86/boot/bzImage arch/x86/boot/vmlinux.bin arch/x86/boot/compressed/vmlinux
           du -sh .
       - uses: actions/cache/save@v4
         if: matrix.leg == 'a' && steps.built.outputs.cache-hit != 'true'
@@ -450,6 +458,7 @@ jobs:
           cat lib/crc/.crc16_model.o.cmd
           test "$(grep -c '^obj-$(CONFIG_CRC16)[[:space:]]*+= crc16.o' lib/crc/Makefile)" = 1
           printf '%s\n' 'crc16-y := crc16_glue.o crc16_model.o' >> lib/crc/Makefile
+          test -s vmlinux.o
           make LLVM=1 LOCALVERSION= lib/crc/crc16.ko
           mkdir -p ../unit-out
           cp lib/crc/crc16.ko ../unit-out/crc16-model.ko
