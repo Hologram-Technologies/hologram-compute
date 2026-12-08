@@ -98,11 +98,19 @@ for obj, source in source_of.items():
     else:
         groups["beside"].add(source)
 
+# A source the build wrote for itself and the kept tree no longer holds (a module's `.mod.c`,
+# say) is no line of the kernel's source: it leaves its group and is listed, never dropped unseen.
 size = {}
+absent = set()
 for sources in groups.values():
-    for source in sources:
+    for source in sorted(sources):
+        if not os.path.exists(source):
+            absent.add(source)
+            continue
         if source not in size:
             size[source] = lines_of(source)
+    sources -= absent
+assert all(source.endswith(".mod.c") for source in absent), f"compiled, not in the tree: {sorted(absent)[:20]}"
 
 
 def total(sources):
@@ -152,6 +160,7 @@ with open(out_path, "w", encoding="utf-8") as out:
     out.write(f"| Not in the total: the two `lib.a` archives the link takes from as needed | {len(groups['library'])} | {total(groups['library'])} |\n")
     out.write(f"| Not in the total: built beside the kernel (boot wrapper, vDSO, real mode and the like) | {len(groups['beside'])} | {total(groups['beside'])} |\n")
     out.write(f"| Not in the total: the {len(set(modules)) - 17} modules the machine does not load | {len(groups['other modules'])} | {total(groups['other modules'])} |\n")
+    out.write(f"| Not counted: the build's own `.mod.c` files, not kept in the tree | {len(absent)} | |\n")
     out.write("\n| Module of the machine | Source files | Lines |\n|---|---|---|\n")
     for name in machine:
         out.write(f"| {name} | {len(by_module.get(name, ()))} | {total(by_module.get(name, ()))} |\n")
