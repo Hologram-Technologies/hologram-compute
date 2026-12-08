@@ -11,6 +11,9 @@
 //! guest's clocks stand still while it runs, every call into an `--entry` is
 //! recorded as a test vector, and the instructions that ran are listed. That
 //! is what lets a unit built from other code be compared with the reference.
+//! With `--memory N` each call also records N bytes of what each of its first
+//! three arguments points at, on entry and on return (the `.memory` file): a
+//! unit that is handed a record by address is compared by those.
 //!
 //! ```text
 //! cargo run --release -p holospaces --example lockstep -- \
@@ -42,6 +45,7 @@ struct Args {
     out: PathBuf,
     unit: Option<(u64, u64)>,
     entries: Vec<u64>,
+    memory: usize,
     slice: u64,
     budget: u64,
     acpi: bool,
@@ -63,6 +67,7 @@ fn args() -> Args {
         out: PathBuf::from("lockstep"),
         unit: None,
         entries: Vec::new(),
+        memory: 0,
         slice: 2_000_000,
         budget: 200_000_000_000,
         acpi: true,
@@ -84,6 +89,7 @@ fn args() -> Args {
                 a.unit = Some((hex(lo), hex(hi)));
             }
             "--entry" => a.entries.push(hex(&value())),
+            "--memory" => a.memory = value().parse().expect("--memory is a number"),
             "--slice" => a.slice = value().parse().expect("--slice is a number"),
             "--budget" => a.budget = value().parse().expect("--budget is a number"),
             "--no-acpi-devices" => a.acpi = false,
@@ -123,6 +129,7 @@ fn main() {
     cpu.trace_block_requests();
     if let Some((lo, hi)) = a.unit {
         cpu.probe_unit(lo..hi, &a.entries, 1 << 16);
+        cpu.probe_memory(a.memory);
     }
 
     let started = Instant::now();
@@ -230,6 +237,7 @@ fn main() {
                 };
                 eprintln!("lockstep: probing {lo:#x}..{hi:#x}, entries {entries:x?}");
                 cpu.probe_unit(lo..hi, &entries, 1 << 16);
+                cpu.probe_memory(a.memory);
                 cpu.hold_clock(false);
             }
             other => panic!("unknown script verb {other}"),
@@ -280,6 +288,17 @@ fn main() {
             c.entry, c.args[0], c.args[1], c.args[2]
         );
     }
+    // With `--memory N`: what each call's three arguments pointed at, N bytes
+    // each, on entry and on return; `-` where an argument is not an address.
+    let mut memory = String::new();
+    for (c, m) in cpu.unit_calls().iter().zip(cpu.unit_memory()) {
+        let _ = write!(memory, "{:x}", c.entry);
+        for bytes in m.before.iter().chain(&m.after) {
+            let text: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            let _ = write!(memory, " {}", if text.is_empty() { "-" } else { &text });
+        }
+        memory.push('\n');
+    }
     let coverage: String = cpu
         .unit_coverage()
         .iter()
@@ -320,6 +339,9 @@ fn main() {
     write(".console", &console);
     write(".blocks", blocks.as_bytes());
     write(".calls", calls.as_bytes());
+    if a.memory != 0 {
+        write(".memory", memory.as_bytes());
+    }
     write(".coverage", coverage.as_bytes());
     print!("{summary}");
     // A run whose script was not followed is not a trace to compare: say so with the exit code,

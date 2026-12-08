@@ -24,6 +24,8 @@ on:
       - ".github/workflows/kernel-unit.yml"
       - "vv/kernel/kit/**"
       - "vv/kernel/units/**"
+      - ".github/workflows/kernel-part.yml"
+      - "vv/kernel/parts/**"
 
 permissions:
   contents: read
@@ -53,6 +55,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       units: ${{ steps.which.outputs.units }}
+      parts: ${{ steps.parts.outputs.parts }}
     steps:
       - uses: actions/checkout@v6
       - id: which
@@ -78,6 +81,13 @@ jobs:
           for unit in $chosen; do echo "$all" | grep -q -x "$unit" || { echo "no such unit: $unit"; exit 1; }; done
           units=$(printf '%s\n' $chosen | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
           echo "units=$units" | tee -a "$GITHUB_OUTPUT"
+      # A unit that is part of a kernel module has its description under vv/kernel/parts and
+      # its own row below. Every such unit runs on every run.
+      - id: parts
+        run: |
+          set -eu
+          parts=$(python3 vv/kernel/kit/part.py list vv/kernel/parts | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
+          echo "parts=$parts" | tee -a "$GITHUB_OUTPUT"
 
   configuration:
     name: Configuration from the model
@@ -370,6 +380,25 @@ jobs:
       matrix:
         unit: ${{ fromJSON(needs.discover.outputs.units) }}
     uses: ./.github/workflows/kernel-unit.yml
+    with:
+      unit: ${{ matrix.unit }}
+      oracle_key: ${{ needs.oracle.outputs.oracle_key }}
+      tree_key: ${{ needs.oracle.outputs.tree_key }}
+      root_key: ${{ needs.root.outputs.root_key }}
+      debian_snapshot: ${{ needs.oracle.outputs.debian_snapshot }}
+      judge_ref: ${{ needs.oracle.outputs.model_ref }}
+
+  # One row a unit that is part of a kernel module (vv/kernel/parts/<name>). It reads the same
+  # oracle, root and harness as the rows above and nothing of another unit's.
+  part:
+    name: ${{ matrix.unit }}
+    needs: [discover, oracle, root, harness]
+    if: needs.discover.outputs.parts != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        unit: ${{ fromJSON(needs.discover.outputs.parts) }}
+    uses: ./.github/workflows/kernel-part.yml
     with:
       unit: ${{ matrix.unit }}
       oracle_key: ${{ needs.oracle.outputs.oracle_key }}
