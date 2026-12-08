@@ -44,7 +44,7 @@ for unit in $(/bin/busybox cat /m/order); do
           if (!have || a + size[$3] > hi) hi = a + size[$3]
           have = 1
         } else {
-          # The padding the compiler puts before a function carries that function's name.
+          # The padding the compiler puts before a function carries the name of that function.
           n = $3; sub(/^__(pfx|cfi)_/, "", n)
           if (!(n in size)) { others += 0; other[others] = a; named[others] = $3; others++ }
         }

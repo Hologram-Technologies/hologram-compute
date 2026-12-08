@@ -62,6 +62,9 @@ jobs:
       - id: read
         run: |
           set -eu
+          # The first program is read for its syntax here: an error in it would otherwise be
+          # found only by a machine that waits its whole budget for a word that never comes.
+          sh -n vv/kernel/kit/part-init && bash -n vv/kernel/kit/part-init
           python3 vv/kernel/kit/part.py gen vv/kernel/parts "$UNIT" gen
           cat gen/unit.env
           . gen/unit.env
