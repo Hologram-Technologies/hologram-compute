@@ -1,0 +1,7 @@
+# unit	where	lines	state	evidence
+# where: module:<name> (every source of that module) or a source file. lines: whole, or a number of lines of that file.
+# state: tested (a green run loaded the unit and its answers matched) or open (not yet).
+crc16	module:crc16	whole	tested	hologram-compute PR 213, run 47975344407
+crc32c wrapper	module:crc32c-cryptoapi	whole	tested	hologram-compute PR 217, run 48018603175
+ext4 half-MD4 transform	fs/ext4/hash.c	41	tested	hologram-compute PR 222, run 48139356052
+vsock address	net/vmw_vsock/vsock_addr.c	whole	open	holo-linux PR 24; no kernel run recorded

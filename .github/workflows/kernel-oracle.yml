@@ -938,6 +938,57 @@ jobs:
           name: cost
           path: cost.md
 
+  # How much of what is compiled comes from a model: a count of source lines, from the kept
+  # tree's own record of what the build compiled. Counts leave the job; no source does.
+  coverage:
+    name: Lines of the kernel that come from a model
+    needs: [build, configuration]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container: debian:trixie-slim
+    steps:
+      - name: Debian's archive at one instant
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends llvm python3 git ca-certificates zstd tar
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/download-artifact@v4
+        with:
+          name: configuration
+          path: configuration
+      - uses: actions/cache/restore@v4
+        with:
+          path: linux
+          key: tree-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
+          fail-on-cache-miss: true
+      - name: Count
+        run: |
+          set -eu
+          # The machine's modules are the native monitor's own list; one has another file name in this release.
+          sed -n '/pub const MODULES/,/^];/p' repo/crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > order
+          test "$(wc -l < order)" = 17
+          here=$(pwd)
+          (cd linux && python3 "$here/repo/vv/kernel/coverage/count.py" "$here/order" "$here/repo/vv/kernel/coverage/units.tsv" "$here/coverage.md")
+          { echo "torvalds/linux $LINUX_COMMIT, Alpine's virt configuration with this track's options."; echo; cat coverage.md; } >> "$GITHUB_STEP_SUMMARY"
+      - name: "Planted defect: a ledger row for a file that is not compiled"
+        run: |
+          set -eu
+          here=$(pwd)
+          { cat repo/vv/kernel/coverage/units.tsv; printf 'planted\tfs/btrfs/super.c\twhole\ttested\tnone\n'; } > planted.tsv
+          if (cd linux && python3 "$here/repo/vv/kernel/coverage/count.py" "$here/order" "$here/planted.tsv" "$here/planted.md") > planted.log 2>&1; then
+            echo "the count took a row for a file that is not compiled"; exit 1
+          fi
+          tail -n 2 planted.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.md
+
   node:
     name: A Kubernetes node's check of the configuration
     needs: build
