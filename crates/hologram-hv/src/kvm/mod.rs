@@ -147,13 +147,14 @@ impl Bus {
     fn slot(addr: u64) -> Option<(usize, u64)> {
         let off = addr.checked_sub(layout::MMIO_BASE)?;
         let i = (off / layout::MMIO_SIZE) as usize;
-        (i < Slot::ALL.len()).then_some((i, off % layout::MMIO_SIZE))
+        (i < Slot::of(true).len()).then_some((i, off % layout::MMIO_SIZE))
     }
 
     fn mmio_read(&self, addr: u64, data: &mut [u8]) {
         data.fill(0);
         if let Some((i, off)) = Self::slot(addr) {
-            if let Ok(mut t) = self.transports[i].lock() {
+            // A machine with no volume has no device in the volume's window: it reads as zero.
+            if let Some(Ok(mut t)) = self.transports.get(i).map(|t| t.lock()) {
                 t.read(off, data);
             }
         }
@@ -163,11 +164,11 @@ impl Bus {
         let Some((i, off)) = Self::slot(addr) else {
             return;
         };
-        let Ok(mut t) = self.transports[i].lock() else {
+        let Some(Ok(mut t)) = self.transports.get(i).map(|t| t.lock()) else {
             return;
         };
         let Some(q) = t.write(off, data) else { return };
-        let slot = Slot::ALL[i];
+        let slot = Slot::of(true)[i];
         if matches!(slot, Slot::Net | Slot::Vsock) {
             // Sockets live on the device thread.
             drop(t);
@@ -327,7 +328,7 @@ impl KvmMachine {
         vm.register_irqfd(&com1, layout::COM1_GSI)
             .map_err(host("irqfd"))?;
         let mut irqs = Vec::new();
-        for s in Slot::ALL {
+        for s in Slot::of(cfg.volume.is_some()) {
             let fd = EventFd::new(libc::EFD_NONBLOCK).map_err(host("eventfd"))?;
             vm.register_irqfd(&fd, s.gsi()).map_err(host("irqfd"))?;
             irqs.push(fd);
@@ -343,7 +344,7 @@ impl KvmMachine {
         if let Some((dir, seat)) = &cfg.link {
             net = net.with_link(Link::join(dir, *seat).map_err(host("link"))?);
         }
-        let transports = vec![
+        let mut transports = vec![
             Mutex::new(Transport::new(Box::new(Blk::new(disk.clone())))),
             Mutex::new(Transport::new(Box::new(P9::new(p.workspace.clone())))),
             Mutex::new(Transport::new(Box::new(net))),
@@ -358,6 +359,15 @@ impl KvmMachine {
                 pointer.clone(),
             )))),
         ];
+        // The volume, last: only a machine started with one has the device.
+        if let Some(path) = &cfg.volume {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .map_err(host("volume"))?;
+            transports.push(Mutex::new(Transport::new(Box::new(Blk::volume(file)))));
+        }
         let mut serial = Serial::new();
         {
             let (echo, listeners) = (cfg.echo_console, cfg.listeners.clone());
@@ -519,7 +529,7 @@ impl KvmMachine {
             .map_err(|_| MachineError::Boot("initrd".into()))?;
         let writes = boot::start_info(mem, initrd_at, initrd.len() as u64, layout::CMDLINE)
             .into_iter()
-            .chain(boot::acpi_tables(cfg.vcpus))
+            .chain(boot::acpi_tables(cfg.vcpus, cfg.volume.is_some()))
             .chain(std::iter::once((
                 layout::GDT_ADDR,
                 boot::gdt().iter().flat_map(|g| g.to_le_bytes()).collect(),

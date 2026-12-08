@@ -35,6 +35,10 @@ pub struct Config {
     /// A seat on a link shared with the owner's other machines: the link's directory and the
     /// seat's number (see `virtio::net::Link`). `None` is a machine on no link.
     pub link: Option<(PathBuf, u8)>,
+    /// A volume: a file of the owner's given to the guest as a second disk (`/dev/vdb`), whose
+    /// writes go to the file and are on it after a flush. `None` is a machine with one disk. A
+    /// snapshot wakes with a volume only if it slept with one of the same length.
+    pub volume: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -49,6 +53,7 @@ impl Default for Config {
             listeners: Listeners::default(),
             display: None,
             link: None,
+            volume: None,
         }
     }
 }

@@ -441,7 +441,7 @@ fn aml_device(name: &[u8; 4], uid: u8, base: u64, len: u32, irq: u32) -> Vec<u8>
 /// SCI on IRQ 9 never raised, PM1 blocks at `0x600`/`0x604`, no 8042), a FACS, and a DSDT with
 /// one `LNRO0005` device per virtio-mmio window. The MADT lists `vcpus` local APICs.
 #[must_use]
-pub fn acpi_tables(vcpus: u32) -> Vec<(u64, Vec<u8>)> {
+pub fn acpi_tables(vcpus: u32, volume: bool) -> Vec<(u64, Vec<u8>)> {
     let rsdp_at = layout::RSDP_ADDR;
     let rsdt_at = rsdp_at + 0x40;
     let fadt_at = rsdp_at + 0x100;
@@ -466,7 +466,7 @@ pub fn acpi_tables(vcpus: u32) -> Vec<(u64, Vec<u8>)> {
     finalize(&mut madt);
 
     let mut scope = b"\\_SB_".to_vec();
-    for (uid, s) in Slot::ALL.iter().enumerate() {
+    for (uid, s) in Slot::of(volume).iter().enumerate() {
         scope.extend_from_slice(&aml_device(
             &s.name(),
             uid as u8,
@@ -547,7 +547,7 @@ mod tests {
 
     #[test]
     fn tables_sum_to_zero_and_fit() {
-        let t = acpi_tables(4);
+        let t = acpi_tables(4, false);
         for (at, b) in &t {
             if b.starts_with(b"FACS") {
                 continue;
@@ -572,6 +572,28 @@ mod tests {
         assert_eq!(
             dsdt.windows(8).filter(|w| w == b"LNRO0005").count(),
             Slot::ALL.len()
+        );
+    }
+
+    #[test]
+    fn only_a_machine_with_a_volume_is_described_with_one() {
+        let count = |t: &[(u64, Vec<u8>)]| {
+            let dsdt = &t.last().unwrap().1;
+            dsdt.windows(8).filter(|w| w == b"LNRO0005").count()
+        };
+        let (without, with) = (acpi_tables(4, false), acpi_tables(4, true));
+        assert_eq!(count(&without), Slot::ALL.len());
+        assert_eq!(count(&with), Slot::ALL.len() + 1);
+        assert!(with.last().unwrap().1.windows(4).any(|w| w == b"VVOL"));
+        assert!(!without.last().unwrap().1.windows(4).any(|w| w == b"VVOL"));
+        // Every table but the DSDT is the same bytes at the same place.
+        for (a, b) in without.iter().zip(&with).take(without.len() - 1) {
+            assert_eq!(a, b);
+        }
+        assert_eq!(Slot::of(false), &Slot::ALL[..]);
+        assert_eq!(
+            Slot::Volume.base(),
+            layout::MMIO_BASE + 7 * layout::MMIO_SIZE
         );
     }
 

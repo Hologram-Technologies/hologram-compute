@@ -28,6 +28,12 @@
 //! link kept in DIR: a wire shared with the other machines started with the same DIR, each a
 //! process of its own. The guest takes the seat's address and `10.0.3.N` on its one card; the
 //! NAT, the allow-list and the forwards are as before.
+//!
+//! `--volume F`, on any command that starts a machine, gives it the file F as a second disk
+//! (`/dev/vdb`): what the guest writes there is written to F, and is on F once the guest's flush
+//! returns. A machine started without it has one disk and is described and saved as before. A
+//! snapshot wakes with a volume only if it slept with one of the same length, so a volume can be
+//! given to another machine woken from the same snapshot.
 
 use std::collections::HashMap;
 
@@ -96,6 +102,7 @@ fn main() {
         link: a
             .get("link")
             .map(|d| (PathBuf::from(d), get("seat").parse().expect("--seat"))),
+        volume: a.get("volume").map(PathBuf::from),
     };
     let fail = |e: hologram_hv::MachineError| -> ! {
         eprintln!("hv: {e}");

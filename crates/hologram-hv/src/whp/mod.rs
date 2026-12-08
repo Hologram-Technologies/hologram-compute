@@ -619,7 +619,7 @@ impl WhpMachine {
             .map_err(|_| MachineError::Boot("initrd".into()))?;
         let writes = boot::start_info(mem, initrd_at, initrd.len() as u64, layout::CMDLINE)
             .into_iter()
-            .chain(boot::acpi_tables(cfg.vcpus))
+            .chain(boot::acpi_tables(cfg.vcpus, false))
             .chain(std::iter::once((
                 layout::GDT_ADDR,
                 boot::gdt().iter().flat_map(|g| g.to_le_bytes()).collect(),

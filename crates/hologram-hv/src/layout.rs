@@ -67,6 +67,10 @@ pub enum Slot {
     Keys = 5,
     /// virtio-input: the absolute pointer (native only).
     Pointer = 6,
+    /// virtio-blk: a volume, a second disk whose writes are kept in the owner's file (native
+    /// only). A machine has this device only when it is started with a volume; it is not in
+    /// [`Slot::ALL`], so a machine without one is described and saved exactly as before.
+    Volume = 7,
 }
 
 impl Slot {
@@ -80,11 +84,30 @@ impl Slot {
         Slot::Keys,
         Slot::Pointer,
     ];
+    /// The slots of a machine: [`Slot::ALL`], and the volume's after them when it has one.
+    #[must_use]
+    pub fn of(volume: bool) -> &'static [Slot] {
+        const WITH: [Slot; 8] = [
+            Slot::Blk,
+            Slot::Fs,
+            Slot::Net,
+            Slot::Vsock,
+            Slot::Gpu,
+            Slot::Keys,
+            Slot::Pointer,
+            Slot::Volume,
+        ];
+        if volume {
+            &WITH
+        } else {
+            &WITH[..7]
+        }
+    }
     /// The ACPI device name.
     #[must_use]
     pub fn name(self) -> [u8; 4] {
         [
-            *b"VBLK", *b"V9PF", *b"VNET", *b"VSCK", *b"VGPU", *b"VKBD", *b"VPTR",
+            *b"VBLK", *b"V9PF", *b"VNET", *b"VSCK", *b"VGPU", *b"VKBD", *b"VPTR", *b"VVOL",
         ][self as usize]
     }
     /// The slot's MMIO window.
@@ -97,7 +120,7 @@ impl Slot {
     /// I/O APIC that no ISA device can claim.
     #[must_use]
     pub fn gsi(self) -> u32 {
-        [11, 10, 12, 13, 16, 17, 18][self as usize]
+        [11, 10, 12, 13, 16, 17, 18, 19][self as usize]
     }
 }
 
