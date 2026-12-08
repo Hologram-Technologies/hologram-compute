@@ -43,10 +43,14 @@ for unit in $(/bin/busybox cat /m/order); do
           if (!have || a < lo) lo = a
           if (!have || a + size[$3] > hi) hi = a + size[$3]
           have = 1
-        } else other[others++] = a
+        } else {
+          # The padding the compiler puts before a function carries that function's name.
+          n = $3; sub(/^__(pfx|cfi)_/, "", n)
+          if (!(n in size)) { other[others] = a; named[others++] = $3 }
+        }
       }
       END {
-        for (i = 0; i < others; i++) if (have && other[i] >= lo && other[i] < hi) foreign++
+        for (i = 0; i < others; i++) if (have && other[i] >= lo && other[i] < hi) { foreign++; print "UNIT-TEXT-FOREIGN " named[i] }
         printf "UNIT-SYMBOLS %d of %d\n", found, wanted
         if (!have || high || foreign || found != wanted)
           printf "UNIT-TEXT-WRONG found %d of %d, %d of another object inside, %d outside the modules\n", found, wanted, foreign, high
