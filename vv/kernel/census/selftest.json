@@ -1,0 +1,17 @@
+{
+  "add": ["pure"],
+  "looks_up": ["pure"],
+  "calls_pure": ["closure"],
+  "calls_closure": ["closure"],
+  "reads": ["stopped", "ptr-read"],
+  "writes": ["stopped", "ptr-write"],
+  "loops": ["stopped", "loop"],
+  "global_read": ["stopped", "global"],
+  "global_write": ["stopped", "global"],
+  "indirect": ["stopped", "indirect"],
+  "atomic": ["stopped", "atomic"],
+  "assembly": ["stopped", "asm"],
+  "stack": ["stopped", "stack"],
+  "calls_outside": ["stopped", "outside"],
+  "calls_stopped": ["stopped", "stopped-callee"]
+}
