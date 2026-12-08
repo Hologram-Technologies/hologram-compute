@@ -1,0 +1,49 @@
+#!/bin/busybox sh
+# The first program of a unit kit's lockstep machine: load the units in order, say where the
+# watched one is, wait to be told to go on, let the unit's caller exercise it if it has one, then
+# hand over to the distribution's own init on its own disk. It is the same for every unit:
+# the order, the watched unit, its entries and what its caller must answer are given to it.
+/bin/busybox mkdir -p /proc /sys /dev /newroot
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mount -t devtmpfs dev /dev
+watched=$(/bin/busybox cat /m/watched)
+# A unit's file may be named with hyphens; the kernel lists it with underscores.
+listed=$(echo "$watched" | /bin/busybox tr - _)
+for unit in $(/bin/busybox cat /m/order); do
+  if [ "$unit" = "$watched" ]; then
+    # The run holds the clocks from here until it has been told where the unit is: what the
+    # kernel does to load a unit depends on the unit's shape, and must cost no guest time.
+    echo UNIT-LOADING
+    read go < /dev/console
+    /bin/busybox insmod "/m/$unit.ko" || echo "UNIT-FAILED $unit"
+    /bin/busybox awk -v u="$listed" '$1 == u { print "UNIT-TEXT " $6 " " $2 }' /proc/modules
+    for entry in $(/bin/busybox cat /m/entries); do
+      /bin/busybox awk -v e="$entry" -v u="[$listed]" '$3 == e && $4 == u { print "UNIT-ENTRY 0x" $1 }' /proc/kallsyms
+    done
+    echo UNIT-DESCRIBED
+    read go < /dev/console
+  else
+    /bin/busybox insmod "/m/$unit.ko" || echo "UNIT-FAILED $unit"
+  fi
+done
+# A unit nothing in the machine calls has a caller. What its calls add up to is compared with
+# what the unit's model answers for the same calls, computed when the unit was built.
+if [ -f /m/unit_exercise.ko ]; then
+  /bin/busybox insmod /m/unit_exercise.ko || echo "UNIT-FAILED unit_exercise"
+  got=$(/bin/busybox cat /sys/module/unit_exercise/parameters/result)
+  expected=$(/bin/busybox cat /m/expect)
+  if [ -n "$got" ] && [ "$got" = "$expected" ]; then
+    echo "UNIT-EXERCISED $got"
+  else
+    echo "UNIT-EXERCISE-FAILED answered ${got:-nothing}, the model answers $expected"
+  fi
+fi
+until [ -b /dev/vda ]; do /bin/busybox sleep 0.05; done
+/bin/busybox mount -t ext4 /dev/vda /newroot
+# The kernel's configuration, where a distribution keeps it and where a node's check reads it.
+/bin/busybox cp /m/config "/newroot/boot/config-$(/bin/busybox uname -r)"
+# A root that mounts nothing of its own before its first program needs its console to exist.
+/bin/busybox mount -t devtmpfs dev /newroot/dev
+/bin/busybox umount /proc /sys
+exec /bin/busybox switch_root /newroot /sbin/init

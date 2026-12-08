@@ -1,0 +1,373 @@
+name: Kernel units
+
+# Every kernel unit that has a description (vv/kernel/units/<name>/unit.toml), each held to the
+# original kernel on its own. The oracle here is the one the Kernel oracle workflow builds: the
+# same commit of torvalds/linux, unpatched, the same configuration, the same root. It is built
+# once a run and each unit is then one row of the last job: a unit is added by adding its folder,
+# and no line of this file names a unit.
+#
+# Nothing of the kernel is committed and nothing built from it is published: the source is fetched
+# by commit and what is built stays in this workflow's cache. A unit that passes here matches its
+# model by test, on the calls these runs made. That is not a proof.
+run-name: "Kernel units · ${{ github.ref_name }} · ${{ github.sha }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      units:
+        description: "Units to run, separated by spaces. Empty: every unit."
+        default: ""
+  push:
+    branches: ["kit/**", "unit/**"]
+    paths:
+      - ".github/workflows/kernel-units.yml"
+      - ".github/workflows/kernel-unit.yml"
+      - "vv/kernel/kit/**"
+      - "vv/kernel/units/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-units-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The same pins as the Kernel oracle workflow: see the notes beside them there.
+  LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
+  ALPINE_VERSION: "3.25.0"
+  ALPINE_MINIROOTFS_SHA256: 2ca566adec81d9e0002c2a50366c3a139236bfc9b5763165fd02809613bab568
+  APORTS_COMMIT: 7ba5de4f8939d233176ea71e74de166f78c13dcd
+  ALPINE_CONFIG_SHA256: 76cbddcb8ea40f95f7f64971d855c4cc40c6e15441c146a68cbe63ef8485fdd4
+  DEBIAN_SNAPSHOT: 20261201T000000Z
+  # The model that states the configuration and judges two runs, and the prism-code that reads it.
+  MODEL_REPOSITORY: ${{ github.repository_owner }}/holo-linux
+  MODEL_REF: phase1/crc16-parity
+  PRISM_CODE: "0.11.14"
+  # Raise when the build steps below change: what is built is kept under a name made of its inputs.
+  KIT_RECIPE: "1"
+
+jobs:
+  discover:
+    name: Which units
+    runs-on: ubuntu-24.04
+    outputs:
+      units: ${{ steps.which.outputs.units }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: which
+        env:
+          ASKED: ${{ inputs.units }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -eu
+          all=$(python3 vv/kernel/kit/unit.py list vv/kernel/units)
+          chosen="$all"
+          if [ -n "${ASKED:-}" ]; then
+            chosen="$ASKED"
+          elif [ -n "${BEFORE:-}" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
+               && git fetch -q --depth 1 origin "$BEFORE" 2>/dev/null; then
+            # A push that touched only some units' folders runs those units. A push that touched
+            # the kit or a workflow runs every unit: the kit must keep each of them standing.
+            changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA")
+            echo "$changed"
+            if ! echo "$changed" | grep -q -v '^vv/kernel/units/[^/]*/'; then
+              chosen=$(echo "$changed" | sed -n 's|^vv/kernel/units/\([^/]*\)/.*|\1|p' | sort -u)
+            fi
+          fi
+          for unit in $chosen; do echo "$all" | grep -q -x "$unit" || { echo "no such unit: $unit"; exit 1; }; done
+          units=$(printf '%s\n' $chosen | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
+          echo "units=$units" | tee -a "$GITHUB_OUTPUT"
+
+  configuration:
+    name: Configuration from the model
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ env.MODEL_REPOSITORY }}
+          ref: ${{ env.MODEL_REF }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Ask the model for every option
+        run: |
+          set -eu
+          git rev-parse HEAD | tee model-commit.txt
+          npx --yes "prism-code@$PRISM_CODE" --version
+          # A question is the byte 8 and the option's number, counted from 1; the model answers
+          # `CONFIG_X=y|m|n`, and `invalid request` past the last option.
+          python3 - <<'PY'
+          import json, os, subprocess
+          lines = []
+          for number in range(1, 256):
+              out = subprocess.run(["npx", "--yes", "prism-code@" + os.environ["PRISM_CODE"], "eval", chr(8) + chr(number), "--json"],
+                                   capture_output=True, text=True, check=True).stdout
+              answer = json.loads(out)["summary"]["answers"][0]["response"]
+              if answer == "invalid request":
+                  break
+              assert answer.startswith("CONFIG_") and answer[-2:] in ("=y", "=m", "=n"), answer
+              lines.append(answer)
+          assert len(lines) > 17, lines
+          with open("fragment.config", "w") as out:
+              for line in lines:
+                  print(line, file=out)
+          print(len(lines), "options")
+          PY
+      - name: Alpine's virt configuration, by its bytes
+        run: |
+          set -eu
+          curl -fsSL --retry 5 -o alpine-virt.config "https://raw.githubusercontent.com/alpinelinux/aports/$APORTS_COMMIT/main/linux-lts/virt.x86_64.config"
+          echo "$ALPINE_CONFIG_SHA256  alpine-virt.config" | sha256sum -c -
+      - uses: actions/upload-artifact@v4
+        with:
+          name: configuration
+          path: |
+            fragment.config
+            alpine-virt.config
+            model-commit.txt
+
+  oracle:
+    name: The oracle, built once
+    needs: configuration
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    outputs:
+      oracle_key: ${{ steps.keys.outputs.oracle }}
+      tree_key: ${{ steps.keys.outputs.tree }}
+      debian_snapshot: ${{ steps.keys.outputs.snapshot }}
+      model_ref: ${{ steps.keys.outputs.model_ref }}
+    steps:
+      - name: Debian's archive at one instant
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends zstd tar ca-certificates
+      - uses: actions/download-artifact@v4
+        with:
+          name: configuration
+          path: configuration
+      # A build is named by its inputs: the commit, the toolchain's snapshot, the configuration and
+      # the recipe. The same inputs are not built again; what an earlier run built is read back.
+      - id: keys
+        run: |
+          set -eu
+          inputs="$KIT_RECIPE-$LINUX_COMMIT-$DEBIAN_SNAPSHOT-${{ hashFiles('configuration/fragment.config') }}"
+          echo "oracle=kit-oracle-$inputs" | tee -a "$GITHUB_OUTPUT"
+          echo "tree=kit-tree-$inputs" | tee -a "$GITHUB_OUTPUT"
+          echo "snapshot=$DEBIAN_SNAPSHOT" >> "$GITHUB_OUTPUT"
+          echo "model_ref=$MODEL_REF" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: built
+        with:
+          path: out
+          key: ${{ steps.keys.outputs.oracle }}
+      # The tree is looked up without being fetched: both must be there for the build to be skipped.
+      - uses: actions/cache/restore@v4
+        id: tree
+        with:
+          path: linux
+          key: ${{ steps.keys.outputs.tree }}
+          lookup-only: true
+      - id: need
+        run: |
+          if [ "${{ steps.built.outputs.cache-hit }}" = true ] && [ "${{ steps.tree.outputs.cache-hit }}" = true ]; then
+            echo "build=false" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "build=true" | tee -a "$GITHUB_OUTPUT"; rm -rf out
+          fi
+      - name: Toolchain from Debian's snapshot
+        if: steps.need.outputs.build == 'true'
+        run: |
+          set -eu
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd tar
+          clang --version | head -1
+          ld.lld --version
+      - name: Fetch the kernel by commit
+        if: steps.need.outputs.build == 'true'
+        run: |
+          set -eu
+          mkdir linux && cd linux
+          git init -q
+          git fetch -q --depth 1 https://github.com/torvalds/linux.git "$LINUX_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$LINUX_COMMIT"
+          git status --porcelain | wc -l
+      - name: Configure
+        if: steps.need.outputs.build == 'true'
+        run: |
+          set -eu
+          cd linux
+          # Alpine's virt configuration is the start; the model's options go on top of it.
+          cp ../configuration/alpine-virt.config .config
+          make LLVM=1 LOCALVERSION= olddefconfig
+          while IFS='=' read -r option value; do
+            case "$value" in
+              y) scripts/config --file .config --enable "$option" ;;
+              m) scripts/config --file .config --module "$option" ;;
+              n) scripts/config --file .config --disable "$option" ;;
+              *) echo "the model stated $option=$value"; exit 1 ;;
+            esac
+          done < ../configuration/fragment.config
+          make LLVM=1 LOCALVERSION= olddefconfig
+          # Every option must stand as the model states it; a different value is a failure, not a note.
+          bad=0
+          while IFS='=' read -r option value; do
+            if [ "$value" = n ]; then
+              if grep -q "^$option=" .config; then echo "DIFFERS: $option is $(grep "^$option=" .config), the model states n"; bad=1; fi
+            else
+              if ! grep -q "^$option=$value\$" .config; then echo "DIFFERS: $option is '$(grep "^$option=" .config || echo unset)', the model states $value"; bad=1; fi
+            fi
+          done < ../configuration/fragment.config
+          test "$bad" = 0
+          b3sum .config
+      - name: Build
+        if: steps.need.outputs.build == 'true'
+        run: |
+          set -eu
+          cd linux
+          export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
+          make LLVM=1 LOCALVERSION= -j"$(nproc)" vmlinux modules
+          ls -l vmlinux
+          find . -name '*.ko' | wc -l
+      # What the lockstep runs load: the oracle's image and every unit it built, each under the
+      # path the kernel's tree gives it. They stay in this workflow's cache.
+      - name: Name and keep what was built
+        if: steps.need.outputs.build == 'true'
+        run: |
+          set -eu
+          cd linux
+          mkdir -p ../out/oracle/m ../out/oracle/all ../out/oracle/tools
+          # The same names the Kernel oracle workflow writes for its two builds: one oracle, not two.
+          { b3sum .config vmlinux; find . -name '*.ko' | LC_ALL=C sort | xargs b3sum; } > ../out/kappa.txt
+          cp vmlinux System.map .config ../out/oracle/
+          cp scripts/extract-vmlinux ../out/oracle/tools/
+          find . -name '*.ko' | cpio --quiet -pdm ../out/oracle/all
+          # The 17 units of the machine, each a module in this build.
+          for unit in crc32c-cryptoapi crc16 mbcache jbd2 ext4 virtio_mmio virtio_blk vsock \
+            vmw_vsock_virtio_transport_common vmw_vsock_virtio_transport netfs 9pnet 9pnet_virtio 9p \
+            failover net_failover virtio_net; do
+            found=$(find . -name "$unit.ko")
+            test -n "$found" || { echo "MISSING UNIT: $unit.ko"; exit 1; }
+            cp "$found" ../out/oracle/m/
+          done
+          # Alpine's configuration builds with debugging information; what the machine loads is
+          # without it, as a distribution's packaged kernel and units are.
+          llvm-strip --strip-debug ../out/oracle/vmlinux ../out/oracle/m/*.ko
+          find ../out/oracle/all -name '*.ko' -exec llvm-strip --strip-debug {} +
+          du -sh ../out/oracle ../out/oracle/all
+      - name: Keep the tree a unit is built in
+        if: steps.need.outputs.build == 'true'
+        run: |
+          set -eu
+          cd linux
+          rm -rf .git
+          find . \( -name '*.o' -o -name '*.ko' -o -name '*.mod.c' \) -not -path './scripts/*' -not -path './tools/*' -not -path './vmlinux.o' -delete
+          # Alpine's configuration gives every exported symbol a version, and a unit built later
+          # reads the kernel's from vmlinux.o and the command files beside it; so that one object
+          # stays, without its debugging information. The archives stay too: they only list
+          # object names, and the build reads the list of the kernel's objects from them.
+          llvm-strip --strip-debug vmlinux.o
+          ls -l vmlinux.o vmlinux.a lib/lib.a arch/x86/lib/lib.a .vmlinux.objs Module.symvers
+          rm -f vmlinux arch/x86/boot/bzImage arch/x86/boot/vmlinux.bin arch/x86/boot/compressed/vmlinux
+          du -sh .
+      - uses: actions/cache/save@v4
+        if: steps.need.outputs.build == 'true'
+        with:
+          path: linux
+          key: ${{ steps.keys.outputs.tree }}
+      - uses: actions/cache/save@v4
+        if: steps.need.outputs.build == 'true'
+        with:
+          path: out
+          key: ${{ steps.keys.outputs.oracle }}
+      # Read on every run, built or read back: which oracle this is, and what its configuration
+      # makes of the library units that hold no state (a unit is swapped only where it is `m`).
+      - name: The oracle's name, and its stateless library units
+        run: |
+          set -eu
+          head -2 out/kappa.txt
+          echo "units built as modules: $(grep -c '\.ko$' out/kappa.txt)"
+          echo "--- options"
+          grep -E '^(# )?CONFIG_(CRC[0-9A-Z_]*|XXHASH|CRYPTO_XXHASH|CRYPTO_CRC32C?|BITREVERSE|CORDIC|GLOB|BASE64|ZLIB_INFLATE|ZLIB_DEFLATE|LZ4_COMPRESS|LZ4_DECOMPRESS|LZO_COMPRESS|LZO_DECOMPRESS|ZSTD_COMPRESS|ZSTD_DECOMPRESS|REED_SOLOMON|BCH|TEXTSEARCH[A-Z_]*|KUNIT|CRYPTO_LIB_[A-Z0-9_]*|RATIONAL|PRIME_NUMBERS|PACKING|UDF_FS|PPP_ASYNC|BT|IEEE802154)[ =]' out/oracle/.config | sort
+          echo "--- units under lib/"
+          grep -o ' \./lib/.*\.ko$' out/kappa.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kappa
+          path: out/kappa.txt
+
+  root:
+    name: The distribution's root, unmodified
+    runs-on: ubuntu-24.04
+    outputs:
+      root_key: ${{ steps.keys.outputs.root }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: keys
+        run: echo "root=alpine-root-$ALPINE_VERSION-$ALPINE_MINIROOTFS_SHA256-${{ hashFiles('vv/kernel/alpine/root.sh') }}" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: root
+        with:
+          path: |
+            root/disk.img.zst
+            root/packages.txt
+          key: ${{ steps.keys.outputs.root }}
+      - name: Build Alpine from its mini root file system
+        if: steps.root.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          sudo apt-get install -y -q zstd >/dev/null
+          sh vv/kernel/alpine/root.sh "$PWD/root"
+          zstd -q -T0 root/disk.img -o root/disk.img.zst
+          ls -l root
+      # The root is Alpine's mini root file system by checksum, plus packages apk verified by
+      # Alpine's keys. Their versions are recorded in the repository; another set is a failure.
+      - name: The root's packages are the recorded ones
+        run: diff vv/kernel/alpine/packages.txt root/packages.txt
+
+  harness:
+    name: The lockstep harness, built once
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      # Named by what it is built from: the lock file and every source file of the workspace.
+      - uses: actions/cache@v4
+        id: harness
+        with:
+          path: harness/lockstep
+          key: harness-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain*', 'crates/**', 'spaces/**') }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.harness.outputs.cache-hit != 'true'
+      - name: Build
+        if: steps.harness.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          cargo build --release -p holospaces --example lockstep
+          mkdir -p harness && cp target/release/examples/lockstep harness/lockstep
+      - run: sha256sum harness/lockstep
+      - uses: actions/upload-artifact@v4
+        with:
+          name: harness
+          path: harness/lockstep
+
+  # One row a unit. Each row is the whole of a unit's test and reads nothing of another's.
+  unit:
+    name: ${{ matrix.unit }}
+    needs: [discover, oracle, root, harness]
+    strategy:
+      fail-fast: false
+      matrix:
+        unit: ${{ fromJSON(needs.discover.outputs.units) }}
+    uses: ./.github/workflows/kernel-unit.yml
+    with:
+      unit: ${{ matrix.unit }}
+      oracle_key: ${{ needs.oracle.outputs.oracle_key }}
+      tree_key: ${{ needs.oracle.outputs.tree_key }}
+      root_key: ${{ needs.root.outputs.root_key }}
+      debian_snapshot: ${{ needs.oracle.outputs.debian_snapshot }}
+      judge_ref: ${{ needs.oracle.outputs.model_ref }}
