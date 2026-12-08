@@ -19,6 +19,10 @@ repository and nothing the workflow builds is published.
   from its LexLean model: `boundary.rs` and `crc16_glue.c`. `table.rs` computes
   the unit's table from the model when the unit is built. `vectors.rs` decides
   whether every call a run recorded is what the model answers.
+- `units/crc32c/`: the same for the second unit, `crc32c` as the crypto API
+  offers it: `boundary.rs`, `crc32c_glue.c`, `vectors.rs`, its own
+  `exercise.script`, and `caller/`, a module that asks the unit for digests
+  and prints them.
 
 The harness is `spaces/holospaces/examples/lockstep.rs`; the probe is
 `crates/hologram-emulator/src/emulator/x64_probe.rs`.
@@ -117,6 +121,59 @@ are compared only when the root is the same one. Not fixed here.
 The sections below were found on the earlier base (v6.12, the default
 configuration, a Debian 13 root) and are kept as found. The first falsifier's
 result stands on this base: the other-code build is compared call by call.
+
+## The second unit: crc32c (run 48018603175, 2026-12-08)
+
+All 24 jobs passed. Six of the lockstep runs watch `crc16` as before and six
+watch `crc32c-cryptoapi.ko`, which is what `crc32c_generic.ko` is on v7.3.
+
+**What the unit is on this release.** It computes nothing. It registers
+`crc32c` with the crypto API and calls the kernel's `crc32c()`, which is built
+into the kernel. ext4 and jbd2 call that function themselves and do not go
+through the crypto API. After a boot to a login, `/proc/modules` shows the unit
+held by nothing (`crc32c_cryptoapi 12288 0 -`), and every one of the 98 calls
+recorded into it came from the caller below. So the prompt's reason for a live
+patch of this unit (the mounted root holds it) does not hold on v7.3.
+
+**The caller.** Because nothing calls the unit, the runs load
+`caller/crc32c_caller.c` after it. It asks the crypto API for 36 digests: six
+inputs (nothing, the nine digits, and RFC 3720's four), each three ways
+(digest; init, update, update, final; init, update, finup), each from the
+usual start and from a key that was set. It prints each answer and judges none.
+
+**The unit from its model.** holo-linux `units/crc32c` states crc32c bit by
+bit, the value a digest starts from and the complement that finishes it. The
+unit built from it calls the model and not the kernel's `crc32c()`.
+`crc32c_glue.c` (129 lines) registers it and keeps the key and the running
+value; `boundary.rs` (64 lines) turns a pointer and a length into bytes.
+
+| Run | Result |
+|---|---|
+| The kernel's unit, twice | Lockstep-agreed |
+| The kernel's unit, built again from the same source | Lockstep-agreed |
+| The kernel's unit, the same source as other code | 36 of 36 digests Vector-agreed with the model |
+| The kernel's unit | 36 of 36 digests Vector-agreed with the model |
+| The unit from the model | 36 of 36 digests and 72 of 72 calls of its own entry Vector-agreed |
+| A planted defect (the complement left out of a whole digest) | the run stops at the check value; the trace differs; 36 of 36 digests differ |
+
+**Instructions inside the unit** for the same 36 digests: the kernel's own
+3,481, the unit from the model 47,585. These are not the same work: the
+kernel's count leaves out `crc32c()`, which runs outside the unit, and the
+model's count includes computing every byte, eight steps a byte. How long the
+model's crc32c takes beside the kernel's is not measured here.
+
+**Limits.**
+- The model's crc32c is not what ext4 and jbd2 use. They use the built-in
+  function, and replacing a built-in function needs a swap at link time or a
+  live patch. Not built.
+- The crypto API of this release reached the unit's `final` through `finup`:
+  `chksum_final` was called 0 times in every run, so that entry is untested.
+- The runs record what an entry was given and what it returned. The kernel's
+  own unit writes its answers through a pointer, so its calls are counted and
+  its answers are read from what the caller printed.
+- The probe holds the clocks only inside the watched unit, so the kernel's
+  `crc32c()` costs guest time in the kernel's runs and the model's computing
+  costs none in the model's run.
 
 ## What was found (2026-12-07)
 
