@@ -492,6 +492,11 @@ jobs:
           printf '%s\n' 'crc16-y := crc16_glue.o crc16_model.o' >> lib/crc/Makefile
           test -s vmlinux.o
           make LLVM=1 LOCALVERSION= lib/crc/crc16.ko
+          # What this unit exports, kept for a module built outside the tree that calls it:
+          # a later build of one unit writes the tree's list again without this line.
+          awk -F'	' '$2 == "crc16"' Module.symvers > ../crc16.symvers
+          cat ../crc16.symvers
+          test "$(wc -l < ../crc16.symvers)" = 1
           mkdir -p ../unit-out
           cp lib/crc/crc16.ko ../unit-out/crc16-model.ko
           llvm-strip --strip-debug ../unit-out/crc16-model.ko
@@ -542,7 +547,7 @@ jobs:
           cp ../caller/crc32c_caller.ko ../unit-out/crc32c_caller.ko
           # The speed module: times 256 MiB through whichever units are loaded.
           cp -r ../repo/vv/kernel/speed ../speed
-          make LLVM=1 LOCALVERSION= M="$(cd ../speed && pwd)" modules
+          make LLVM=1 LOCALVERSION= M="$(cd ../speed && pwd)" KBUILD_EXTRA_SYMBOLS="$(cd .. && pwd)/crc16.symvers" modules
           cp ../speed/unit_speed.ko ../unit-out/unit_speed.ko
           llvm-strip --strip-debug ../unit-out/crc32c-cryptoapi-model.ko ../unit-out/crc32c_caller.ko ../unit-out/unit_speed.ko
           for built in ../unit-out/crc32c-cryptoapi-model.ko ../unit-out/crc32c_caller.ko ../unit-out/unit_speed.ko; do
