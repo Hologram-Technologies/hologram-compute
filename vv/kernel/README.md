@@ -78,6 +78,42 @@ Not done on this base: a root file system built into the kernel. ext4 built in
 selects `crc16` built in, and a built-in unit cannot be swapped as a module;
 that needs a swap at link time or a live patch and is a separate step.
 
+## Less work for the same answers (runs 47980331832 and 47987202664, 2026-12-08)
+
+**The harness is built once.** Seven jobs each built the same harness. One job
+now builds it, kept under a name made of the lock file and the workspace's
+sources, and the six lockstep runs and the Debian run take that one.
+
+**The unit's byte step without a loop over bits.** LexLean 0.4.6 has no
+constant table a production root may read, so the model cannot be the
+kernel's table form. The model's step is now a parity form: the high byte, the
+low byte shifted by 6 and by 7, and `0xC001` when the low byte has odd parity.
+In the model a theorem states it equals eight bitwise steps on each of the 256
+values of a byte. The projected code of both forms gives the same answers on
+all 16,777,216 pairs of a 16-bit value and a byte (one BLAKE3 of the answers,
+on x86-64, arm64 and wasm32). That the high byte passes through is tested by
+those answers and is not proved in the unit's model.
+
+On one root and one kernel, instructions inside the unit:
+
+| Unit | Calls | Instructions | A call |
+|---|---|---|---|
+| The kernel's own `crc16` (a table) | 1,964 | 3,550,822 | 1,808 |
+| The model, bitwise step | 1,948 | 5,312,342 | 2,727 |
+| The model, parity step | 1,948 | 4,234,124 | 2,174 |
+
+The parity step takes 1.20 times the kernel's own instructions a call, where
+the bitwise step took 1.51. It is still more than the kernel's own. These are
+instructions counted by the emulator, not time on a processor, and the calls
+are those one boot and one exercise made. The projected text defines a work
+meter and this unit's code does not call it, so none of this is the meter.
+
+**The root is not the same bytes twice.** The kernel is: two branches built
+`vmlinux` with one name. The Alpine root built again on another branch has the
+same 33 packages and another disk, and the baseline run on it differs (1,964
+calls for 1,952). Within one run every leg uses one root. Figures of two runs
+are compared only when the root is the same one. Not fixed here.
+
 The sections below were found on the earlier base (v6.12, the default
 configuration, a Debian 13 root) and are kept as found. The first falsifier's
 result stands on this base: the other-code build is compared call by call.
