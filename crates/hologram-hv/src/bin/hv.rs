@@ -5,6 +5,7 @@
 //! hv bench  --store DIR --base K [--mem MiB] [--cpus N] [--echo]
 //! hv wake   --store DIR --snapshot K --disk F [--echo]
 //! hv run    --store DIR --snapshot K --disk F --cmd CMD [--sleep] [--link DIR --seat N]
+//! hv attend --store DIR --snapshot K --disk F [--link DIR --seat N] [--volume F]
 //! hv screen --store DIR (--base K | --snapshot K --disk F) --screen WxH [--setup CMD]
 //!           [--png PREFIX] [--measure SECONDS] [--app CMD] [--forward PORT [--ssh KEYFILE]]
 //!           [--resize WxH] [--sleep]
@@ -356,6 +357,59 @@ fn main() {
                 m.power_off();
             }
             std::process::exit(o.exit_code);
+        }
+        "attend" => {
+            // A machine that stays up and runs each command it is handed, for a host that keeps
+            // several machines (a cluster's nodes). One request a line on standard input, one
+            // answer a line on standard output, both in hex so a line is never split:
+            //   <hex command>  ->  done <exit code> <hex stdout> <hex stderr>
+            //   sleep                        ->  snapshot <name>, and the machine is asleep
+            // End of input powers the machine off.
+            use std::io::{BufRead, Write};
+            let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+            let unhex = |s: &str| -> Option<Vec<u8>> {
+                (s.len() % 2 == 0)
+                    .then(|| {
+                        (0..s.len())
+                            .step_by(2)
+                            .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+                            .collect()
+                    })
+                    .flatten()
+            };
+            let cfg = cfg();
+            let t0 = Instant::now();
+            let mut m = Vm::wake(cfg, &label(get("snapshot")), &PathBuf::from(get("disk")))
+                .unwrap_or_else(|e| fail(e));
+            println!("awake {:.3}", t0.elapsed().as_secs_f64());
+            let _ = std::io::stdout().flush();
+            let mut asleep = false;
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                let Some(first) = line.split_whitespace().next() else {
+                    continue;
+                };
+                if first == "sleep" {
+                    let (snap, _) = m.sleep_now().unwrap_or_else(|e| fail(e));
+                    println!("snapshot {}", snap.as_str());
+                    asleep = true;
+                    break;
+                }
+                let answer = match unhex(first).and_then(|b| String::from_utf8(b).ok()) {
+                    Some(cmd) => match m.run_cmd(&cmd, "", Duration::from_secs(900)) {
+                        Ok(o) => {
+                            format!("done {} {} {}", o.exit_code, hex(&o.stdout), hex(&o.stderr))
+                        }
+                        Err(e) => format!("done 255 - {}", hex(e.to_string().as_bytes())),
+                    },
+                    None => format!("done 254 - {}", hex(b"hv: a request is hex")),
+                };
+                println!("{answer}");
+                let _ = std::io::stdout().flush();
+            }
+            if !asleep {
+                m.power_off();
+            }
         }
         "screen" => {
             let cfg = cfg();
