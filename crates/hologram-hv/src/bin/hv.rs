@@ -368,7 +368,8 @@ fn main() {
             use std::io::{BufRead, Write};
             let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
             let unhex = |s: &str| -> Option<Vec<u8>> {
-                (s.len() % 2 == 0)
+                s.len()
+                    .is_multiple_of(2)
                     .then(|| {
                         (0..s.len())
                             .step_by(2)
