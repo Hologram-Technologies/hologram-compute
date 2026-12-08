@@ -1,0 +1,153 @@
+name: Kernel lift
+
+# The mechanical lane: a function goes in by name and a row comes out, with no person in between.
+# Lift from the compiler's intermediate code to a LexLean model, LexLean's check, projection to
+# Rust, a side-by-side run against the compiled original, a planted defect the run must catch.
+#
+# This first job set runs the lane on functions written for its own test (vv/kernel/lift/selftest.c;
+# none is kernel code), so what the lifter writes is held to the released LexLean before any
+# kernel function goes through.
+run-name: "Kernel lift · ${{ github.ref_name }} · ${{ github.sha }}"
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: ["lane/**"]
+    paths:
+      - ".github/workflows/kernel-lift.yml"
+      - "vv/kernel/lift/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-lift-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  LEXLEAN_REPOSITORY: UOR-Foundation/LexLean
+  LEXLEAN_TAG: v0.4.6
+  LEXLEAN_BINARIES: lexlean-0.4.6-binaries.tar.gz
+  LEXLEAN_BINARIES_SHA256: 1d95d6c135ff3a992e036cb4fa9919bd556113c52f3c9e2fb1014fa6f1d18c16
+  LEXLEAN_BIN_SHA256: f3792df5f7c302742c4ee5ebb4104d40316afca645eb66da5a14859b9360c862
+  RUST_VERSION: "1.97.1"
+  LEAN_TOOLCHAIN: "leanprover/lean4:v4.32.2"
+
+jobs:
+  own:
+    name: The lifter's own test
+    runs-on: ubuntu-24.04
+    outputs:
+      functions: ${{ steps.list.outputs.functions }}
+    steps:
+      - uses: actions/checkout@v6
+      # The lifter's rules held to arithmetic: no compiler, no LexLean.
+      - run: python3 vv/kernel/lift/selftest.py
+      - id: list
+        run: |
+          set -eu
+          echo "functions=$(cut -d' ' -f1 vv/kernel/lift/selftest.expect | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')" >> "$GITHUB_OUTPUT"
+
+  function:
+    name: ${{ matrix.function }}
+    needs: own
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        function: ${{ fromJSON(needs.own.outputs.functions) }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: The released LexLean, by name
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/lexlean" && cd "$RUNNER_TEMP/lexlean"
+          gh release download "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          tar -xzf "$LEXLEAN_BINARIES"
+          bin=$(find . -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          chmod +x "$bin"
+          mkdir -p "$HOME/.local/bin" && cp "$bin" "$HOME/.local/bin/lexlean"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/lexlean" --version
+      - name: Lean, Rust and the compiler
+        run: |
+          set -eu
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          curl -sSfL https://sh.rustup.rs -o rustup-init.sh
+          sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          sudo apt-get install -y -q b3sum > /dev/null
+          clang --version | head -1
+      - name: The function through the lane
+        run: |
+          set -eu
+          clang -O2 -S -emit-llvm -Xclang -discard-value-names vv/kernel/lift/selftest.c -o selftest.ll
+          python3 vv/kernel/lift/lane.py one selftest.ll "${{ matrix.function }}" out
+          cp out/row.json "row-${{ matrix.function }}.json"
+          echo "--- what the tools said, the last of it"
+          tail -c 6000 out/log.txt || true
+      # These functions are the test's own, not the kernel's: everything made from them may be kept.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: own-${{ matrix.function }}
+          path: |
+            row-${{ matrix.function }}.json
+            out/project/src
+            out/project/said.txt
+            out/boundary.rs
+            out/lifted_model.rs
+            out/original.ll
+            out/log.txt
+            selftest.ll
+
+  table:
+    name: Every function, one table
+    needs: function
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: own-*
+          path: rows
+      - run: |
+          set -eu
+          python3 vv/kernel/lift/lane.py table $(find rows -name 'row-*.json' | sort) > table.md
+          cat table.md | tee -a "$GITHUB_STEP_SUMMARY"
+      # What must lift is lifted, checked, agrees and catches its defect; what must be refused is.
+      - run: |
+          set -eu
+          python3 - <<'PY'
+          import glob, json, re, sys
+          rows = {}
+          for path in glob.glob("rows/**/row-*.json", recursive=True):
+              row = json.load(open(path))
+              rows[row["symbol"]] = row
+          bad = []
+          for line in open("vv/kernel/lift/selftest.expect"):
+              name, want = line.split()
+              row = rows.get(name)
+              if not row:
+                  bad.append(f"{name}: no row")
+              elif row["lift"] != want:
+                  bad.append(f"{name}: {row['lift']} {row.get('causes')}, expected {want}")
+              elif want == "lifted":
+                  if row["checked"] != "kernel-checked":
+                      bad.append(f"{name}: LexLean: {row['checked']}")
+                  elif not re.fullmatch(r"\d+ compared, 0 differ", row["differential"]):
+                      bad.append(f"{name}: side by side: {row['differential']}")
+                  elif not row["defect"].startswith("caught"):
+                      bad.append(f"{name}: planted defect: {row['defect']}")
+          print("\n".join(bad) or "every function is as expected")
+          sys.exit(1 if bad else 0)
+          PY
