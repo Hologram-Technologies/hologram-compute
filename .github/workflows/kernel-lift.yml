@@ -23,6 +23,8 @@ on:
 
 permissions:
   contents: read
+  # The units workflow this one calls for the oracle asks which units already passed.
+  actions: read
 
 concurrency:
   group: kernel-lift-${{ github.ref }}
@@ -53,15 +55,11 @@ jobs:
           set -eu
           echo "functions=$(cut -d' ' -f1 vv/kernel/lift/selftest.expect | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')" >> "$GITHUB_OUTPUT"
 
-  function:
-    name: ${{ matrix.function }}
+  functions:
+    name: The lane on its own test functions
     needs: own
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        function: ${{ fromJSON(needs.own.outputs.functions) }}
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v6
       - name: The released LexLean, by name
@@ -78,7 +76,6 @@ jobs:
           chmod +x "$bin"
           mkdir -p "$HOME/.local/bin" && cp "$bin" "$HOME/.local/bin/lexlean"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/lexlean" --version
       - name: Lean, Rust and the compiler
         run: |
           set -eu
@@ -89,53 +86,29 @@ jobs:
           curl -sSfL https://sh.rustup.rs -o rustup-init.sh
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          sudo apt-get install -y -q b3sum > /dev/null
           clang --version | head -1
-      - name: The function through the lane
+      # One job walks every function: a job a function paid the queue and the set-up each time.
+      - name: Every function through the lane
         run: |
           set -eu
           clang -O2 -S -emit-llvm -Xclang -discard-value-names vv/kernel/lift/selftest.c -o selftest.ll
-          python3 vv/kernel/lift/lane.py one selftest.ll "${{ matrix.function }}" out
-          cp out/row.json "row-${{ matrix.function }}.json"
-          echo "--- what the tools said, the last of it"
-          tail -c 6000 out/log.txt || true
-      # These functions are the test's own, not the kernel's: everything made from them may be kept.
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: own-${{ matrix.function }}
-          path: |
-            row-${{ matrix.function }}.json
-            out/project/src
-            out/project/said.txt
-            out/boundary.rs
-            out/lifted_model.rs
-            out/original.ll
-            out/log.txt
-            selftest.ll
-
-  table:
-    name: Every function, one table
-    needs: function
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: own-*
-          path: rows
-      - run: |
-          set -eu
-          python3 vv/kernel/lift/lane.py table $(find rows -name 'row-*.json' | sort) > table.md
-          cat table.md | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir rows
+          for name in $(cut -d' ' -f1 vv/kernel/lift/selftest.expect); do
+            echo "::group::$name"
+            python3 vv/kernel/lift/lane.py one selftest.ll "$name" "out/$name" || true
+            cp "out/$name/row.json" "rows/row-$name.json" || true
+            tail -c 1500 "out/$name/log.txt" || true
+            echo "::endgroup::"
+          done
+          python3 vv/kernel/lift/lane.py table rows/row-*.json | tee -a "$GITHUB_STEP_SUMMARY"
       # What must lift is lifted, checked, agrees and catches its defect; what must be refused is.
-      - run: |
+      - name: Each is as expected
+        run: |
           set -eu
           python3 - <<'PY'
           import glob, json, re, sys
           rows = {}
-          for path in glob.glob("rows/**/row-*.json", recursive=True):
+          for path in glob.glob("rows/row-*.json"):
               row = json.load(open(path))
               rows[row["symbol"]] = row
           bad = []
@@ -153,16 +126,30 @@ jobs:
                       bad.append(f"{name}: side by side: {row['differential']}")
                   elif not row["defect"].startswith("caught"):
                       bad.append(f"{name}: planted defect: {row['defect']}")
-          print("\n".join(bad) or "every function is as expected")
+          print(chr(10).join(bad) or "every function is as expected")
           sys.exit(1 if bad else 0)
           PY
+      # These functions are the test's own, not the kernel's: everything made from them may be kept.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: own
+          path: |
+            rows
+            out/*/project/src
+            out/*/project/said.txt
+            out/*/boundary.rs
+            out/*/lifted_model.rs
+            out/*/original.ll
+            out/*/log.txt
+            selftest.ll
 
   # ---- The kernel's own functions. Nothing lifted from them, and nothing built from them, leaves
   # the jobs below: what is uploaded is names, hashes, counts, causes and verdicts, and what the
   # machine recorded of the calls made while it ran.
   base:
     name: The oracle
-    needs: table
+    needs: functions
     # A push runs the lane's own test. The kernel is built and run only when asked for.
     if: ${{ github.event_name == 'workflow_dispatch' }}
     uses: ./.github/workflows/kernel-units.yml
@@ -257,22 +244,21 @@ jobs:
           path: work/unit-out
           key: lift-${{ matrix.batch }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-  leg:
-    name: ${{ matrix.batch }} · ${{ matrix.run }}
+  legs:
+    name: Lockstep and the register's rows · ${{ matrix.batch }}
     needs: [base, queue, lift]
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
         batch: ${{ fromJSON(needs.queue.outputs.batches) }}
-        run: [baseline-1, baseline-2, original, model, defect]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
         with:
           name: described-${{ matrix.batch }}
-          path: described
+          path: work
       - uses: actions/cache/restore@v4
         with:
           path: out
@@ -304,103 +290,81 @@ jobs:
             apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update -q
             cd /tmp && apt-get download -q busybox-static && dpkg-deb -x busybox-static_*.deb x
             cp x/usr/bin/busybox /out/busybox || cp x/bin/busybox /out/busybox'
-      - name: The initrd, with the module this run tests
+      # The five runs one after another in this job: a job a run paid the queue five times.
+      - name: The shipped kernel twice, the original out of line, the models, the planted defect
         run: |
           set -eu
           chmod +x target/release/examples/lockstep
           ln -s out/oracle oracle
           sudo apt-get install -y -q b3sum > /dev/null
-          value() { python3 -c 'import json,sys; v=json.load(open("described/batch.json"))[sys.argv[1]]; print(" ".join(v) if isinstance(v, list) else v)' "$1"; }
-          object=$(value object); folder=$(value folder); pad=$(value pad)
-          if [ -z "$(value entries)" ]; then echo "no function of this batch reached the kernel: nothing to run"; echo skip > skip; exit 0; fi
-          if [ "${{ matrix.run }}" = defect ] && [ ! -e work/unit-out/defect.ko ]; then echo "no planted defect was built"; echo skip > skip; exit 0; fi
-          mkdir -p initrd/bin initrd/m
-          cp busybox/busybox initrd/bin/busybox
-          install -m 755 vv/kernel/kit/init initrd/init
-          cp oracle/m/*.ko initrd/m/
-          cp oracle/.config initrd/m/config
-          case "${{ matrix.run }}" in
-            baseline-*) cp "oracle/all/$folder/$object.ko" "initrd/m/$object.ko" ;;
-            *) cp "work/unit-out/${{ matrix.run }}.ko" "initrd/m/$object.ko" ;;
-          esac
-          test "$(stat -c %s "initrd/m/$object.ko")" -le "$pad"
-          strip --strip-debug -o addressed.ko "initrd/m/$object.ko"
-          echo "unit object $(b3sum < addressed.ko | cut -d' ' -f1)" > "${{ matrix.run }}.addresses"
-          rm addressed.ko
-          truncate -s "$pad" "initrd/m/$object.ko"
-          sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
-          if ! grep -q -x "$object" initrd/m/order; then echo "$object" >> initrd/m/order; fi
-          echo "$object" > initrd/m/watched
-          # The shipped kernel has no such entries where it folded the functions into callers.
-          printf '%s\n' $(value entries) > initrd/m/entries
-          find initrd -exec touch -h -d @0 {} +
-          sudo chown -R 0:0 initrd
-          (cd initrd && find . | LC_ALL=C sort | sudo cpio --quiet -o -H newc --reproducible) > initrd.cpio
-          echo "initrd $(b3sum < initrd.cpio | cut -d' ' -f1)" >> "${{ matrix.run }}.addresses"
-          cat "${{ matrix.run }}.addresses"
-      - name: Run
+          value() { python3 -c 'import json,sys; v=json.load(open("work/batch.json"))[sys.argv[1]]; print(" ".join(v) if isinstance(v, list) else v)' "$1"; }
+          object=$(value object); folder=$(value folder); pad=$(value pad); workload=$(value workload)
+          watches=$(python3 -c 'import json; print(" ".join("--watch " + w for w in json.load(open("work/batch.json"))["watches"]))')
+          mkdir -p runs
+          if [ -z "$(value entries)" ]; then echo "no function of this batch reached the kernel: nothing to run"; exit 0; fi
+          zstd -q -d root/disk.img.zst -o pristine.img
+          for run in baseline-1 baseline-2 original model defect; do
+            echo "::group::$run"
+            case "$run" in
+              baseline-*) built="oracle/all/$folder/$object.ko" ;;
+              *) built="work/unit-out/$run.ko" ;;
+            esac
+            if [ ! -e "$built" ]; then echo "$run: not built"; echo "::endgroup::"; continue; fi
+            sudo rm -rf initrd && mkdir -p initrd/bin initrd/m
+            cp busybox/busybox initrd/bin/busybox
+            install -m 755 vv/kernel/kit/init initrd/init
+            cp oracle/m/*.ko initrd/m/
+            cp oracle/.config initrd/m/config
+            cp "$built" "initrd/m/$object.ko"
+            test "$(stat -c %s "initrd/m/$object.ko")" -le "$pad"
+            strip --strip-debug -o addressed.ko "initrd/m/$object.ko"
+            echo "unit object $(b3sum < addressed.ko | cut -d' ' -f1)" > "runs/$run.addresses"
+            rm addressed.ko
+            truncate -s "$pad" "initrd/m/$object.ko"
+            sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+[.]ko' | sed -e 's/[.]ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
+            if ! grep -q -x "$object" initrd/m/order; then echo "$object" >> initrd/m/order; fi
+            echo "$object" > initrd/m/watched
+            # The shipped kernel has no such entries where it folded the functions into callers.
+            for entry in $(value entries); do echo "$entry"; done > initrd/m/entries
+            find initrd -exec touch -h -d @0 {} +
+            sudo chown -R 0:0 initrd
+            (cd initrd && find . | LC_ALL=C sort | sudo cpio --quiet -o -H newc --reproducible) > initrd.cpio
+            echo "initrd $(b3sum < initrd.cpio | cut -d' ' -f1)" >> "runs/$run.addresses"
+            cp pristine.img disk.img
+            budget=60000000000; if [ "$run" = defect ]; then budget=14000000000; fi
+            status=0
+            target/release/examples/lockstep --kernel oracle/vmlinux --initrd initrd.cpio --disk disk.img --ram-mib 1024 --cmdline "console=ttyS0 root=/dev/vda rw rdinit=/init nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0 init_on_free=1 systemd.default_device_timeout_sec=600 systemd.default_timeout_start_sec=600" --budget "$budget" $watches --script "vv/kernel/units/$workload/exercise.script" --out "runs/$run" || status=$?
+            echo "$status" > "runs/$run.status"
+            grep -a 'UNIT-' "runs/$run.console" | head -12 || true
+            tail -c 600 "runs/$run.console" || true
+            wc -l "runs/$run.calls" || true
+            # The console and the block list are not needed for the verdict and are not kept.
+            rm -f "runs/$run.console" "runs/$run.blocks" "runs/$run.coverage"
+            echo "::endgroup::"
+            echo "$run: ended with $status"
+          done
+      - name: The model's module beside the original's, and the lines for the register
         run: |
           set -eu
-          if [ -e skip ]; then exit 0; fi
-          workload=$(python3 -c 'import json; print(json.load(open("described/batch.json"))["workload"])')
-          watches=$(python3 -c 'import json; print(" ".join("--watch " + w for w in json.load(open("described/batch.json"))["watches"]))')
-          zstd -q -d root/disk.img.zst -o disk.img
-          target/release/examples/lockstep \
-            --kernel oracle/vmlinux --initrd initrd.cpio --disk disk.img --ram-mib 1024 \
-            --cmdline "console=ttyS0 root=/dev/vda rw rdinit=/init nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0 init_on_free=1 systemd.default_device_timeout_sec=600 systemd.default_timeout_start_sec=600" \
-            --budget "${{ matrix.run == 'defect' && '14000000000' || '60000000000' }}" $watches \
-            --script "vv/kernel/units/$workload/exercise.script" --out "${{ matrix.run }}" || status=$?
-          echo "${status:-0}" > "${{ matrix.run }}.status"
-          grep -a 'UNIT-\|insmod' "${{ matrix.run }}.console" | head -40 || true
-          tail -c 2000 "${{ matrix.run }}.console"
-          wc -l "${{ matrix.run }}.calls"
-          # A defect's run is expected to stop; every other run must finish.
-          if [ "${{ matrix.run }}" != defect ]; then exit "${status:-0}"; fi
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: leg-${{ matrix.batch }}-${{ matrix.run }}
-          if-no-files-found: ignore
-          path: |
-            ${{ matrix.run }}.trace
-            ${{ matrix.run }}.record
-            ${{ matrix.run }}.calls
-            ${{ matrix.run }}.status
-            ${{ matrix.run }}.addresses
-
-  register:
-    name: The register's rows · ${{ matrix.batch }}
-    needs: [queue, leg]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        batch: ${{ fromJSON(needs.queue.outputs.batches) }}
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v4
-        with:
-          name: described-${{ matrix.batch }}
-          path: work
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: leg-${{ matrix.batch }}-*
-          merge-multiple: true
-          path: runs
-      - name: The model's module beside the original's
-        run: |
-          set -eu
-          python3 vv/kernel/lift/kernel.py lockstep work runs > lockstep.md && status=0 || status=$?
+          status=0
+          python3 vv/kernel/lift/kernel.py lockstep work runs > lockstep.md || status=$?
           cat lockstep.md | tee -a "$GITHUB_STEP_SUMMARY"
+          for run in baseline-1 baseline-2 original model defect; do [ -e "runs/$run.addresses" ] && { echo "$run"; cat "runs/$run.addresses"; }; done || true
           python3 vv/kernel/lift/lane.py table work/rows/row-*.json | tee -a "$GITHUB_STEP_SUMMARY"
           echo "--- lines for the register (vv/kernel/lift/register.tsv)"
           python3 vv/kernel/lift/kernel.py register work/rows/row-*.json | tee register-lines.tsv
           exit "$status"
+      # Verdicts, names, hashes and counts, and what the machine recorded of the calls it made.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: register-${{ matrix.batch }}
+          if-no-files-found: ignore
           path: |
             register-lines.tsv
+            lockstep.md
             work/rows
+            runs/*.trace
+            runs/*.record
+            runs/*.status
+            runs/*.addresses

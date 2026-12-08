@@ -451,7 +451,7 @@ class Lift:
             loads[(param, offset, width)] = name
             self.width[value] = width
             self.input_of[value] = name
-            self.items[label].append(("load", value, None))
+            self.items[label].append(("load", value, (param, offset, width)))
             return
         found = STORE.match(rest)
         if found:
@@ -462,7 +462,7 @@ class Lift:
                 raise Refused("wide-integer")
             param, offset = self.pointer[where]
             self.stores.append((label, param, offset, width, operand))
-            self.items[label].append(("store", None, None))
+            self.items[label].append(("store", None, (param, offset, width)))
             return
         found = GEP.match(rest)
         if found:
@@ -629,11 +629,18 @@ class Lift:
             if "load" in kinds:
                 if label not in always:
                     self.stop("conditional-read")
-                # Every read must come before any write: the entry reads first and writes last.
-                first_store = kinds.index("store") if "store" in kinds else len(kinds)
-                last_load = len(kinds) - 1 - kinds[::-1].index("load")
-                if last_load > first_store or any(label in forward[w] and w != label for w in writers):
-                    self.stop("read-after-write")
+                # The entry reads everything first and writes last, so a read must not come after
+                # a write that could have changed what it reads: a write through another pointer
+                # (it may be the same memory) or to bytes the read covers.
+                before = [place for w in writers if w != label and label in forward[w]
+                          for kind, _, place in self.items[w] if kind == "store"]
+                for kind, _, place in self.items[label]:
+                    if kind == "store":
+                        before.append(place)
+                    elif kind == "load":
+                        for written in before:
+                            if written[0] != place[0] or (written[1] < place[1] + place[2] // 8 and place[1] < written[1] + written[2] // 8):
+                                self.stop("read-after-write")
             if "store" in kinds and label not in always:
                 self.stop("conditional-write")
         # The last write to a place is the one that stands. Places written must not overlap.

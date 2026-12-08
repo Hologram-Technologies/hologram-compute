@@ -42,6 +42,7 @@ def project(folder, log):
     """LexLean's check and projection of the model in `folder`. Returns (status, path of the
     projected Rust or None). The exact axiom lists are LexLean's to observe: where it names
     them, the model's lines are set to what it observed and the step is run again."""
+    folder = os.path.abspath(folder)
     model = os.path.join(folder, "src", "Lifted.lex.tex")
     code, said = run(["lexlean", "lock"], cwd=folder)
     log.append(said)
@@ -127,6 +128,7 @@ def side_by_side(out, library, name, log):
 
 
 def one(module, symbol, out, known=()):
+    out = os.path.abspath(out)
     row = lift.lift(module, symbol, out)
     if row.get("key") in known:
         row = {"symbol": symbol, "key": row["key"], "lift": "in the register", "causes": {}}

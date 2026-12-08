@@ -34,6 +34,11 @@ on:
       judge_ref:
         required: true
         type: string
+      # The content address of everything the unit is made from; its pass is recorded under it.
+      result_key:
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -677,3 +682,17 @@ jobs:
         with:
           name: row-${{ inputs.unit }}
           path: row.json
+
+  # A unit that passed is not run again while nothing it is made from changes: the pass is
+  # recorded under the address of its inputs. The record holds no built byte.
+  passed:
+    name: Passed, by the address of its inputs
+    needs: [build, lockstep, verdict]
+    if: ${{ inputs.result_key != '' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: mkdir passed && echo "${{ inputs.unit }} passed in run ${{ github.run_id }} at ${{ github.sha }}" > passed/note.txt
+      - uses: actions/cache/save@v4
+        with:
+          path: passed
+          key: ${{ inputs.result_key }}
