@@ -267,7 +267,7 @@ jobs:
           set -eu
           cd linux
           rm -rf .git
-          find . \( -name '*.o' -o -name '*.ko' -o -name '*.a' -o -name '*.mod.c' \) -not -path './scripts/*' -not -path './tools/*' -delete
+          find . \( -name '*.o' -o -name '*.ko' -o -name '*.a' -o -name '*.mod.c' \) -not -path './scripts/*' -not -path './tools/*' -not -path './vmlinux.o' -delete
           # Alpine's configuration gives every exported symbol a version, and a unit built later
           # reads the kernel's from vmlinux.o and the command files beside it; so that one object
           # stays, without its debugging information.
