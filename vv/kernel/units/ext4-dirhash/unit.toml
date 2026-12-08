@@ -9,6 +9,11 @@ module = "ext4"
 config = "CONFIG_EXT4_FS"
 header = "fs/ext4/ext4.h"
 says = "The half-MD4 transform of ext4's directory hash"
+# Every function the upstream file defines. One gives way to the model; the rest are the kernel's
+# own and are named as left out in the unit's row.
+functions = ["TEA_transform", "half_md4_transform", "dx_hack_hash_unsigned", "dx_hack_hash_signed", "str2hashbuf_signed", "str2hashbuf_unsigned", "__ext4fs_dirhash", "ext4fs_dirhash"]
+# The form of the model the cost is measured on.
+form = "straight-line, 24 steps"
 # ext4's file is larger than a checksum unit's; every run's is given this length.
 pad = 4194304
 # The modules ext4 calls into: built beside it, so that the build knows their exports.

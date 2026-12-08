@@ -265,6 +265,8 @@ jobs:
           touch "$UNIT_UPSTREAM"
           make LLVM=1 LOCALVERSION= "$module" $UNIT_NEEDS
           cp "$module" ../unit-out/rebuilt.ko
+          # Kept to be measured: the kernel's own object for the upstream file.
+          mkdir -p ../facts/model && cp "${UNIT_UPSTREAM%.c}.o" ../facts/original.o
           # The same source as other code: optimised less and without inlining. It answers the
           # same and takes a different number of instructions, which is what the harness's
           # normalisation has to hide.
@@ -337,6 +339,10 @@ jobs:
           fi
           make LLVM=1 LOCALVERSION= "$module" $UNIT_NEEDS
           cp "$module" ../unit-out/model.ko
+          # Measured, not kept: what takes the place of the kernel's own object.
+          if [ -n "$UNIT_INSIDE" ]; then cp "${UNIT_UPSTREAM%.c}.o" ../facts/model/; else cp "$UNIT_DIR/${UNIT_IDENT}_glue.o" ../facts/model/; fi
+          cp "../unit/$UNIT_PACKAGE.o" ../facts/model/package.o
+          python3 ../repo/vv/kernel/kit/unit.py facts ../repo/vv/kernel/units "$UNIT" ../facts ../facts.json
           cd ..
           llvm-strip --strip-debug unit-out/*.ko
           modinfo unit-out/model.ko
@@ -349,6 +355,11 @@ jobs:
           if cmp -s unit-out/rebuilt.ko unit-out/othercode.ko; then echo "the other code is the same bytes"; exit 1; fi
           if cmp -s unit-out/rebuilt.ko unit-out/defect.ko; then echo "the planted defect changed no byte"; exit 1; fi
           b3sum unit-out/*
+      # Measurements only: sizes in bytes and the names of symbols. Nothing built is uploaded.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: facts-${{ inputs.unit }}
+          path: facts.json
       # What was built stays in this workflow's cache: it is not published.
       - uses: actions/cache/save@v4
         with:
@@ -609,3 +620,17 @@ jobs:
           print("- The planted defect was seen three ways: its caller refused it, the machine's trace differs, and its calls differ from the model's.")
           print("- These are the calls this exercise made. Agreement on them is a test of the unit against its model, not a proof.")
           PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: facts-${{ inputs.unit }}
+          path: facts
+      # One row a unit: how complete, how lean, how fast, how safe.
+      - name: The unit's row
+        run: |
+          set -eu
+          python3 repo/vv/kernel/kit/unit.py row repo/vv/kernel/units "$UNIT" facts/facts.json runs gen projected lockstep.txt row.json > row.md
+          cat row.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: row-${{ inputs.unit }}
+          path: row.json

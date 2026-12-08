@@ -9,6 +9,8 @@ upstream = "lib/crc/crc16.c"
 config = "CONFIG_CRC16"
 header = "linux/crc16.h"
 says = "CRC16 calculations"
+# The form of the model the cost is measured on.
+form = "bit by bit, table built from the model"
 
 [model]
 repository = "holo-linux"

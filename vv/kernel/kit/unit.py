@@ -51,7 +51,7 @@ def load(units, name):
             for key in ("symbol", "c"):
                 if key not in export:
                     fail(f"{path}: an entry does not state `{key}`")
-            for key in ("module", "replace", "probe"):
+            for key in ("module", "replace", "probe", "functions"):
                 if key not in unit:
                     fail(f"{path}: a function inside a module states `{key}`")
             continue
@@ -736,8 +736,158 @@ def take(path, function, declaration):
         handle.write("\n".join(lines))
 
 
+def _tool(*argv):
+    import subprocess
+    return subprocess.run(argv, check=True, capture_output=True, text=True).stdout
+
+
+def _size(paths):
+    """Bytes of code, and of data with what is only reserved, over some objects."""
+    text = data = 0
+    for path in paths:
+        words = _tool("llvm-size", path).splitlines()[-1].split()
+        text += int(words[0])
+        data += int(words[1]) + int(words[2])
+    return {"text": text, "data": data}
+
+
+def _globals(paths):
+    """The names an object gives the rest of the kernel, without the build's own bookkeeping."""
+    names = set()
+    for path in paths:
+        for name in _tool("llvm-nm", "--defined-only", "--extern-only", "-j", path).split():
+            if not name.startswith(("__", "_R", ".")) and name not in ("init_module", "cleanup_module", "rust_begin_unwind"):
+                names.add(name)
+    return sorted(names)
+
+
+def facts(units, name, folder, out):
+    """Measurements of what was built: sizes in bytes and names of symbols, nothing else.
+
+    `folder` holds original.o (the kernel's own object for the upstream file) and model/ (the
+    objects that take its place; package.o is the one built from the model)."""
+    import json
+    unit = load(units, name)
+    model = sorted(os.path.join(folder, "model", f) for f in os.listdir(os.path.join(folder, "model")))
+    package = os.path.join(folder, "model", "package.o")
+    original = os.path.join(folder, "original.o")
+    found = {"original": _size([original]), "model": _size(model), "package": _size([package])}
+    # The entries are measured: every name the kernel's own object gives the rest of the kernel.
+    found["entries"] = _globals([original])
+    if unit.get("module"):
+        # One function inside a module. An entry is from the model only if it is the function
+        # that gave way; the file's other functions, as the description lists them, are counted
+        # beside the entries so that what is left out is said by name.
+        gave = unit["replace"]["function"]
+        found["from_model"] = [e for e in found["entries"] if e == gave]
+        found["functions"] = list(unit["functions"])
+        found["functions_from_model"] = [f for f in unit["functions"] if f == gave]
+    else:
+        given = set(_globals([package]))
+        carried = set(_globals(model))
+        found["from_model"] = [e for e in found["entries"] if e in carried]
+        found["in_model_object"] = [e for e in found["entries"] if e in given]
+    with open(out, "w", encoding="utf-8") as handle:
+        json.dump(found, handle, indent=1)
+    print(json.dumps(found, indent=1))
+
+
+HEAD = ("| Unit | Entries from the model | Left out | Code and data, bytes: original, then with the model | "
+        "Instructions a call against the kernel's own | `unsafe` in the projected Rust | "
+        "In the kit-written entry: `unsafe`, raw pointers, lines of C | Planted defect caught |" + chr(10)
+        + "|---|---|---|---|---|---|---|---|")
+
+
+def _line(r):
+    left = ", ".join("`" + n + "`" for n in r["left_out"]) or "none"
+    count = f"{len(r['from_model'])} of {len(r['entries'])}"
+    if "functions" in r:
+        count += f"; of the file's functions, {len(r['functions_from_model'])} of {len(r['functions'])}"
+    return (f"| {r['unit']} | {count} | {left} | "
+            f"{r['original']['text']:,} + {r['original']['data']:,}, then {r['model']['text']:,} + {r['model']['data']:,} | "
+            f"{r['ratio']:.2f} ({r['form']}) | {r['unsafe_projected']} | "
+            f"{r['unsafe_entry']}, {r['raw_pointers']}, {r['c_lines']} | {'yes' if r['defect_caught'] else 'NO'} |")
+
+
+def row(units, name, facts_path, runs, gen, projected, lockstep, out):
+    """One unit's row: how complete, how lean, how fast, how safe. Test, not proof."""
+    import json
+    unit = load(units, name)
+    env = values(unit)
+    with open(facts_path, encoding="utf-8") as handle:
+        r = json.load(handle)
+
+    def cost(run):
+        found = {}
+        with open(os.path.join(runs, run + ".trace"), encoding="utf-8") as handle:
+            for line in handle:
+                words = line.split()
+                if words and words[0] in ("unit-instructions", "unit-call-instructions", "unit-calls"):
+                    found[words[0]] = int(words[1])
+        return (found.get("unit-call-instructions") or found["unit-instructions"]) / found["unit-calls"]
+
+    with open(os.path.join(projected, env["UNIT_PACKAGE"] + ".rs"), encoding="utf-8") as handle:
+        rust = handle.read()
+    with open(os.path.join(gen, "boundary.rs"), encoding="utf-8") as handle:
+        entry = handle.read()
+    code = [line for line in entry.splitlines() if not line.lstrip().startswith("//")]
+    glue = os.path.join(gen, env["UNIT_IDENT"] + "_glue.c")
+    c_lines = 0
+    if os.path.isfile(glue):
+        with open(glue, encoding="utf-8") as handle:
+            c_lines = len(handle.read().splitlines())
+    with open(lockstep, encoding="utf-8") as handle:
+        said = dict(line.rstrip(chr(10)).split("=", 1) for line in handle)
+    r.update({
+        "unit": name,
+        "left_out": [e for e in dict.fromkeys(r["entries"] + r.get("functions", []))
+                     if e not in r["from_model"] + r.get("functions_from_model", [])],
+        "ratio": cost("model") / cost("baseline-1"),
+        "form": unit.get("form", "form not stated"),
+        "unsafe_projected": rust.count("unsafe") - rust.count("unsafe_code"),
+        "forbids_unsafe": "forbid(unsafe_code)" in rust,
+        "unsafe_entry": sum(line.count("unsafe") for line in code),
+        "raw_pointers": sum(line.count("*const ") + line.count("*mut ") for line in code),
+        "c_lines": c_lines,
+        "defect_caught": said.get("defect", "").startswith("lockstep differs"),
+    })
+    with open(out, "w", encoding="utf-8") as handle:
+        json.dump(r, handle, indent=1)
+    print(f"### {name}: complete, lean, fast, secure (matches its model by test, not proof)" + chr(10))
+    print(HEAD)
+    print(_line(r))
+    print()
+
+
+def table(folder):
+    """Every unit of a run, one row each."""
+    import json
+    rows = []
+    for at, _, files in sorted(os.walk(folder)):
+        for file in sorted(files):
+            if file.endswith(".json"):
+                with open(os.path.join(at, file), encoding="utf-8") as handle:
+                    rows.append(json.load(handle))
+    rows.sort(key=lambda r: r["unit"])
+    print("### Every unit: complete, lean, fast, secure" + chr(10))
+    print(HEAD)
+    for r in rows:
+        print(_line(r))
+    print()
+    whole = sum(1 for r in rows if not r["left_out"])
+    print(f"- {len(rows)} units; {whole} with every entry of the original from the model.")
+    print("- Each unit matches its model by test, on the calls its run made. That is not a proof.")
+    print("- Sizes are of the object files: the kernel's own for the upstream file, then everything that takes its place.")
+
+
 def main(argv):
-    if len(argv) == 5 and argv[1] == "take":
+    if len(argv) == 6 and argv[1] == "facts":
+        facts(argv[2], argv[3], argv[4], argv[5])
+    elif len(argv) == 10 and argv[1] == "row":
+        row(*argv[2:10])
+    elif len(argv) == 3 and argv[1] == "table":
+        table(argv[2])
+    elif len(argv) == 5 and argv[1] == "take":
         take(argv[2], argv[3], argv[4])
     elif len(argv) == 3 and argv[1] == "list":
         for name in sorted(os.listdir(argv[2])):
