@@ -47,6 +47,22 @@ pub struct UnitCall {
     pub pointed: Vec<u8>,
     /// The same structure when the call returned.
     pub record_after: Vec<u8>,
+    /// Which of the probe's entry points this is, counted from 0 in the order given.
+    pub index: usize,
+    /// The six integer argument registers at entry (`rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9`).
+    pub registers: [u64; 6],
+    /// The memory watched for this entry: where it is, what it held when the call was
+    /// entered, and what it held when the call returned (empty where it was not mapped).
+    pub watched: Vec<(u64, Vec<u8>, Vec<u8>)>,
+}
+
+/// Memory to record with each call of one entry point: which entry (counted from 0), which
+/// integer argument points at it (0 to 5), and how many bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnitWatch {
+    pub entry: usize,
+    pub argument: usize,
+    pub size: usize,
 }
 
 /// A structure to record with each call: which integer argument points at it
@@ -77,6 +93,7 @@ pub(super) struct UnitProbe {
     /// Instructions of the unit run while a recorded call was open.
     call_steps: u64,
     record: Option<UnitRecord>,
+    watches: Vec<UnitWatch>,
 }
 
 impl Cpu {
@@ -94,6 +111,7 @@ impl Cpu {
             calls: Vec::new(),
             call_steps: 0,
             record: None,
+            watches: Vec::new(),
             covered: BTreeSet::new(),
             steps: 0,
         }));
@@ -104,6 +122,14 @@ impl Cpu {
     pub fn probe_record(&mut self, record: UnitRecord) {
         if let Some(p) = self.probe.as_mut() {
             p.record = Some(record);
+        }
+    }
+
+    /// Ask the probe to record some memory with each call of one entry (see [`UnitWatch`]).
+    /// Call after [`Cpu::probe_unit`].
+    pub fn probe_watch(&mut self, watch: UnitWatch) {
+        if let Some(p) = self.probe.as_mut() {
+            p.watches.push(watch);
         }
     }
 
@@ -199,6 +225,10 @@ impl Cpu {
                     let at = p.calls[call].record_at;
                     p.calls[call].record_after = self.probe_read(at, record.size).unwrap_or_default();
                 }
+                for at in 0..p.calls[call].watched.len() {
+                    let (address, size) = (p.calls[call].watched[at].0, p.calls[call].watched[at].1.len());
+                    p.calls[call].watched[at].2 = self.probe_read(address, size).unwrap_or_default();
+                }
                 p.open.pop();
             }
         }
@@ -238,6 +268,15 @@ impl Cpu {
                         }
                     }
                 }
+                let index = p.entries.iter().position(|&e| e == rip).unwrap_or(0);
+                let registers = [self.r[RDI], self.r[RSI], self.r[RDX], self.r[RCX], self.r[8], self.r[9]];
+                let mut watched = Vec::new();
+                for watch in p.watches.clone() {
+                    if watch.entry == index && watch.argument < 6 {
+                        let address = registers[watch.argument];
+                        watched.push((address, self.probe_read(address, watch.size).unwrap_or_default(), Vec::new()));
+                    }
+                }
                 p.open.push((p.calls.len(), ret, rsp));
                 p.calls.push(UnitCall {
                     entry: rip,
@@ -248,6 +287,9 @@ impl Cpu {
                     record: recorded,
                     pointed,
                     record_after: Vec::new(),
+                    index,
+                    registers,
+                    watched,
                 });
             }
         }

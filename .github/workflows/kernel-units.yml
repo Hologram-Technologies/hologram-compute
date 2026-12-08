@@ -17,6 +17,24 @@ on:
       units:
         description: "Units to run, separated by spaces. Empty: every unit."
         default: ""
+  # The lane (Kernel lift) asks for the oracle, the root and the harness, and for no unit.
+  workflow_call:
+    inputs:
+      units:
+        description: "Units to run, separated by spaces; `none` for the oracle alone."
+        type: string
+        default: ""
+    outputs:
+      oracle_key:
+        value: ${{ jobs.oracle.outputs.oracle_key }}
+      tree_key:
+        value: ${{ jobs.oracle.outputs.tree_key }}
+      root_key:
+        value: ${{ jobs.root.outputs.root_key }}
+      debian_snapshot:
+        value: ${{ jobs.oracle.outputs.debian_snapshot }}
+      linux_commit:
+        value: ${{ jobs.oracle.outputs.linux_commit }}
   push:
     branches: ["kit/**", "unit/**"]
     paths:
@@ -63,7 +81,9 @@ jobs:
           set -eu
           all=$(python3 vv/kernel/kit/unit.py list vv/kernel/units)
           chosen="$all"
-          if [ -n "${ASKED:-}" ]; then
+          if [ "${ASKED:-}" = none ]; then
+            chosen=""
+          elif [ -n "${ASKED:-}" ]; then
             chosen="$ASKED"
           elif [ -n "${BEFORE:-}" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
                && git fetch -q --depth 1 origin "$BEFORE" 2>/dev/null; then
@@ -371,6 +391,7 @@ jobs:
   unit:
     name: ${{ matrix.unit }}
     needs: [discover, oracle, root, harness]
+    if: ${{ needs.discover.outputs.units != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -387,8 +408,8 @@ jobs:
 
   table:
     name: Every unit, one table
-    needs: unit
-    if: ${{ !cancelled() }}
+    needs: [discover, unit]
+    if: ${{ !cancelled() && needs.discover.outputs.units != '[]' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6

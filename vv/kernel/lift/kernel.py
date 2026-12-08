@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""The lane's kernel half: functions of the kernel's own source, by name, through the lane and
+into the kernel beside the original.
+
+    kernel.py batch QUEUE NAME TREE WORK REGISTER   lift each function of a batch from the kept build
+                                                    tree, and build the module three ways
+    kernel.py lockstep WORK RUNS                    hold the recorded calls of the model's module
+                                                    to those of the original's
+
+A batch is the functions of one source file of one module. Its module is built three ways:
+    original   the kernel's own C, the batch's functions kept out of line so that each is a
+               call the probe can record (the shipped kernel folds some of them into callers)
+    model      those functions' definitions taken out, their declarations left, and the objects
+               built from the lifted models linked in their place
+    defect     as model, with one constant of one model changed
+What is compared is the out-of-line original, not the shipped inlined one; the register says so.
+
+Everything written under WORK except rows/ and batch.json is derived from kernel source and
+stays in the job."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import lane  # noqa: E402
+import lift  # noqa: E402
+
+NL = chr(10)
+TAB = chr(9)
+
+
+def sh(command, cwd=None, env=None):
+    print("+ " + (command if isinstance(command, str) else " ".join(command)), flush=True)
+    done = subprocess.run(command, cwd=cwd, shell=isinstance(command, str), env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    said = done.stdout.decode(errors="replace")
+    if done.returncode != 0:
+        print(said[-4000:])
+        raise RuntimeError("failed: " + (command if isinstance(command, str) else command[0]))
+    return said
+
+
+def heads(text):
+    """Where each function of a C file of the kernel begins and ends: its head runs from the
+    first line at the margin to the line before the brace that stands alone."""
+    lines = text.split(NL)
+    found = {}
+    for at, line in enumerate(lines):
+        if line != "{":
+            continue
+        head = at - 1
+        while head > 0 and lines[head][:1] in (" ", TAB):
+            head -= 1
+        named = re.search(r"(\w+)\s*\(", lines[head])
+        if named:
+            end = next(i for i in range(at, len(lines)) if lines[i] == "}")
+            found[named.group(1)] = (head, at, end)
+    return lines, found
+
+
+def plain(head):
+    """A function's head without the words that keep it to its file or fold it into callers."""
+    return re.sub(r"\b(static|inline|__always_inline|__inline__|__inline|noinline)\b\s*", "", head)
+
+
+def variant(text, symbols, how):
+    """The source with some functions changed: `out-of-line` keeps each as a function of its
+    own that others can call; `taken` leaves only its declaration."""
+    lines, found = heads(text)
+    for symbol in sorted(symbols, key=lambda s: -found[s][0]):
+        head, brace, end = found[symbol]
+        first = plain(lines[head])
+        if how == "out-of-line":
+            lines[head] = "noinline " + first
+        else:
+            declaration = " ".join([first] + [part.strip() for part in lines[head + 1:brace]]) + ";"
+            lines[head:end + 1] = [declaration]
+    return NL.join(lines)
+
+
+def as_text_command(command):
+    """The command that made an object, changed to write the compiler's intermediate code as
+    text. The same change the census makes, so that a function's address is the same there."""
+    command = command.replace("$(pound)", "#").replace("$$", "$")
+    command = re.split(r"\s;\s|\s&&\s", command, maxsplit=1)[0].strip()
+    command, swapped = re.subn(r"\s-c -o \S+", " -S -emit-llvm -o -", command)
+    if swapped != 1:
+        raise RuntimeError("the saved command is not a compilation")
+    command = re.sub(r"\s-Wp,-MMD,\S+", "", command)
+    return command + " -gline-tables-only -Xclang -discard-value-names -Wno-unused-command-line-argument -Wno-error=unused-command-line-argument"
+
+
+def known_keys(register):
+    keys = set()
+    if os.path.isfile(register):
+        with open(register, encoding="utf-8") as handle:
+            for line in handle:
+                if line.strip() and not line.startswith("#") and not line.startswith("key" + TAB):
+                    keys.add(line.split(TAB)[0])
+    return keys
+
+
+def kernel_object(folder, model, name, symbol):
+    """The entry and a projected model as one object for the kernel. It must ask the kernel
+    for nothing, and give it one name."""
+    build = os.path.join(folder, "kernel-" + name)
+    os.makedirs(build, exist_ok=True)
+    shutil.copy(os.path.join(folder, "boundary.rs"), os.path.join(build, "boundary.rs"))
+    shutil.copy(model, os.path.join(build, "lifted_model.rs"))
+    rustc = os.path.join(os.environ.get("HOME", ""), ".cargo", "bin", "rustc")
+    sh([rustc, "--edition", "2021", "--crate-type", "lib", "--crate-name", "lifted_" + re.sub(r"\W", "_", symbol), "--emit", "obj",
+        "--target", "x86_64-unknown-none", "-C", "opt-level=3", "-C", "codegen-units=1", "-C", "panic=abort",
+        "-C", "relocation-model=static", "-C", "code-model=kernel", "-C", "debuginfo=0", "-A", "warnings",
+        "boundary.rs", "-o", "lifted.o"], cwd=build)
+    undefined = sh(["llvm-nm", "-u", "lifted.o"], cwd=build).strip()
+    if undefined:
+        raise RuntimeError("the object asks the kernel for: " + undefined.replace(NL, " ")[:200])
+    sh(["llvm-objcopy", "--keep-global-symbol=" + symbol, "lifted.o"], cwd=build)
+    return os.path.join(build, "lifted.o")
+
+
+def text_bytes(path):
+    words = sh(["llvm-size", path]).splitlines()[-1].split()
+    return int(words[0]), int(words[1]) + int(words[2])
+
+
+def batch(queue, name, tree, work, register):
+    with open(queue, "rb") as handle:
+        entries = [b for b in tomllib.load(handle).get("batch", []) if b["name"] == name]
+    if len(entries) != 1:
+        sys.exit(f"{queue}: {len(entries)} batches are named {name}")
+    b = entries[0]
+    source, module = b["source"], b["module"]
+    folder, base = os.path.dirname(source), os.path.splitext(os.path.basename(source))[0]
+    part = os.path.splitext(os.path.basename(module))[0]
+    path = os.path.join(tree, source)
+    makefile = os.path.join(tree, folder, "Makefile")
+    with open(path, encoding="utf-8") as handle:
+        pristine = handle.read()
+    with open(makefile, encoding="utf-8") as handle:
+        pristine_makefile = handle.read()
+    os.makedirs(os.path.join(work, "rows"), exist_ok=True)
+    os.makedirs(os.path.join(work, "unit-out"), exist_ok=True)
+    _, found = heads(pristine)
+    symbols = [s for s in b["symbols"] if s in found]
+    rows = {}
+    for symbol in b["symbols"]:
+        if symbol not in found:
+            rows[symbol] = {"symbol": symbol, "key": None, "lift": "refused", "causes": {"not-in-the-source": 1}}
+    known = known_keys(register)
+    try:
+        # The functions kept out of line, and the file's intermediate code as the kernel's own
+        # build would make it.
+        with open(path, "w", encoding="utf-8", newline=NL) as handle:
+            handle.write(variant(pristine, symbols, "out-of-line"))
+        with open(os.path.join(tree, folder, "." + base + ".o.cmd"), encoding="utf-8") as handle:
+            saved = handle.readline().split(":=", 1)[1].strip()
+        done = subprocess.run(as_text_command(saved), shell=True, cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if done.returncode != 0:
+            print(done.stderr.decode(errors="replace")[-3000:])
+            raise RuntimeError("the source did not compile to intermediate code")
+        module_ll = os.path.join(work, "module.ll")
+        with open(module_ll, "wb") as handle:
+            handle.write(done.stdout)
+        for symbol in symbols:
+            rows[symbol] = lane.one(module_ll, symbol, os.path.join(work, symbol), known)
+        good = [s for s in symbols if rows[s]["lift"] == "lifted" and rows[s].get("checked") == "kernel-checked"
+                and re.fullmatch(r"\d+ compared, 0 differ", rows[s].get("differential", ""))]
+        for symbol in symbols:
+            rows[symbol].update({"source": source, "module": module, "form": "out-of-line: compared with the kernel's own C kept as a function of its own, not with the shipped inlined code"})
+        built = {}
+        if good:
+            # Whether the module is made of several objects: only then can one be added to it.
+            if not re.search(r"^" + re.escape(part) + r"-(y|objs)\s*[:+]?=", pristine_makefile, re.M):
+                for symbol in good:
+                    rows[symbol]["lockstep"] = "not built: the module is one source file"
+                good = []
+        if good:
+            env = dict(os.environ, KBUILD_BUILD_TIMESTAMP="Thu Jan  1 00:00:00 UTC 1970", KBUILD_BUILD_USER="hologram",
+                       KBUILD_BUILD_HOST="oracle", KBUILD_BUILD_VERSION="1")
+            make = "make LLVM=1 LOCALVERSION= " + " ".join([module] + b.get("needs", []))
+            # The original, its functions out of line.
+            with open(path, "w", encoding="utf-8", newline=NL) as handle:
+                handle.write(variant(pristine, good, "out-of-line"))
+            sh(make, cwd=tree, env=env)
+            shutil.copy(os.path.join(tree, module), os.path.join(work, "unit-out", "original.ko"))
+            sizes = sh(["llvm-nm", "-S", "--defined-only", os.path.join(tree, folder, base + ".o")])
+            for symbol in good:
+                for line in sizes.splitlines():
+                    words = line.split()
+                    if len(words) == 4 and words[3] == symbol:
+                        rows[symbol]["original_bytes"] = int(words[1], 16)
+            # The models' objects.
+            objects = {}
+            for symbol in good:
+                out = os.path.join(work, symbol)
+                objects[symbol] = kernel_object(out, os.path.join(out, "lifted_model.rs"), "model", symbol)
+                rows[symbol]["model_bytes"], rows[symbol]["model_data_bytes"] = text_bytes(objects[symbol])
+            flawed = next((s for s in good if os.path.isfile(os.path.join(work, s, "defect_model.rs"))), None)
+
+            def with_models(chosen, label):
+                with open(path, "w", encoding="utf-8", newline=NL) as handle:
+                    handle.write(variant(pristine, good, "taken"))
+                added = pristine_makefile.rstrip(NL) + NL
+                for symbol in good:
+                    ident = "lifted_" + re.sub(r"\W", "_", symbol)
+                    shipped = os.path.join(tree, folder, ident + ".o_shipped")
+                    shutil.copy(chosen[symbol], shipped)
+                    # This release names an object by its sources, read from a command file
+                    # beside it; a shipped object's is written here.
+                    note = os.path.join(tree, folder, ident + "_entry.rs.txt")
+                    shutil.copy(os.path.join(work, symbol, "boundary.rs"), note)
+                    shutil.copy(os.path.join(work, symbol, "lifted_model.rs"), os.path.join(tree, folder, ident + "_model.rs.txt"))
+                    with open(os.path.join(tree, folder, "." + ident + ".o.cmd"), "w", encoding="utf-8") as handle:
+                        handle.write(f"source_{folder}/{ident}.o := {folder}/{ident}_entry.rs.txt" + NL
+                                     + f"deps_{folder}/{ident}.o := " + chr(92) + NL
+                                     + f"  {folder}/{ident}_model.rs.txt " + chr(92) + NL)
+                    added += f"{part}-y += {ident}.o" + NL
+                with open(makefile, "w", encoding="utf-8", newline=NL) as handle:
+                    handle.write(added)
+                for symbol in good:
+                    stale = os.path.join(tree, folder, "lifted_" + re.sub(r"\W", "_", symbol) + ".o")
+                    if os.path.exists(stale):
+                        os.remove(stale)
+                sh(make, cwd=tree, env=env)
+                shutil.copy(os.path.join(tree, module), os.path.join(work, "unit-out", label + ".ko"))
+
+            with_models(objects, "model")
+            if flawed:
+                changed = dict(objects)
+                changed[flawed] = kernel_object(os.path.join(work, flawed), os.path.join(work, flawed, "defect_model.rs"), "defect", flawed)
+                with_models(changed, "defect")
+            sh("llvm-strip --strip-debug " + os.path.join(work, "unit-out", "*.ko"))
+            built = {"entries": good, "defect": flawed}
+            for symbol in good:
+                rows[symbol]["lockstep"] = "built"
+    finally:
+        with open(path, "w", encoding="utf-8", newline=NL) as handle:
+            handle.write(pristine)
+        with open(makefile, "w", encoding="utf-8", newline=NL) as handle:
+            handle.write(pristine_makefile)
+    # What each entry's calls are recorded with: the memory at each pointer argument, by the
+    # extent the function reads and writes there.
+    watches, shapes = [], {}
+    for at, symbol in enumerate(built.get("entries", [])):
+        with open(os.path.join(work, "module.ll"), encoding="utf-8", errors="replace") as handle:
+            lifted = lift.Lift(lift.Function(lift.Module(handle.read()), symbol))
+        lifted.check()
+        extent = {}
+        for _, kind, param, offset, width in lifted.inputs:
+            if kind == "load":
+                extent[param] = max(extent.get(param, 0), offset + width // 8)
+        for which, param, offset, width, _ in lifted.outputs:
+            if which == "store":
+                extent[param] = max(extent.get(param, 0), offset + width // 8)
+        watched = sorted(extent.items())
+        for param, size in watched:
+            watches.append(f"{at}:{param}:{size}")
+        shapes[symbol] = {
+            "scalars": [[n, int(p["type"][1:])] for n, p in enumerate(lifted.f.params) if p["type"] != "ptr"],
+            "watched": [[param, size] for param, size in watched],
+            "result": 0 if lifted.f.result == "void" else int(lifted.f.result[1:]),
+        }
+    described = {"name": name, "source": source, "module": module, "object": part, "folder": folder,
+                 "entries": built.get("entries", []), "defect": built.get("defect"), "watches": watches, "shapes": shapes,
+                 "pad": b.get("pad", 4194304), "workload": b["workload"]}
+    with open(os.path.join(work, "batch.json"), "w", encoding="utf-8") as handle:
+        json.dump(described, handle, indent=1)
+    for symbol, row in rows.items():
+        with open(os.path.join(work, "rows", "row-" + symbol + ".json"), "w", encoding="utf-8") as handle:
+            json.dump(row, handle, indent=1)
+    print(json.dumps(described))
+
+
+def calls_of(path, shapes, entries):
+    """A run's recorded calls, entry by entry, as what was asked and what was answered: the
+    numbers given, the memory watched before and after, the number returned. Addresses are
+    left out: they differ with where code and data were placed."""
+    found = {symbol: [] for symbol in entries}
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            words = line.split()
+            at = next((i for i, w in enumerate(words) if re.fullmatch(r"e\d+", w)), None)
+            if at is None:
+                continue
+            index = int(words[at][1:])
+            if index >= len(entries):
+                continue
+            symbol = entries[index]
+            shape = shapes[symbol]
+            registers = [int(r, 16) for r in words[at + 1].split(",")]
+            given = [registers[n] & ((1 << width) - 1) for n, width in shape["scalars"] if n < 6]
+            # The word before the entry's number is what the call returned.
+            back = words[at - 1]
+            returned = back if shape["result"] == 0 or back == "-" else "%x" % (int(back, 16) & ((1 << shape["result"]) - 1))
+            found[symbol].append((tuple(given), tuple(words[at + 2:]), "-" if shape["result"] == 0 else returned))
+    return found
+
+
+def lockstep(work, runs):
+    with open(os.path.join(work, "batch.json"), encoding="utf-8") as handle:
+        b = json.load(handle)
+    rows = {}
+    for file in sorted(os.listdir(os.path.join(work, "rows"))):
+        with open(os.path.join(work, "rows", file), encoding="utf-8") as handle:
+            row = json.load(handle)
+            rows[row["symbol"]] = row
+
+    def read(leg, ending):
+        path = os.path.join(runs, leg + ending)
+        if not os.path.isfile(path):
+            return None
+        with open(path, "rb") as handle:
+            return handle.read()
+
+    def trace(leg):
+        said = {}
+        for line in (read(leg, ".trace") or b"").decode(errors="replace").splitlines():
+            words = line.split()
+            if len(words) >= 2:
+                said[words[0]] = words[1]
+        return said
+
+    notes = []
+    twice = read("baseline-1", ".record") is not None and read("baseline-1", ".record") == read("baseline-2", ".record")
+    notes.append("the shipped kernel twice: " + ("the same machine record" if twice else "NOT the same machine record"))
+    entries, shapes = b["entries"], b["shapes"]
+    original = calls_of(os.path.join(runs, "original.calls"), shapes, entries)
+    model = calls_of(os.path.join(runs, "model.calls"), shapes, entries)
+    defect = calls_of(os.path.join(runs, "defect.calls"), shapes, entries)
+    finished = {leg: (read(leg, ".status") or b"").strip() == b"0" for leg in ("original", "model", "defect")}
+    for leg in ("original", "model"):
+        notes.append(f"the {leg}'s module: the exercise " + ("ran to its end" if finished[leg] else "did NOT run to its end"))
+    for symbol in entries:
+        row = rows[symbol]
+        if original is None or model is None:
+            row["lockstep"] = "a run left no calls"
+            continue
+        ours, theirs = original[symbol], model[symbol]
+        if not ours:
+            row["lockstep"] = "not exercised: the original was never called"
+        elif not (finished["original"] and finished["model"]):
+            row["lockstep"] = "a run did not finish"
+        elif ours == theirs:
+            row["lockstep"] = "%d calls agree (%d distinct)" % (len(ours), len(set(ours)))
+        else:
+            at = next((i for i, (x, y) in enumerate(zip(ours, theirs)) if x != y), min(len(ours), len(theirs)))
+            row["lockstep"] = "DIFFERS at call %d of %d (the model's module made %d)" % (at, len(ours), len(theirs))
+        if symbol == b.get("defect"):
+            if defect is None:
+                row["defect_in_kernel"] = "no run"
+            elif defect[symbol] != ours or not finished["defect"]:
+                row["defect_in_kernel"] = "caught: its calls differ from the original's" if defect[symbol] != ours else "caught: the exercise did not finish"
+            else:
+                row["defect_in_kernel"] = "NOT caught"
+        # The cost of a call, where both were called: instructions inside the recorded calls.
+        cost = {}
+        for leg in ("original", "model"):
+            said = trace(leg)
+            if said.get("unit-calls", "0") != "0" and "unit-call-instructions" in said:
+                cost[leg] = int(said["unit-call-instructions"]) / int(said["unit-calls"])
+        if len(cost) == 2 and len(entries) == 1:
+            row["cost_ratio"] = round(cost["model"] / cost["original"], 2)
+    if len(entries) > 1:
+        cost = {}
+        for leg in ("original", "model"):
+            said = trace(leg)
+            if said.get("unit-calls", "0") != "0" and "unit-call-instructions" in said:
+                cost[leg] = int(said["unit-call-instructions"]) / int(said["unit-calls"])
+        if len(cost) == 2:
+            notes.append("instructions a recorded call, all the batch's entries together: the original %.0f, the model %.0f (%.2f times)"
+                         % (cost["original"], cost["model"], cost["model"] / cost["original"]))
+    for symbol, row in rows.items():
+        with open(os.path.join(work, "rows", "row-" + symbol + ".json"), "w", encoding="utf-8") as handle:
+            json.dump(row, handle, indent=1)
+    print(f"### {b['name']}: the model's module beside the original's" + NL)
+    print("| Function | Lockstep: recorded calls of the out-of-line original against the model's | Planted defect in the kernel | Bytes of code: original, model | Instructions a call, model over original |")
+    print("|---|---|---|---|---|")
+    for symbol in entries:
+        row = rows[symbol]
+        print(f"| `{symbol}` | {row['lockstep']} | {row.get('defect_in_kernel', '-')} | {row.get('original_bytes', '-')}, {row.get('model_bytes', '-')} | {row.get('cost_ratio', '-')} |")
+    print()
+    for note in notes:
+        print("- " + note[0].upper() + note[1:] + ".")
+    print("- Agreement is on the calls this exercise made. It is a test, not a proof.")
+    bad = [s for s in entries if not rows[s]["lockstep"].endswith("distinct)") and not rows[s]["lockstep"].startswith("not exercised")]
+    if bad or not twice:
+        sys.exit(1)
+
+
+FIELDS = ["key", "symbol", "source", "form", "lift", "causes", "checked", "differential", "defect", "lockstep",
+          "defect_in_kernel", "definitions", "original_bytes", "model_bytes", "cost_ratio"]
+
+
+def register(paths):
+    """The rows as lines for the register."""
+    for path in sorted(paths):
+        with open(path, encoding="utf-8") as handle:
+            row = json.load(handle)
+        if row.get("lift") == "in the register" or not row.get("key"):
+            continue
+        row = dict(row, causes=", ".join(f"{c} ({n})" for c, n in row.get("causes", {}).items()) or "-",
+                   form=row.get("form", "-").split(":")[0])
+        print(TAB.join(str(row.get(field, "-")) for field in FIELDS))
+
+
+def main(argv):
+    if len(argv) >= 3 and argv[1] == "register":
+        register(argv[2:])
+    elif len(argv) == 7 and argv[1] == "batch":
+        batch(*argv[2:7])
+    elif len(argv) == 4 and argv[1] == "lockstep":
+        lockstep(argv[2], argv[3])
+    elif len(argv) == 3 and argv[1] == "names":
+        with open(argv[2], "rb") as handle:
+            print(json.dumps([b["name"] for b in tomllib.load(handle).get("batch", [])]))
+    else:
+        sys.exit("usage: kernel.py batch QUEUE NAME TREE WORK REGISTER | lockstep WORK RUNS | names QUEUE")
+
+
+if __name__ == "__main__":
+    main(sys.argv)

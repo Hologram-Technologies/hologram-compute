@@ -113,7 +113,7 @@ def side_by_side(out, library, name, log):
     """Build the entry with the projected model and the compiled original; run them together."""
     shutil.copy(library, os.path.join(out, "lifted_model.rs"))
     binary = os.path.join(out, name)
-    code, said = run(["rustc", "--edition", "2021", "-C", "opt-level=2", "--cfg", "host", "-A", "warnings",
+    code, said = run(["rustc", "--edition", "2021", "-C", "opt-level=2", "--cfg", "host", "-A", "warnings", "-C", "linker=clang",
                       "differ.rs", "-C", "link-arg=" + os.path.join(out, "original.o"), "-o", binary], cwd=out)
     log.append(said)
     if code != 0:
@@ -126,8 +126,10 @@ def side_by_side(out, library, name, log):
     return (int(found.group(1)), int(found.group(2))), None
 
 
-def one(module, symbol, out):
+def one(module, symbol, out, known=()):
     row = lift.lift(module, symbol, out)
+    if row.get("key") in known:
+        row = {"symbol": symbol, "key": row["key"], "lift": "in the register", "causes": {}}
     row.update({"checked": "not run", "differential": "not run", "defect": "not run", "lockstep": "not run"})
     log = []
     try:
@@ -170,6 +172,7 @@ def one(module, symbol, out):
                         counted, problem = side_by_side(out, changed, "differ-defect", log)
                         if counted and counted[1] > 0:
                             row["defect"] = "caught: %d of %d differ" % (counted[1], counted[0])
+                            shutil.copy(changed, os.path.join(out, "defect_model.rs"))
                             break
                     shutil.copy(library, os.path.join(out, "lifted_model.rs"))
     except Exception as problem:  # a row must say what stopped it, never be dropped
