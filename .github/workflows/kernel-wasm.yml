@@ -381,7 +381,12 @@ jobs:
           tools/wasm/scripts/build.sh
           grep -c . build/wasm/.config
           mkdir -p ../out
-          python3 ../repo/vv/kernel/wasm/stamp.py ../out/boot.txt -- tools/wasm/scripts/test-boot.sh
+          # The port's boot test keeps the kernel's log in a temporary file and prints it only on
+          # failure, so the boot whose log is read runs node-run as that test does, log kept.
+          python3 ../repo/vv/kernel/wasm/stamp.py ../out/boot.txt -- \
+            node tools/wasm/host/node-run.mjs --kernel build/wasm/vmlinux.wasm --timeout "$BOOT_TIMEOUT" \
+            --input 'console input works\n' --input-after 'init: type a line: '
+          tools/wasm/scripts/test-boot.sh
       - name: What the guest printed
         if: always()
         run: |
