@@ -11,6 +11,8 @@ header = "fs/ext4/ext4.h"
 says = "The half-MD4 transform of ext4's directory hash"
 # ext4's file is larger than a checksum unit's; every run's is given this length.
 pad = 4194304
+# The modules ext4 calls into: built beside it, so that the build knows their exports.
+needs = ["fs/jbd2/jbd2.ko", "fs/mbcache.ko", "lib/crc/crc16.ko"]
 
 [model]
 repository = "holo-linux"

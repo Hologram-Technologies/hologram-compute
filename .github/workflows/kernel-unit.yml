@@ -263,13 +263,13 @@ jobs:
           test "$(grep -c "^obj-\$($UNIT_CONFIG)[[:space:]]*+= $UNIT_OBJECT.o" "$UNIT_DIR/Makefile")" = 1
           # The same source, compiled again.
           touch "$UNIT_UPSTREAM"
-          make LLVM=1 LOCALVERSION= "$module"
+          make LLVM=1 LOCALVERSION= "$module" $UNIT_NEEDS
           cp "$module" ../unit-out/rebuilt.ko
           # The same source as other code: optimised less and without inlining. It answers the
           # same and takes a different number of instructions, which is what the harness's
           # normalisation has to hide.
           touch "$UNIT_UPSTREAM"
-          make LLVM=1 LOCALVERSION= KCFLAGS='-O1 -fno-inline -fno-unroll-loops' "$module"
+          make LLVM=1 LOCALVERSION= KCFLAGS='-O1 -fno-inline -fno-unroll-loops' "$module" $UNIT_NEEDS
           cp "$module" ../unit-out/othercode.ko
           # A planted defect: one constant of the unit's source changed, found exactly once.
           cp "$UNIT_UPSTREAM" /tmp/upstream.kept
@@ -282,7 +282,7 @@ jobs:
           open(path, "w").write(text.replace(find, replace))
           print("the planted defect:", find, "becomes", replace)
           PY
-          make LLVM=1 LOCALVERSION= "$module"
+          make LLVM=1 LOCALVERSION= "$module" $UNIT_NEEDS
           cp "$module" ../unit-out/defect.ko
           cp /tmp/upstream.kept "$UNIT_UPSTREAM"
       - name: The unit's caller, where nothing in the machine calls it
@@ -335,7 +335,7 @@ jobs:
           else
             printf '%s\n' "$UNIT_OBJECT-y := ${UNIT_IDENT}_glue.o $UNIT_PACKAGE.o" >> "$UNIT_DIR/Makefile"
           fi
-          make LLVM=1 LOCALVERSION= "$module"
+          make LLVM=1 LOCALVERSION= "$module" $UNIT_NEEDS
           cp "$module" ../unit-out/model.ko
           cd ..
           llvm-strip --strip-debug unit-out/*.ko

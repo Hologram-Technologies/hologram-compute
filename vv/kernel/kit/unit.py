@@ -90,6 +90,8 @@ def values(unit):
         # A unit is a whole module's one source file, or one function inside a module of many.
         "UNIT_OBJECT": unit.get("module") or os.path.splitext(os.path.basename(upstream))[0],
         "UNIT_INSIDE": "1" if unit.get("module") else "",
+        # Other modules built with it, so that the kernel's build knows what they export.
+        "UNIT_NEEDS": " ".join(unit.get("needs", [])),
         "UNIT_REPLACE": unit.get("replace", {}).get("function", ""),
         "UNIT_REPLACE_WITH": unit.get("replace", {}).get("declaration", ""),
         "UNIT_RECORD": unit.get("probe", {}).get("record", ""),
