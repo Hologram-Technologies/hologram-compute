@@ -311,9 +311,9 @@ jobs:
           module="$UNIT_DIR/$UNIT_OBJECT.ko"
           # The kernel's own source for the unit gives way to the unit's boundary.
           if [ -n "$UNIT_INSIDE" ]; then
-            # One function of the kernel's own source gives way. In this copy of the tree its
-            # definition is taken out and its declaration left; the unit's object answers it.
-            python3 ../repo/vv/kernel/kit/unit.py take "$UNIT_UPSTREAM" "$UNIT_REPLACE" "$UNIT_REPLACE_WITH"
+            # Functions of the kernel's own source give way. In this copy of the tree their
+            # definitions are taken out and their declarations left; the unit's object answers them.
+            python3 ../repo/vv/kernel/kit/unit.py takes ../repo/vv/kernel/units "$UNIT"
           else
             rm "$UNIT_UPSTREAM"
             cp "../gen/${UNIT_IDENT}_glue.c" "$UNIT_DIR/${UNIT_IDENT}_glue.c"

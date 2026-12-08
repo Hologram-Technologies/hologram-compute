@@ -92,8 +92,6 @@ def values(unit):
         "UNIT_INSIDE": "1" if unit.get("module") else "",
         # Other modules built with it, so that the kernel's build knows what they export.
         "UNIT_NEEDS": " ".join(unit.get("needs", [])),
-        "UNIT_REPLACE": unit.get("replace", {}).get("function", ""),
-        "UNIT_REPLACE_WITH": unit.get("replace", {}).get("declaration", ""),
         "UNIT_RECORD": unit.get("probe", {}).get("record", ""),
         # The watched unit's file is given one length in every run.
         "UNIT_PAD": unit.get("pad", 262144),
@@ -517,6 +515,19 @@ pub unsafe extern "C" fn @SYMBOL@(state: *mut u32, input: *const u32) -> u32 {
     s[1]
 }
 
+/// `void TEA_transform(__u32 buf[4], __u32 const in[])`, as `@UPSTREAM@` calls it.
+///
+/// # Safety
+/// The kernel's contract: `state` points at four words, `input` at four.
+#[no_mangle]
+pub unsafe extern "C" fn TEA_transform(state: *mut u32, input: *const u32) {
+    let s = unsafe { core::slice::from_raw_parts_mut(state, 2) };
+    let w = unsafe { core::slice::from_raw_parts(input, 4) };
+    let answer = model::run(2, pack(s[0], s[1]), 0, pack(w[0], w[1]), pack(w[2], w[3]), 0, 0).answer();
+    s[0] = (answer >> 32) as u32;
+    s[1] = answer as u32;
+}
+
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     loop {}
@@ -529,10 +540,11 @@ DIRHASH = '''//! Replays a run's recorded calls of `@ENTRY@` against the @NAME@ 
 //! A line of the calls file is one call: the entry, three arguments, the name's bytes, the
 //! return value, the caller's structure before the call (hash, minor hash, hash version, a
 //! pointer to the seed), the four words of seed it points at, and the structure after.
-//! For the two half-MD4 versions of the directory hash (1 signed, 4 unsigned) this program
-//! computes the hash again: it packs the name into words, 32 bytes a block, and gives each
-//! block to the model's transform. The packing and the last steps are written here, by the
-//! kit; the transform is the model's. Calls of other versions are counted and not judged.
+//! For the half-MD4 versions of the directory hash (1 signed, 4 unsigned) and the TEA versions
+//! (2 signed, 5 unsigned) this program computes the hash again: it packs the name into words,
+//! 32 or 16 bytes a block, and gives each block to the model's transform. The packing and the
+//! last steps are written here, by the kit; the transforms are the model's. Calls of other
+//! versions are counted and not judged.
 #[allow(dead_code, unused_attributes, unused_imports, clippy::all)]
 #[path = "@IDENT@_model.rs"]
 mod model;
@@ -568,12 +580,12 @@ fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
-/// Up to 32 bytes of the name as eight words, highest byte first, the rest filled with the
+/// Up to `block` bytes of the name as words, highest byte first, the rest filled with the
 /// name's remaining length repeated. `signed` reads a byte above 127 as a negative number.
-fn words(name: &[u8], signed: bool) -> [u32; 8] {
+fn words(name: &[u8], signed: bool, block: usize) -> [u32; 8] {
     let left = name.len() as u32;
     let fill = left | (left << 8) | (left << 16) | (left << 24);
-    let taken = &name[..name.len().min(32)];
+    let taken = &name[..name.len().min(block)];
     let mut out = [fill; 8];
     for (i, chunk) in taken.chunks(4).enumerate() {
         let mut value = if chunk.len() == 4 { 0 } else { fill };
@@ -586,11 +598,18 @@ fn words(name: &[u8], signed: bool) -> [u32; 8] {
     out
 }
 
-fn hash(name: &[u8], seed: [u32; 4], signed: bool) -> (u32, u32) {
+fn hash(name: &[u8], seed: [u32; 4], signed: bool, tea: bool) -> (u32, u32) {
     let mut s = seed;
     let mut rest = name;
+    while tea && !rest.is_empty() {
+        let w = words(rest, signed, 16);
+        let answer = model::run(2, pack(s[0], s[1]), 0, pack(w[0], w[1]), pack(w[2], w[3]), 0, 0).answer();
+        s[0] = (answer >> 32) as u32;
+        s[1] = answer as u32;
+        rest = &rest[rest.len().min(16)..];
+    }
     while !rest.is_empty() {
-        let w = words(rest, signed);
+        let w = words(rest, signed, 32);
         let (ab, cd) = (pack(s[0], s[1]), pack(s[2], s[3]));
         let (w01, w23, w45, w67) = (pack(w[0], w[1]), pack(w[2], w[3]), pack(w[4], w[5]), pack(w[6], w[7]));
         let first = model::run(0, ab, cd, w01, w23, w45, w67).answer();
@@ -599,17 +618,19 @@ fn hash(name: &[u8], seed: [u32; 4], signed: bool) -> (u32, u32) {
         rest = &rest[rest.len().min(32)..];
     }
     // The lowest bit is not part of a hash, and one value is kept for the end of a directory.
-    let mut major = s[1] & !1;
+    let (first, minor) = if tea { (s[0], s[1]) } else { (s[1], s[2]) };
+    let mut major = first & !1;
     if major == 0x7fff_ffffu32 << 1 {
         major = (0x7fff_ffffu32 - 1) << 1;
     }
-    (major, s[2])
+    (major, minor)
 }
 
 fn main() {
     let path = std::env::args().nth(1).expect("usage: vectors CALLS");
     let text = std::fs::read_to_string(&path).expect("the calls file");
     let (mut agree, mut differ, mut partial, mut other) = (0u64, 0u64, 0u64, 0u64);
+    let mut by_version = [0u64; 6];
     let mut distinct = std::collections::BTreeSet::new();
     for line in text.lines() {
         let f: Vec<&str> = line.split(' ').collect();
@@ -622,7 +643,7 @@ fn main() {
             continue;
         }
         let version = word(&before, 8);
-        if version != 1 && version != 4 {
+        if ![1, 2, 4, 5].contains(&version) {
             other += 1;
             continue;
         }
@@ -635,10 +656,11 @@ fn main() {
             start = [word(&seed, 0), word(&seed, 4), word(&seed, 8), word(&seed, 12)];
         }
         let name = &name[..length];
-        let (major, minor) = hash(name, start, version == 1);
+        let (major, minor) = hash(name, start, version == 1 || version == 2, version == 2 || version == 5);
         let (got_major, got_minor) = (word(&after, 0), word(&after, 4));
         if (major, minor) == (got_major, got_minor) {
             agree += 1;
+            by_version[version as usize] += 1;
         } else {
             if differ < 5 {
                 println!("differs: @ENTRY@ of {:?} (version {version}) wrote {got_major:#010x} {got_minor:#010x}, the model gives {major:#010x} {minor:#010x}", String::from_utf8_lossy(name));
@@ -648,13 +670,16 @@ fn main() {
         distinct.insert((name.to_vec(), start, version));
     }
     println!(
-        "{path}: {agree} calls agree with the model, {differ} differ, {partial} not recorded whole, {other} of another hash version; {} distinct inputs",
+        "{path}: {agree} calls agree with the model ({} half-MD4, {} TEA), {differ} differ, {partial} not recorded whole, {other} of another hash version; {} distinct inputs",
+        by_version[1] + by_version[4],
+        by_version[2] + by_version[5],
         distinct.len()
     );
     if differ != 0 {
         std::process::exit(1);
     }
-    if agree == 0 {
+    // A file with no call that differs must have had calls of both transforms.
+    if by_version[1] + by_version[4] == 0 || by_version[2] + by_version[5] == 0 {
         std::process::exit(2);
     }
 }
@@ -721,6 +746,13 @@ def generate(units, name, out):
     return files
 
 
+def takes(units, name):
+    """Every function of the unit that gives way, taken out of the kernel's file in this tree."""
+    unit = load(units, name)
+    for gives in unit["replace"]:
+        take(unit["upstream"], gives["function"], gives["declaration"])
+
+
 def take(path, function, declaration):
     """Take one function's definition out of a C file and leave its declaration."""
     with open(path, encoding="utf-8") as handle:
@@ -778,10 +810,10 @@ def facts(units, name, folder, out):
         # One function inside a module. An entry is from the model only if it is the function
         # that gave way; the file's other functions, as the description lists them, are counted
         # beside the entries so that what is left out is said by name.
-        gave = unit["replace"]["function"]
-        found["from_model"] = [e for e in found["entries"] if e == gave]
+        gave = [gives["function"] for gives in unit["replace"]]
+        found["from_model"] = [e for e in found["entries"] if e in gave]
         found["functions"] = list(unit["functions"])
-        found["functions_from_model"] = [f for f in unit["functions"] if f == gave]
+        found["functions_from_model"] = [f for f in unit["functions"] if f in gave]
     else:
         given = set(_globals([package]))
         carried = set(_globals(model))
@@ -887,6 +919,8 @@ def main(argv):
         row(*argv[2:10])
     elif len(argv) == 3 and argv[1] == "table":
         table(argv[2])
+    elif len(argv) == 4 and argv[1] == "takes":
+        takes(argv[2], argv[3])
     elif len(argv) == 5 and argv[1] == "take":
         take(argv[2], argv[3], argv[4])
     elif len(argv) == 3 and argv[1] == "list":

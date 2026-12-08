@@ -1,19 +1,19 @@
-# The transform inside ext4's directory hash, as the unit kit reads it. This unit is one function
-# inside a module of many files, not a module of its own: in the copy of the tree the workflow
-# builds from, that function's definition is taken out of the kernel's file and the object built
-# from the model answers it. Everything else is the kernel's own.
+# The two transforms inside ext4's directory hash, as the unit kit reads it. This unit is two
+# functions inside a module of many files, not a module of its own: in the copy of the tree the
+# workflow builds from, their definitions are taken out of the kernel's file and the object built
+# from the model answers them. Everything else is the kernel's own.
 name = "ext4-dirhash"
 upstream = "fs/ext4/hash.c"
 # The module the file is part of, and the option that builds it.
 module = "ext4"
 config = "CONFIG_EXT4_FS"
 header = "fs/ext4/ext4.h"
-says = "The half-MD4 transform of ext4's directory hash"
-# Every function the upstream file defines. One gives way to the model; the rest are the kernel's
+says = "The half-MD4 and TEA transforms of ext4's directory hash"
+# Every function the upstream file defines. Two give way to the model; the rest are the kernel's
 # own and are named as left out in the unit's row.
 functions = ["TEA_transform", "half_md4_transform", "dx_hack_hash_unsigned", "dx_hack_hash_signed", "str2hashbuf_signed", "str2hashbuf_unsigned", "__ext4fs_dirhash", "ext4fs_dirhash"]
 # The form of the model the cost is measured on.
-form = "straight-line, 24 steps"
+form = "straight-line: 24 steps, 16 rounds"
 # ext4's file is larger than a checksum unit's; every run's is given this length.
 pad = 4194304
 # The modules ext4 calls into: built beside it, so that the build knows their exports.
@@ -30,12 +30,16 @@ symbol = "half_md4_transform"
 shape = "half-md4-transform"
 c = "__u32 half_md4_transform(__u32 buf[4], __u32 const in[8])"
 
-# The function that gives way, and what is left in its place.
-[replace]
+# The functions that give way, and what is left in the place of each.
+[[replace]]
 function = "half_md4_transform"
 declaration = "__u32 half_md4_transform(__u32 buf[4], __u32 const in[8]);"
 
-# The kernel's compiler folds that function into its one caller, so there is no call of it to
+[[replace]]
+function = "TEA_transform"
+declaration = "void TEA_transform(__u32 buf[4], __u32 const in[]);"
+
+# The kernel's compiler folds those functions into their one caller, so there is no call of it to
 # record on the kernel's own unit. The calls recorded are of the module's directory hash, which
 # every run has: with each, the caller's structure (argument 3, 24 bytes) before and after, and
 # the 16 bytes of seed its pointer at offset 16 points at.
