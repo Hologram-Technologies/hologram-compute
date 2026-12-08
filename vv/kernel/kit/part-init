@@ -28,6 +28,12 @@ for unit in $(/bin/busybox cat /m/order); do
         for (i = 1; i <= length(s); i++) v = v * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1
         return v
       }
+      # Eight digits written one at a time: this awk prints no number above 2147483647 in hex.
+      function hexof(v,   i, d, s) {
+        s = ""
+        for (i = 0; i < 8; i++) { d = v % 16; s = substr("0123456789abcdef", d + 1, 1) s; v = (v - d) / 16 }
+        return s
+      }
       NR == FNR { size[$1] = hexval($2); wanted++; next }
       $4 == u && ($2 == "t" || $2 == "T") {
         if (substr($1, 1, 8) != "ffffffff") high++
@@ -45,7 +51,7 @@ for unit in $(/bin/busybox cat /m/order); do
         if (!have || high || foreign || found != wanted)
           printf "UNIT-TEXT-WRONG found %d of %d, %d of another object inside, %d outside the modules\n", found, wanted, foreign, high
         else
-          printf "UNIT-TEXT 0xffffffff%08x %d\n", lo, hi - lo
+          printf "UNIT-TEXT 0xffffffff%s %d\n", hexof(lo), hi - lo
       }' /m/symbols /proc/kallsyms
     for entry in $(/bin/busybox cat /m/entries); do
       /bin/busybox awk -v e="$entry" -v u="[$listed]" '$3 == e && $4 == u { print "UNIT-ENTRY 0x" $1 " " e }' /proc/kallsyms

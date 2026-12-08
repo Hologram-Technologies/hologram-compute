@@ -438,7 +438,10 @@ jobs:
           # this run loads. Every name must be found there exactly once.
           nm -S --defined-only "initrd/m/$UNIT_MODULE.ko" | awk 'NR == FNR { own[$1] = 1; next } NF == 4 && ($3 == "t" || $3 == "T") && ($4 in own) { print $4, $2 }' "$names" - | LC_ALL=C sort > initrd/m/symbols
           cat initrd/m/symbols
-          cut -d' ' -f1 initrd/m/symbols | cmp - "$names"
+          # The compiler's padding before a function has a name of its own in the object and no
+          # size in the linked module; it lies between the functions and is not asked for.
+          grep -v -e '^__pfx_' -e '^__cfi_' "$names" > names.own
+          cut -d' ' -f1 initrd/m/symbols | diff - names.own
           echo "the unit's code in this module: $(python3 -c 'import sys; print(sum(int(line.split()[1], 16) for line in sys.stdin))' < initrd/m/symbols) bytes in $(wc -l < initrd/m/symbols) symbols"
           # The module's file is the same length whatever was built: the kernel unpacks the
           # initrd before the run can hold its clocks, and a longer file would cost it time.
