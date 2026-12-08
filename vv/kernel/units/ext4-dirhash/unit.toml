@@ -12,6 +12,9 @@ says = "The half-MD4 and TEA transforms of ext4's directory hash"
 # Every function the upstream file defines. Two give way to the model; the rest are the kernel's
 # own and are named as left out in the unit's row.
 functions = ["TEA_transform", "half_md4_transform", "dx_hack_hash_unsigned", "dx_hack_hash_signed", "str2hashbuf_signed", "str2hashbuf_unsigned", "__ext4fs_dirhash", "ext4fs_dirhash"]
+# The model states what the kit assumes of the file (its functions, its entry, the name and the
+# length of each function that gives way); each is put to LexLean before any kernel build.
+assumes = true
 # The form of the model the cost is measured on.
 form = "straight-line: 24 steps, 16 rounds"
 # ext4's file is larger than a checksum unit's; every run's is given this length.

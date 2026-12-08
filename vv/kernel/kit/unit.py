@@ -93,6 +93,8 @@ def values(unit):
         # Other modules built with it, so that the kernel's build knows what they export.
         "UNIT_NEEDS": " ".join(unit.get("needs", [])),
         "UNIT_RECORD": unit.get("probe", {}).get("record", ""),
+        # Whether the unit's model states what the kit assumes of the kernel's file.
+        "UNIT_ASSUMES": "1" if unit.get("assumes") else "",
         # The watched unit's file is given one length in every run.
         "UNIT_PAD": unit.get("pad", 262144),
         "UNIT_CONFIG": unit["config"],
@@ -819,6 +821,13 @@ def facts(units, name, folder, out):
         carried = set(_globals(model))
         found["from_model"] = [e for e in found["entries"] if e in carried]
         found["in_model_object"] = [e for e in found["entries"] if e in given]
+    # The content addresses of the source each leg was built from, where the build left them.
+    found["sources"] = {}
+    for kind in ("kernel", "defect"):
+        said = os.path.join(folder, "source." + kind)
+        if os.path.isfile(said):
+            with open(said, encoding="utf-8") as handle:
+                found["sources"][kind] = handle.read().strip()
     with open(out, "w", encoding="utf-8") as handle:
         json.dump(found, handle, indent=1)
     print(json.dumps(found, indent=1))
@@ -912,8 +921,208 @@ def table(folder):
     print("- Sizes are of the object files: the kernel's own for the upstream file, then everything that takes its place.")
 
 
+STAGES = ["source", "projected Rust", "unit object", "unit code", "initrd", "console", "block trace",
+          "disk", "machine record", "calls", "calls, values only"]
+LEGS = ["baseline-1", "baseline-2", "rebuilt", "othercode", "defect", "model"]
+
+
+def _kappa(data):
+    """The content address of some bytes: BLAKE3, as the rest of the project names content."""
+    import subprocess
+    return subprocess.run(["b3sum"], input=data, check=True, capture_output=True).stdout.split()[0].decode()
+
+
+def _values(unit, calls):
+    """A run's calls without what depends on where code and data were placed: addresses dropped."""
+    inside = bool(unit.get("module"))
+    kept = []
+    for line in calls.decode().splitlines():
+        w = line.split(" ")
+        if inside and len(w) == 9:
+            # Length, the name's bytes, what was returned, the seed, and the two hashes written.
+            kept.append(" ".join([w[3], w[4], w[5], w[7], w[8][:16]]))
+        else:
+            # The value given, the length, the bytes, what was returned.
+            kept.append(" ".join([w[1], w[3]] + w[4:6]))
+    return (chr(10).join(kept) + chr(10)).encode()
+
+
+def addresses(units, name, runs, projected, facts_path, out):
+    """One content address a leg and a stage; legs that must agree are compared, in stage order.
+
+    An address is a hash of bytes. Two legs with one address at a stage had the same bytes there,
+    so the first stage where two legs part is where to look. Exit 1 if legs that must agree do not."""
+    import json
+    unit = load(units, name)
+    env = values(unit)
+    sources = {}
+    if os.path.isfile(facts_path):
+        with open(facts_path, encoding="utf-8") as handle:
+            sources = json.load(handle).get("sources", {})
+
+    def read(path):
+        if not os.path.isfile(path):
+            return None
+        with open(path, "rb") as handle:
+            return handle.read()
+
+    model = read(os.path.join(projected, "model.kappa"))
+    rust = read(os.path.join(projected, env["UNIT_PACKAGE"] + ".rs"))
+    table = {}
+    for leg in LEGS:
+        found = {}
+        if leg == "model":
+            found["source"] = model.decode().strip() if model else None
+            found["projected Rust"] = _kappa(rust) if rust else None
+        else:
+            found["source"] = sources.get("defect" if leg == "defect" else "kernel")
+        said = read(os.path.join(runs, leg + ".addresses"))
+        for line in (said or b"").decode().splitlines():
+            stage, address = line.rsplit(" ", 1)
+            found[stage] = address
+        trace = read(os.path.join(runs, leg + ".trace"))
+        for line in (trace or b"").decode().splitlines():
+            if line.startswith("disk "):
+                found["disk"] = line.split()[1]
+        for stage, ending in (("console", ".console"), ("block trace", ".blocks"), ("machine record", ".record"), ("calls", ".calls")):
+            data = read(os.path.join(runs, leg + ending))
+            if data is not None:
+                found[stage] = _kappa(data)
+                if stage == "calls":
+                    found["calls, values only"] = _kappa(_values(unit, data))
+        table[leg] = found
+    with open(out, "w", encoding="utf-8") as handle:
+        json.dump(table, handle, indent=1)
+
+    print(f"### {name}: content addresses, a leg and a stage" + chr(10))
+    print("An address is the first 16 digits of the BLAKE3 hash of the bytes. `-` is a stage the leg does not have, or a file the leg did not leave." + chr(10))
+    print("| Stage | " + " | ".join(LEGS) + " |")
+    print("|---|" + "---|" * len(LEGS))
+    for stage in STAGES:
+        print(f"| {stage} | " + " | ".join("`" + table[leg][stage][:16] + "`" if table[leg].get(stage) else "-" for leg in LEGS) + " |")
+    print()
+
+    def first(a, b, stages):
+        for stage in stages:
+            x, y = table[a].get(stage), table[b].get(stage)
+            if x != y or x is None:
+                return stage
+        return None
+
+    after_build = STAGES[2:]
+    after_run = STAGES[5:]
+    failed = []
+    # What must hold: the same unit twice is the same bytes at every stage; the kernel's own
+    # source compiled again runs to the same machine record; a planted defect changes the code.
+    checks = [
+        ("baseline-1", "baseline-2", after_build, "must agree at every stage", True),
+        ("baseline-1", "rebuilt", ["machine record"], "must agree on the machine record", True),
+        ("baseline-1", "rebuilt", after_build, "the kernel's own source compiled again", False),
+        ("baseline-1", "othercode", after_build, "the same source as other code", False),
+        ("baseline-1", "model", after_build, "built from the model", False),
+        ("othercode", "model", ["calls, values only"], "what was asked and answered", False),
+        ("baseline-1", "defect", after_build, "the planted defect", False),
+    ]
+    for a, b, stages, what, must in checks:
+        at = first(a, b, stages)
+        if at is None:
+            print(f"- `{a}` and `{b}` ({what}): the same address at {'every stage' if len(stages) > 1 else 'the stage `' + stages[0] + '`'}.")
+        else:
+            print(f"- `{a}` and `{b}` ({what}): they first differ at the stage `{at}`.")
+            if must:
+                failed.append(f"{a} and {b} {what}; they first differ at the stage `{at}`")
+    if table["defect"].get("unit object") and table["defect"]["unit object"] == table["baseline-1"].get("unit object"):
+        failed.append("the planted defect left the unit's object the same bytes")
+    if first("baseline-1", "defect", after_run) is None:
+        failed.append("the planted defect left no trace in the run")
+    print()
+    print("- Legs built from other code are expected to differ at `unit object`; a difference that begins later, with the same object, is a difference in the run.")
+    print("- `unit code` is the code alone. A planted defect in a table changes the object and not the code.")
+    print("- Equal addresses mean equal bytes. They say nothing of a model's being right: that is the call-by-call test, and it is a test, not a proof.")
+    for line in failed:
+        print(f"- FAILED: {line}.")
+    if failed:
+        sys.exit(1)
+
+
+def measure(path):
+    """The functions a C file of the kernel defines: name, whether it is the file's own (static),
+    and how many lines it takes. A function's body opens with a brace alone at the start of a
+    line and closes with the next such brace; its head is the lines before, back to the first
+    that starts at the margin."""
+    with open(path, encoding="utf-8") as handle:
+        lines = handle.read().split(chr(10))
+    found = []
+    for at, line in enumerate(lines):
+        if line != "{":
+            continue
+        head = at - 1
+        while head > 0 and lines[head][:1] in (" ", chr(9)):
+            head -= 1
+        named = re.search(r"(\w+)\s*\(", lines[head])
+        if not named:
+            fail(f"{path}:{at + 1}: a body with no function's head before it")
+        end = next(i for i in range(at, len(lines)) if lines[i] == "}")
+        found.append({"name": named.group(1), "own": lines[head].startswith("static"), "lines": end - head + 1})
+    return found
+
+
+def assume(units, name, upstream, source):
+    """Put what the kit assumes of the kernel's file to LexLean, before anything is built.
+
+    The unit's model states the assumptions as words: how many functions the file defines, how
+    many of them the rest of the kernel can call, the entry that is watched, and the name and
+    the length in lines of each function that gives way. Here the same things are measured from
+    the kernel's file, and one theorem for each is added to this run's copy of the model: the
+    stated word equals what was measured. A wrong assumption is then a theorem LexLean refuses."""
+    unit = load(units, name)
+    measured = measure(upstream)
+    names = [f["name"] for f in measured]
+    print(f"{upstream}: {len(measured)} functions: " + ", ".join(f"{f['name']} ({f['lines']} lines{'' if f['own'] else ', an entry'})" for f in measured))
+    # What the description says is checked here, plainly, before the model is asked.
+    if sorted(names) != sorted(unit["functions"]):
+        fail(f"{name}: the description lists {sorted(unit['functions'])}; the file defines {sorted(names)}")
+    entries = [f["name"] for f in measured if not f["own"]]
+    watched = unit["probe"]["entry"]
+    if watched not in entries:
+        fail(f"{name}: the watched entry {watched} is not one of the file's entries {entries}")
+    facts = [("statedFunctions", f"({len(measured)} : UInt64)"), ("statedEntries", f"({len(entries)} : UInt64)"),
+             ("statedEntry", chr(34) + watched + chr(34))]
+    for at, gives in enumerate(unit["replace"]):
+        mine = [f for f in measured if f["name"] == gives["function"]]
+        if len(mine) != 1 or not mine[0]["own"]:
+            fail(f"{name}: {gives['function']} is not defined once as the file's own function")
+        facts.append((f"statedGivesWay{at}", chr(34) + gives["function"] + chr(34)))
+        facts.append((f"statedLines{at}", f"({mine[0]['lines']} : UInt64)"))
+    files = [f for f in sorted(os.listdir(source)) if f.endswith(".lex.tex")]
+    if len(files) != 1:
+        fail(f"{source}: one model file is expected, {len(files)} are there")
+    path = os.path.join(source, files[0])
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    end = chr(92) + "end{semanticmodule}"
+    if text.count(end) != 1:
+        fail(f"{path}: the model's end is not found once")
+    theorems = ""
+    for word, value in facts:
+        if f"name: {word}," not in text:
+            fail(f"{path}: the model does not state `{word}`")
+        theorems += ("theorem{" + chr(10) + f"  name: measured_{word}," + chr(10) + "  parameters: []," + chr(10)
+                     + f"  statement: (({word}) = {value})," + chr(10) + "  proof: decide{}," + chr(10)
+                     + "  axioms: []" + chr(10) + "}" + chr(10) + chr(10))
+        print(f"put to LexLean: {word} = {value}")
+    with open(path, "w", encoding="utf-8", newline=chr(10)) as handle:
+        handle.write(text.replace(end, theorems + end))
+
+
 def main(argv):
-    if len(argv) == 6 and argv[1] == "facts":
+    if len(argv) == 6 and argv[1] == "assume":
+        assume(*argv[2:6])
+    elif len(argv) == 3 and argv[1] == "measure":
+        print(measure(argv[2]))
+    elif len(argv) == 8 and argv[1] == "addresses":
+        addresses(*argv[2:8])
+    elif len(argv) == 6 and argv[1] == "facts":
         facts(argv[2], argv[3], argv[4], argv[5])
     elif len(argv) == 10 and argv[1] == "row":
         row(*argv[2:10])

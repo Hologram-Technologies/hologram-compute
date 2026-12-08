@@ -26,6 +26,10 @@ on:
       debian_snapshot:
         required: true
         type: string
+      # The commit of torvalds/linux every unit is tested against.
+      linux_commit:
+        required: true
+        type: string
       # The holo-linux ref whose Kernel.Lockstep word judges two runs.
       judge_ref:
         required: true
@@ -109,6 +113,21 @@ jobs:
           sh elan-init.sh -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/elan" toolchain install "$(cat "model/$UNIT_MODEL_PROJECT/lean-toolchain")"
+      # A wrong assumption about the kernel's file is refused here, by LexLean, before the build.
+      - name: What the kit assumes of the kernel's file, put to LexLean
+        run: |
+          set -eu
+          . gen/unit.env
+          sudo apt-get install -y -q b3sum > /dev/null
+          # The content address of the model's own text, before anything is added to this copy.
+          cat "model/$UNIT_MODEL_PROJECT"/src/*.lex.tex | b3sum | cut -d' ' -f1 > model.kappa
+          if [ -n "$UNIT_ASSUMES" ]; then
+            curl -sSfL --retry 5 "https://raw.githubusercontent.com/torvalds/linux/${{ inputs.linux_commit }}/$UNIT_UPSTREAM" -o upstream.c
+            python3 repo/vv/kernel/kit/unit.py assume repo/vv/kernel/units "$UNIT" upstream.c "model/$UNIT_MODEL_PROJECT/src"
+            rm upstream.c
+          else
+            echo "this unit's model states no assumptions about the kernel's file"
+          fi
       - name: Check, verify and project
         run: |
           set -eu
@@ -170,6 +189,7 @@ jobs:
           lib="$bundle/packages/rust-core/$UNIT_PACKAGE/src/lib.rs"
           mkdir -p "$GITHUB_WORKSPACE/projected"
           cp "$lib" "$GITHUB_WORKSPACE/projected/$UNIT_PACKAGE.rs"
+          cp "$GITHUB_WORKSPACE/model.kappa" "$GITHUB_WORKSPACE/projected/model.kappa"
           cp "$bundle/result.json" "$GITHUB_WORKSPACE/projected/result.json"
           cp lexlean.lock "$GITHUB_WORKSPACE/projected/lexlean.lock"
           sha256sum "$GITHUB_WORKSPACE/projected/"*
@@ -267,6 +287,7 @@ jobs:
           cp "$module" ../unit-out/rebuilt.ko
           # Kept to be measured: the kernel's own object for the upstream file.
           mkdir -p ../facts/model && cp "${UNIT_UPSTREAM%.c}.o" ../facts/original.o
+          b3sum < "$UNIT_UPSTREAM" | cut -d' ' -f1 > ../facts/source.kernel
           # The same source as other code: optimised less and without inlining. It answers the
           # same and takes a different number of instructions, which is what the harness's
           # normalisation has to hide.
@@ -286,6 +307,7 @@ jobs:
           PY
           make LLVM=1 LOCALVERSION= "$module" $UNIT_NEEDS
           cp "$module" ../unit-out/defect.ko
+          b3sum < "$UNIT_UPSTREAM" | cut -d' ' -f1 > ../facts/source.defect
           cp /tmp/upstream.kept "$UNIT_UPSTREAM"
       - name: The unit's caller, where nothing in the machine calls it
         run: |
@@ -445,6 +467,15 @@ jobs:
           # the initrd before the run can hold its clocks, and a longer file would cost it time.
           ls -l "initrd/m/$UNIT_OBJECT.ko"
           test "$(stat -c %s "initrd/m/$UNIT_OBJECT.ko")" -le "$UNIT_PAD"
+          # The unit's content addresses, before its file is made the one length: the file without
+          # what a debugger reads, and the code in it. Addresses are hashes; no built byte leaves.
+          strip --strip-debug -o addressed.ko "initrd/m/$UNIT_OBJECT.ko"
+          objcopy -O binary --only-section='.text*' addressed.ko addressed.text
+          {
+            echo "unit object $(b3sum < addressed.ko | cut -d' ' -f1)"
+            echo "unit code $(b3sum < addressed.text | cut -d' ' -f1)"
+          } > "${{ matrix.run }}.addresses"
+          rm addressed.ko addressed.text
           truncate -s "$UNIT_PAD" "initrd/m/$UNIT_OBJECT.ko"
           # The load order is the native monitor's own list (crates/hologram-hv/src/boot.rs, MODULES).
           # One unit has another file name in this release: crc32c_generic is crc32c-cryptoapi.
@@ -462,6 +493,8 @@ jobs:
           sudo chown -R 0:0 initrd
           (cd initrd && find . | LC_ALL=C sort | sudo cpio --quiet -o -H newc --reproducible) > initrd.cpio
           b3sum initrd.cpio "initrd/m/$UNIT_OBJECT.ko"
+          echo "initrd $(b3sum < initrd.cpio | cut -d' ' -f1)" >> "${{ matrix.run }}.addresses"
+          cat "${{ matrix.run }}.addresses"
       - name: Run
         run: |
           set -eu
@@ -496,6 +529,7 @@ jobs:
             ${{ matrix.run }}.blocks
             ${{ matrix.run }}.calls
             ${{ matrix.run }}.coverage
+            ${{ matrix.run }}.addresses
 
   verdict:
     name: Does the unit match its model
@@ -625,6 +659,15 @@ jobs:
           name: facts-${{ inputs.unit }}
           path: facts
       # One row a unit: how complete, how lean, how fast, how safe.
+      - name: Content addresses, a leg and a stage
+        if: always()
+        run: |
+          set -eu
+          sudo apt-get install -y -q b3sum > /dev/null
+          status=0
+          python3 repo/vv/kernel/kit/unit.py addresses repo/vv/kernel/units "$UNIT" runs projected facts/facts.json addresses.json > addresses.md || status=$?
+          cat addresses.md | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - name: The unit's row
         run: |
           set -eu
