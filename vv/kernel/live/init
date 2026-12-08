@@ -6,11 +6,10 @@
 /bin/busybox mount -t sysfs sysfs /sys
 /bin/busybox mount -t devtmpfs dev /dev
 /bin/busybox --install -s /bin
-exec < /dev/console > /dev/console 2>&1
+exec < /dev/ttyS0 > /dev/ttyS0 2>&1
 stty -echo
 echo LIVE-READY
 # The shell reads the console through a pipe, so it is not a person's shell: no prompt, no line editing.
-# What the console received is shown as it arrives, and the serial line's interrupt count once.
-(sleep 10; echo LIVE-INTERRUPTS; grep -i -e ttyS -e ' 4:' /proc/interrupts; stty -a) &
-cat | tee /dev/console | sh
+# What the serial line received is shown as it arrives.
+cat | tee /dev/ttyS0 | sh
 while :; do sleep 1000; done

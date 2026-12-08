@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import select
 import socket
 import subprocess
 import sys
@@ -53,6 +54,27 @@ def digest(path):
     return hashlib.sha256(data).hexdigest(), blake, len(data)
 
 
+class Pipes:
+    """QEMU's serial line on its own standard input and output, with a socket's three calls."""
+
+    def __init__(self, process):
+        self.process = process
+        self.left = None
+
+    def settimeout(self, seconds):
+        self.left = seconds
+
+    def sendall(self, data):
+        self.process.stdin.write(data)
+        self.process.stdin.flush()
+
+    def recv(self, size):
+        ready, _, _ = select.select([self.process.stdout], [], [], self.left)
+        if not ready:
+            raise socket.timeout()
+        return os.read(self.process.stdout.fileno(), size)
+
+
 class Guest:
     count = 0
 
@@ -64,13 +86,13 @@ class Guest:
         arguments = ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "512", "-display", "none", "-no-reboot",
                      "-kernel", "oracle/vmlinux", "-initrd", "live.cpio",
                      "-append", "console=ttyS0 rdinit=/init nokaslr nmi_watchdog=0",
-                     "-serial", f"unix:{self.serial_path},server=on,wait=off",
+                     "-serial", "stdio",
                      "-monitor", f"unix:{self.monitor_path},server=on,wait=off"]
         if incoming:
             arguments += ["-incoming", f"exec:cat {incoming}"]
         self.began = time.monotonic()
-        self.process = subprocess.Popen(arguments, cwd=ROOT)
-        self.serial = self.connect(self.serial_path)
+        self.process = subprocess.Popen(arguments, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+        self.serial = Pipes(self.process)
         self.monitor = self.connect(self.monitor_path)
         self.text = b""
         self.asked = 0
