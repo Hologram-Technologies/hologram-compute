@@ -39,7 +39,7 @@ env:
   DEBIAN_SNAPSHOT: 20261201T000000Z
   # The model that states the configuration, and the prism-code that reads it.
   MODEL_REPOSITORY: ${{ github.repository_owner }}/holo-linux
-  MODEL_REF: phase1/alpine-base
+  MODEL_REF: phase1/crc16-parity
   PRISM_CODE: "0.11.14"
   # Raise when the build steps below change: what is built is kept under a name made of its inputs.
   ORACLE_RECIPE: "7"
