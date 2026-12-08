@@ -438,12 +438,14 @@ jobs:
           cp ../unit/crc16_model.o lib/crc/crc16_model.o_shipped
           # The unit's object is shipped, not compiled here. This release names a unit by its
           # sources, read from a command file beside each object, so the object's is written:
-          # the boundary and the projected model, both placed where it says.
-          cp ../unit/boundary.rs ../unit/crc16_model.rs lib/crc/
+          # the boundary and the projected model, both placed where it says, under names the
+          # kernel's build has no rule to compile (it would compile a crc16_model.rs itself).
+          cp ../unit/boundary.rs lib/crc/crc16_unit_boundary.rs.txt
+          cp ../unit/crc16_model.rs lib/crc/crc16_unit_model.rs.txt
           {
-            echo 'source_lib/crc/crc16_model.o := lib/crc/boundary.rs'
+            echo 'source_lib/crc/crc16_model.o := lib/crc/crc16_unit_boundary.rs.txt'
             echo 'deps_lib/crc/crc16_model.o := \'
-            echo '  lib/crc/crc16_model.rs \'
+            echo '  lib/crc/crc16_unit_model.rs.txt \'
           } > lib/crc/.crc16_model.o.cmd
           cat lib/crc/.crc16_model.o.cmd
           test "$(grep -c '^obj-$(CONFIG_CRC16)[[:space:]]*+= crc16.o' lib/crc/Makefile)" = 1
