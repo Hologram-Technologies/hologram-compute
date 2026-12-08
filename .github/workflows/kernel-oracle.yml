@@ -501,9 +501,34 @@ jobs:
           name: root-packages
           path: root/packages.txt
 
+  harness:
+    name: The lockstep harness, built once
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      # Named by what it is built from: the lock file and every source file of the workspace.
+      - uses: actions/cache@v4
+        id: harness
+        with:
+          path: harness/lockstep
+          key: harness-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain*', 'crates/**', 'spaces/**') }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.harness.outputs.cache-hit != 'true'
+      - name: Build
+        if: steps.harness.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          cargo build --release -p holospaces --example lockstep
+          mkdir -p harness && cp target/release/examples/lockstep harness/lockstep
+      - run: sha256sum harness/lockstep
+      - uses: actions/upload-artifact@v4
+        with:
+          name: harness
+          path: harness/lockstep
+
   lockstep:
     name: Lockstep run (${{ matrix.run }})
-    needs: [build, root, unit]
+    needs: [build, root, unit, harness]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.root.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -559,9 +584,11 @@ jobs:
             root/packages.txt
           key: alpine-root-${{ env.ALPINE_VERSION }}-${{ env.ALPINE_MINIROOTFS_SHA256 }}-${{ hashFiles('vv/kernel/alpine/root.sh') }}
           fail-on-cache-miss: true
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build the harness
-        run: cargo build --release -p holospaces --example lockstep
+      - uses: actions/download-artifact@v4
+        with:
+          name: harness
+          path: target/release/examples
+      - run: chmod +x target/release/examples/lockstep && sha256sum target/release/examples/lockstep
       - name: The first program's shell, from Debian's snapshot
         run: |
           set -eu
@@ -680,7 +707,7 @@ jobs:
 
   beside:
     name: Debian's own kernel on the same machine
-    needs: build
+    needs: [build, harness]
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -717,9 +744,11 @@ jobs:
           sudo env SNAPSHOT="$DEBIAN_SNAPSHOT" sh shell-repo/shell/machine/debian/root.sh "$PWD/root"
           sudo chown -R "$(id -u)" root
           zstd -q -T0 root/disk.img -o root/disk.img.zst
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build the harness
-        run: cargo build --release -p holospaces --example lockstep
+      - uses: actions/download-artifact@v4
+        with:
+          name: harness
+          path: target/release/examples
+      - run: chmod +x target/release/examples/lockstep && sha256sum target/release/examples/lockstep
       # Debian's kernel as Debian ships it, with Debian's own initrd, on the machine the oracle
       # runs on: so that time to a finished boot and memory in use are read on one machine.
       - name: Run
