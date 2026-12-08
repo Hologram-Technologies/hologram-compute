@@ -308,8 +308,14 @@ jobs:
           cd linux
           module="$UNIT_DIR/$UNIT_OBJECT.ko"
           # The kernel's own source for the unit gives way to the unit's boundary.
-          rm "$UNIT_UPSTREAM"
-          cp "../gen/${UNIT_IDENT}_glue.c" "$UNIT_DIR/${UNIT_IDENT}_glue.c"
+          if [ -n "$UNIT_INSIDE" ]; then
+            # One function of the kernel's own source gives way. In this copy of the tree its
+            # definition is taken out and its declaration left; the unit's object answers it.
+            python3 ../repo/vv/kernel/kit/unit.py take "$UNIT_UPSTREAM" "$UNIT_REPLACE" "$UNIT_REPLACE_WITH"
+          else
+            rm "$UNIT_UPSTREAM"
+            cp "../gen/${UNIT_IDENT}_glue.c" "$UNIT_DIR/${UNIT_IDENT}_glue.c"
+          fi
           if [ -n "$UNIT_TABLE" ]; then cp "../unit/${UNIT_IDENT}_table.h" "$UNIT_DIR/${UNIT_IDENT}_table.h"; fi
           cp "../unit/$UNIT_PACKAGE.o" "$UNIT_DIR/$UNIT_PACKAGE.o_shipped"
           # The unit's object is shipped, not compiled here. This release names a unit by its
@@ -324,7 +330,11 @@ jobs:
             echo "  $UNIT_DIR/${UNIT_IDENT}_unit_model.rs.txt \\"
           } > "$UNIT_DIR/.$UNIT_PACKAGE.o.cmd"
           cat "$UNIT_DIR/.$UNIT_PACKAGE.o.cmd"
-          printf '%s\n' "$UNIT_OBJECT-y := ${UNIT_IDENT}_glue.o $UNIT_PACKAGE.o" >> "$UNIT_DIR/Makefile"
+          if [ -n "$UNIT_INSIDE" ]; then
+            echo "$UNIT_OBJECT-y += $UNIT_PACKAGE.o" >> "$UNIT_DIR/Makefile"
+          else
+            printf '%s\n' "$UNIT_OBJECT-y := ${UNIT_IDENT}_glue.o $UNIT_PACKAGE.o" >> "$UNIT_DIR/Makefile"
+          fi
           make LLVM=1 LOCALVERSION= "$module"
           cp "$module" ../unit-out/model.ko
           cd ..
@@ -423,8 +433,8 @@ jobs:
           # The watched unit's file is the same length whatever was built: the kernel unpacks
           # the initrd before the run can hold its clocks, and a longer file would cost it time.
           ls -l "initrd/m/$UNIT_OBJECT.ko"
-          test "$(stat -c %s "initrd/m/$UNIT_OBJECT.ko")" -le 262144
-          truncate -s 262144 "initrd/m/$UNIT_OBJECT.ko"
+          test "$(stat -c %s "initrd/m/$UNIT_OBJECT.ko")" -le "$UNIT_PAD"
+          truncate -s "$UNIT_PAD" "initrd/m/$UNIT_OBJECT.ko"
           # The load order is the native monitor's own list (crates/hologram-hv/src/boot.rs, MODULES).
           # One unit has another file name in this release: crc32c_generic is crc32c-cryptoapi.
           sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
@@ -449,7 +459,7 @@ jobs:
           target/release/examples/lockstep \
             --kernel oracle/vmlinux --initrd initrd.cpio --disk disk.img --ram-mib 1024 \
             --cmdline "console=ttyS0 root=/dev/vda rw rdinit=/init nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0 init_on_free=1 systemd.default_device_timeout_sec=600 systemd.default_timeout_start_sec=600" \
-            --budget "${{ matrix.exercise == 'fails' && '14000000000' || '60000000000' }}" --script gen/exercise.script --out "${{ matrix.run }}" || status=$?
+            --budget "${{ matrix.exercise == 'fails' && '14000000000' || '60000000000' }}" ${UNIT_RECORD:+--record "$UNIT_RECORD"} --script gen/exercise.script --out "${{ matrix.run }}" || status=$?
           echo "--- what the first program said"
           grep -a 'UNIT-\|insmod' "${{ matrix.run }}.console" | head -40 || true
           echo "--- the last of the console"
@@ -574,21 +584,24 @@ jobs:
               values = {}
               for line in open(f"runs/{run}.trace"):
                   words = line.split()
-                  if words and words[0] in ("unit-instructions", "unit-calls", "instructions"):
+                  if words and words[0] in ("unit-instructions", "unit-call-instructions", "unit-calls", "instructions"):
                       values[words[0]] = int(words[1])
+              # Where the unit is one function inside a module, the count is of the instructions
+              # the module ran inside the recorded calls, not of everything the module ran.
+              values["cost"] = values.get("unit-call-instructions") or values["unit-instructions"]
               return values
           said = dict(line.rstrip("\n").split("=", 1) for line in open("lockstep.txt"))
           unit = os.environ["UNIT"]
           rows = [("the kernel's own", "baseline-1"), ("the same source as other code (-O1)", "othercode"), ("built from the LexLean model", "model")]
           base = read("baseline-1")
-          own = base["unit-instructions"] / base["unit-calls"]
+          own = base["cost"] / base["unit-calls"]
           print(f"### {unit}: matches its model by test, not proof\n")
-          print("| The unit | Calls | Instructions inside the unit | A call | Against the kernel's own |")
+          print("| The unit | Calls | Instructions inside the unit's calls | A call | Against the kernel's own |")
           print("|---|---|---|---|---|")
           for label, run in rows:
               v = read(run)
-              each = v["unit-instructions"] / v["unit-calls"]
-              print(f"| {label} | {v['unit-calls']:,} | {v['unit-instructions']:,} | {each:,.0f} | {each / own:.2f} |")
+              each = v["cost"] / v["unit-calls"]
+              print(f"| {label} | {v['unit-calls']:,} | {v['cost']:,} | {each:,.0f} | {each / own:.2f} |")
           print()
           print(f"- Lockstep, the whole machine: the kernel's own unit twice, `{said['twice']}`; compiled again, `{said['rebuilt']}`; with the planted defect, `{said['defect']}`.")
           for run in ("baseline", "othercode", "model"):

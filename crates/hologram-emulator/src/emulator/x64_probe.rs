@@ -20,7 +20,7 @@
 //! of its instructions ran. A call is a test vector; an instruction that never
 //! ran is code no run has said anything about.
 
-use super::{BlkRecord, Cpu, RAX, RDI, RDX, RSI, RSP};
+use super::{BlkRecord, Cpu, RAX, RCX, RDI, RDX, RSI, RSP};
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
@@ -38,6 +38,29 @@ pub struct UnitCall {
     pub data: Vec<u8>,
     /// The value returned in `rax`; `None` while the call has not returned.
     pub ret: Option<u64>,
+    /// Where a recorded structure is (the argument asked for), or 0.
+    pub record_at: u64,
+    /// The structure at that argument when the call was entered; empty where
+    /// none is asked for or that memory was not mapped.
+    pub record: Vec<u8>,
+    /// The bytes a pointer inside that structure points at, when asked for.
+    pub pointed: Vec<u8>,
+    /// The same structure when the call returned.
+    pub record_after: Vec<u8>,
+}
+
+/// A structure to record with each call: which integer argument points at it
+/// (0 to 3: `rdi`, `rsi`, `rdx`, `rcx`), how many bytes it is, and, where one
+/// of its fields is a pointer to follow, that field's offset and how many
+/// bytes to read there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnitRecord {
+    pub argument: usize,
+    pub size: usize,
+    pub pointer: Option<(usize, usize)>,
+    /// Whether the length (the third argument) is a 32-bit number, whose
+    /// upper half of the register says nothing.
+    pub short_length: bool,
 }
 
 /// What a machine is asked to watch: see the module's own words.
@@ -51,6 +74,9 @@ pub(super) struct UnitProbe {
     calls: Vec<UnitCall>,
     covered: BTreeSet<u64>,
     steps: u64,
+    /// Instructions of the unit run while a recorded call was open.
+    call_steps: u64,
+    record: Option<UnitRecord>,
 }
 
 impl Cpu {
@@ -66,9 +92,25 @@ impl Cpu {
             data_limit,
             open: Vec::new(),
             calls: Vec::new(),
+            call_steps: 0,
+            record: None,
             covered: BTreeSet::new(),
             steps: 0,
         }));
+    }
+
+    /// Ask the probe to record a structure with each call (see [`UnitRecord`]).
+    /// Call after [`Cpu::probe_unit`].
+    pub fn probe_record(&mut self, record: UnitRecord) {
+        if let Some(p) = self.probe.as_mut() {
+            p.record = Some(record);
+        }
+    }
+
+    /// How many instructions the probed unit ran inside its recorded calls.
+    #[must_use]
+    pub fn unit_call_steps(&self) -> u64 {
+        self.probe.as_ref().map_or(0, |p| p.call_steps)
     }
 
     /// The calls into the probed unit, in order.
@@ -153,12 +195,19 @@ impl Cpu {
         if let Some(&(call, ret, rsp)) = p.open.last() {
             if rip == ret && self.r[RSP] == rsp.wrapping_add(8) {
                 p.calls[call].ret = Some(self.r[RAX]);
+                if let Some(record) = p.record {
+                    let at = p.calls[call].record_at;
+                    p.calls[call].record_after = self.probe_read(at, record.size).unwrap_or_default();
+                }
                 p.open.pop();
             }
         }
         let inside = p.text.contains(&rip);
         if inside {
             p.steps += 1;
+            if !p.open.is_empty() || p.entries.contains(&rip) {
+                p.call_steps += 1;
+            }
             p.covered.insert(rip - p.text.start);
             if p.entries.contains(&rip) {
                 let rsp = self.r[RSP];
@@ -167,14 +216,38 @@ impl Cpu {
                     a.copy_from_slice(&b);
                     u64::from_le_bytes(a)
                 });
-                let want = (self.r[RDX] as usize).min(p.data_limit);
+                let length = if p.record.is_some_and(|r| r.short_length) {
+                    self.r[RDX] & 0xffff_ffff
+                } else {
+                    self.r[RDX]
+                };
+                let want = (length as usize).min(p.data_limit);
                 let data = self.probe_read(self.r[RSI], want).unwrap_or_default();
+                let (mut record_at, mut recorded, mut pointed) = (0u64, Vec::new(), Vec::new());
+                if let Some(record) = p.record {
+                    record_at = [self.r[RDI], self.r[RSI], self.r[RDX], self.r[RCX]][record.argument];
+                    recorded = self.probe_read(record_at, record.size).unwrap_or_default();
+                    if let Some((offset, len)) = record.pointer {
+                        if recorded.len() >= offset + 8 {
+                            let mut a = [0u8; 8];
+                            a.copy_from_slice(&recorded[offset..offset + 8]);
+                            let to = u64::from_le_bytes(a);
+                            if to != 0 {
+                                pointed = self.probe_read(to, len).unwrap_or_default();
+                            }
+                        }
+                    }
+                }
                 p.open.push((p.calls.len(), ret, rsp));
                 p.calls.push(UnitCall {
                     entry: rip,
                     args: [self.r[RDI], self.r[RSI], self.r[RDX]],
                     data,
                     ret: None,
+                    record_at,
+                    record: recorded,
+                    pointed,
+                    record_after: Vec::new(),
                 });
             }
         }

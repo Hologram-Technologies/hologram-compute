@@ -47,8 +47,16 @@ def load(units, name):
     if len(exports) != 1:
         fail(f"{path}: one entry is replayed today; {len(exports)} are stated")
     for export in exports:
+        if export.get("shape") == "half-md4-transform":
+            for key in ("symbol", "c"):
+                if key not in export:
+                    fail(f"{path}: an entry does not state `{key}`")
+            for key in ("module", "replace", "probe"):
+                if key not in unit:
+                    fail(f"{path}: a function inside a module states `{key}`")
+            continue
         if export.get("shape") != "fold":
-            fail(f"{path}: {export.get('symbol')}: the only shape written today is `fold`")
+            fail(f"{path}: {export.get('symbol')}: the shapes written today are `fold` and `half-md4-transform`")
         for key in ("symbol", "c", "value", "byte"):
             if key not in export:
                 fail(f"{path}: an entry does not state `{key}`")
@@ -79,9 +87,16 @@ def values(unit):
         "UNIT_IDENT": ident,
         "UNIT_UPSTREAM": upstream,
         "UNIT_DIR": os.path.dirname(upstream),
-        "UNIT_OBJECT": os.path.splitext(os.path.basename(upstream))[0],
+        # A unit is a whole module's one source file, or one function inside a module of many.
+        "UNIT_OBJECT": unit.get("module") or os.path.splitext(os.path.basename(upstream))[0],
+        "UNIT_INSIDE": "1" if unit.get("module") else "",
+        "UNIT_REPLACE": unit.get("replace", {}).get("function", ""),
+        "UNIT_REPLACE_WITH": unit.get("replace", {}).get("declaration", ""),
+        "UNIT_RECORD": unit.get("probe", {}).get("record", ""),
+        # The watched unit's file is given one length in every run.
+        "UNIT_PAD": unit.get("pad", 262144),
         "UNIT_CONFIG": unit["config"],
-        "UNIT_ENTRIES": " ".join(e["symbol"] for e in unit["export"]),
+        "UNIT_ENTRIES": unit["probe"]["entry"] if "probe" in unit else " ".join(e["symbol"] for e in unit["export"]),
         "UNIT_MODEL_REPOSITORY": unit["model"]["repository"],
         "UNIT_MODEL_REF": unit["model"]["ref"],
         "UNIT_MODEL_PROJECT": unit["model"]["project"],
@@ -443,11 +458,224 @@ def fill(template, pairs):
     return template
 
 
+TRANSFORM = '''//! The boundary of the @NAME@ unit: the only code between the kernel and the
+//! unit's model. `model` is the file LexLean projected from holo-linux's
+//! `@PROJECT@` (no_std, unsafe code forbidden); nothing in it is written by
+//! hand. This file turns the kernel's call, two pointers to words, into the
+//! values the model's transform is given, two words to a value, and writes
+//! its answers back.
+#![no_std]
+
+#[allow(dead_code, unused_attributes, unused_imports, clippy::all)]
+#[path = "@IDENT@_model.rs"]
+mod model;
+
+/// What the model's transform answers: its value, or its value inside a result.
+trait Answer {
+    fn answer(self) -> u64;
+}
+
+impl Answer for u64 {
+    fn answer(self) -> u64 {
+        self
+    }
+}
+
+impl<E> Answer for Result<u64, E> {
+    fn answer(self) -> u64 {
+        match self {
+            Ok(value) => value,
+            // The model's transform declares no way to fail. Were it to fail, the
+            // unit stops here: it never answers a value the model did not give.
+            Err(_) => loop {},
+        }
+    }
+}
+
+fn pack(upper: u32, lower: u32) -> u64 {
+    (u64::from(upper) << 32) | u64::from(lower)
+}
+
+/// `@C@`, as `@UPSTREAM@` calls it.
+///
+/// # Safety
+/// The kernel's contract: `state` points at four words, `input` at eight.
+#[no_mangle]
+pub unsafe extern "C" fn @SYMBOL@(state: *mut u32, input: *const u32) -> u32 {
+    let s = unsafe { core::slice::from_raw_parts_mut(state, 4) };
+    let w = unsafe { core::slice::from_raw_parts(input, 8) };
+    let (ab, cd) = (pack(s[0], s[1]), pack(s[2], s[3]));
+    let (w01, w23, w45, w67) = (pack(w[0], w[1]), pack(w[2], w[3]), pack(w[4], w[5]), pack(w[6], w[7]));
+    let first = model::run(0, ab, cd, w01, w23, w45, w67).answer();
+    let second = model::run(1, ab, cd, w01, w23, w45, w67).answer();
+    s[0] = (first >> 32) as u32;
+    s[1] = first as u32;
+    s[2] = (second >> 32) as u32;
+    s[3] = second as u32;
+    s[1]
+}
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    loop {}
+}
+'''
+
+DIRHASH = '''//! Replays a run's recorded calls of `@ENTRY@` against the @NAME@ unit's projected model.
+//! Written by the unit kit; nothing here is kernel code.
+//!
+//! A line of the calls file is one call: the entry, three arguments, the name's bytes, the
+//! return value, the caller's structure before the call (hash, minor hash, hash version, a
+//! pointer to the seed), the four words of seed it points at, and the structure after.
+//! For the two half-MD4 versions of the directory hash (1 signed, 4 unsigned) this program
+//! computes the hash again: it packs the name into words, 32 bytes a block, and gives each
+//! block to the model's transform. The packing and the last steps are written here, by the
+//! kit; the transform is the model's. Calls of other versions are counted and not judged.
+#[allow(dead_code, unused_attributes, unused_imports, clippy::all)]
+#[path = "@IDENT@_model.rs"]
+mod model;
+
+trait Answer {
+    fn answer(self) -> u64;
+}
+
+impl Answer for u64 {
+    fn answer(self) -> u64 {
+        self
+    }
+}
+
+impl<E: std::fmt::Debug> Answer for Result<u64, E> {
+    fn answer(self) -> u64 {
+        self.expect("the model's transform declares no way to fail")
+    }
+}
+
+fn pack(upper: u32, lower: u32) -> u64 {
+    (u64::from(upper) << 32) | u64::from(lower)
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    if text == "-" {
+        return Vec::new();
+    }
+    (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).expect("hexadecimal")).collect()
+}
+
+fn word(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+/// Up to 32 bytes of the name as eight words, highest byte first, the rest filled with the
+/// name's remaining length repeated. `signed` reads a byte above 127 as a negative number.
+fn words(name: &[u8], signed: bool) -> [u32; 8] {
+    let left = name.len() as u32;
+    let fill = left | (left << 8) | (left << 16) | (left << 24);
+    let taken = &name[..name.len().min(32)];
+    let mut out = [fill; 8];
+    for (i, chunk) in taken.chunks(4).enumerate() {
+        let mut value = if chunk.len() == 4 { 0 } else { fill };
+        for &byte in chunk {
+            let number = if signed { byte as i8 as i32 as u32 } else { u32::from(byte) };
+            value = number.wrapping_add(value << 8);
+        }
+        out[i] = value;
+    }
+    out
+}
+
+fn hash(name: &[u8], seed: [u32; 4], signed: bool) -> (u32, u32) {
+    let mut s = seed;
+    let mut rest = name;
+    while !rest.is_empty() {
+        let w = words(rest, signed);
+        let (ab, cd) = (pack(s[0], s[1]), pack(s[2], s[3]));
+        let (w01, w23, w45, w67) = (pack(w[0], w[1]), pack(w[2], w[3]), pack(w[4], w[5]), pack(w[6], w[7]));
+        let first = model::run(0, ab, cd, w01, w23, w45, w67).answer();
+        let second = model::run(1, ab, cd, w01, w23, w45, w67).answer();
+        s = [(first >> 32) as u32, first as u32, (second >> 32) as u32, second as u32];
+        rest = &rest[rest.len().min(32)..];
+    }
+    // The lowest bit is not part of a hash, and one value is kept for the end of a directory.
+    let mut major = s[1] & !1;
+    if major == 0x7fff_ffffu32 << 1 {
+        major = (0x7fff_ffffu32 - 1) << 1;
+    }
+    (major, s[2])
+}
+
+fn main() {
+    let path = std::env::args().nth(1).expect("usage: vectors CALLS");
+    let text = std::fs::read_to_string(&path).expect("the calls file");
+    let (mut agree, mut differ, mut partial, mut other) = (0u64, 0u64, 0u64, 0u64);
+    let mut distinct = std::collections::BTreeSet::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split(' ').collect();
+        assert!(f.len() == 9, "a call is nine words: {line}");
+        let length = (u64::from_str_radix(f[3], 16).expect("length") & 0xffff_ffff) as usize;
+        let name = unhex(f[4]);
+        let (before, seed, after) = (unhex(f[6]), unhex(f[7]), unhex(f[8]));
+        if f[5] == "-" || before.len() < 12 || after.len() < 8 || name.len() < length {
+            partial += 1;
+            continue;
+        }
+        let version = word(&before, 8);
+        if version != 1 && version != 4 {
+            other += 1;
+            continue;
+        }
+        if f[5] != "0" {
+            partial += 1;
+            continue;
+        }
+        let mut start = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
+        if seed.len() == 16 && seed.iter().any(|&b| b != 0) {
+            start = [word(&seed, 0), word(&seed, 4), word(&seed, 8), word(&seed, 12)];
+        }
+        let name = &name[..length];
+        let (major, minor) = hash(name, start, version == 1);
+        let (got_major, got_minor) = (word(&after, 0), word(&after, 4));
+        if (major, minor) == (got_major, got_minor) {
+            agree += 1;
+        } else {
+            if differ < 5 {
+                println!("differs: @ENTRY@ of {:?} (version {version}) wrote {got_major:#010x} {got_minor:#010x}, the model gives {major:#010x} {minor:#010x}", String::from_utf8_lossy(name));
+            }
+            differ += 1;
+        }
+        distinct.insert((name.to_vec(), start, version));
+    }
+    println!(
+        "{path}: {agree} calls agree with the model, {differ} differ, {partial} not recorded whole, {other} of another hash version; {} distinct inputs",
+        distinct.len()
+    );
+    if differ != 0 {
+        std::process::exit(1);
+    }
+    if agree == 0 {
+        std::process::exit(2);
+    }
+}
+'''
+
+
 def generate(units, name, out):
     unit = load(units, name)
     env = values(unit)
     export = unit["export"][0]
     table = unit.get("table")
+    if export["shape"] == "half-md4-transform":
+        pairs = {"NAME": name, "IDENT": env["UNIT_IDENT"], "PROJECT": unit["model"]["project"], "SYMBOL": export["symbol"],
+                 "C": export["c"], "UPSTREAM": unit["upstream"], "ENTRY": unit["probe"]["entry"]}
+        script = os.path.normpath(os.path.join(units, name, unit["workload"]["script"]))
+        with open(script, encoding="utf-8") as handle:
+            files = {"boundary.rs": fill(TRANSFORM, pairs), "vectors.rs": fill(DIRHASH, pairs), "exercise.script": handle.read()}
+        files["unit.env"] = "".join(f"{key}={shlex.quote(str(val))}\n" for key, val in env.items())
+        os.makedirs(out, exist_ok=True)
+        for file, text in files.items():
+            with open(os.path.join(out, file), "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
+        return files
     value, byte = export["value"], export["byte"]
     pairs = {
         "NAME": name,
@@ -491,8 +719,25 @@ def generate(units, name, out):
     return files
 
 
+def take(path, function, declaration):
+    """Take one function's definition out of a C file and leave its declaration."""
+    with open(path, encoding="utf-8") as handle:
+        lines = handle.read().split("\n")
+    starts = [i for i, line in enumerate(lines) if re.match(r"static .*\b" + re.escape(function) + r"\(", line)]
+    if len(starts) != 1:
+        fail(f"{path}: {function} is defined {len(starts)} times as a static function")
+    start = starts[0]
+    end = next(i for i in range(start, len(lines)) if lines[i] == "}")
+    print(f"{path}: {function}: {end - start + 1} lines give way to its declaration")
+    lines[start:end + 1] = [declaration]
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("\n".join(lines))
+
+
 def main(argv):
-    if len(argv) == 3 and argv[1] == "list":
+    if len(argv) == 5 and argv[1] == "take":
+        take(argv[2], argv[3], argv[4])
+    elif len(argv) == 3 and argv[1] == "list":
         for name in sorted(os.listdir(argv[2])):
             if os.path.isfile(os.path.join(argv[2], name, "unit.toml")):
                 load(argv[2], name)
