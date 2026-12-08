@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 
 use hologram_space::piece::{blake3_digest, blake3_kappa};
@@ -65,6 +65,8 @@ pub struct PackStore {
     /// Pieces appended since open, kept so a later index load cannot miss them.
     recent: Mutex<Vec<([u8; 32], u64, u32)>>,
     pins: Mutex<HashSet<[u8; 32]>>,
+    /// Whether this store has taken the pack's writer lock (its first put does).
+    writer: AtomicBool,
     written: AtomicU64,
     read: AtomicU64,
 }
@@ -153,6 +155,7 @@ impl PackStore {
             index: RwLock::new(index),
             recent: Mutex::new(Vec::new()),
             pins: Mutex::new(HashSet::new()),
+            writer: AtomicBool::new(false),
             written: AtomicU64::new(0),
             read: AtomicU64::new(0),
         })
@@ -276,6 +279,22 @@ impl PackStore {
         // Another thread may have put it between the check and the lock.
         if let Some((off, _)) = self.locate(digest) {
             return Ok((off, false));
+        }
+        // A pack has one writer. Each store appends from where the pack ended when it was
+        // opened, so a second writer's index would name the wrong bytes: its pieces would be
+        // lost with no error until something read them. The first put takes the pack's lock
+        // for as long as this store is open, and every put holds the pack to the length this
+        // store left it at.
+        #[cfg(unix)]
+        if !self.writer.load(Ordering::Relaxed) {
+            g.0.try_lock()
+                .map_err(|_| StoreError::BackendFailure("another writer has this store"))?;
+            self.writer.store(true, Ordering::Relaxed);
+        }
+        if g.0.metadata().map_err(|e| io_err(&e))?.len() != g.1 {
+            return Err(StoreError::BackendFailure(
+                "this store was written by another since it was opened",
+            ));
         }
         let mut rec = Vec::with_capacity(HEADER as usize + bytes.len());
         rec.extend_from_slice(digest);
@@ -463,6 +482,37 @@ impl KappaStore for PackStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_writer_is_refused_and_nothing_of_the_first_is_lost() {
+        let dir = std::env::temp_dir().join(format!("hv-pack-two-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let first = PackStore::open(&dir).unwrap();
+        let second = PackStore::open(&dir).unwrap();
+        let page = b"the first writer's page";
+        let (off, _) = first
+            .put_hashed(blake3::hash(page).as_bytes(), page)
+            .unwrap();
+        // The second store opened before that put: it is refused, at once and by name.
+        assert!(matches!(
+            second.put("blake3", b"the second writer's page"),
+            Err(StoreError::BackendFailure(_))
+        ));
+        // So is one that opens afterwards, while the first is still open (the lock is Unix's).
+        #[cfg(unix)]
+        assert!(PackStore::open(&dir)
+            .unwrap()
+            .put("blake3", b"a third")
+            .is_err());
+        first.flush().unwrap();
+        drop(first);
+        drop(second);
+        // With the first closed the store has no writer: another may write, and reads both.
+        let later = PackStore::open(&dir).unwrap();
+        assert_eq!(later.get_at(off, page.len()).unwrap(), page);
+        later.put("blake3", b"a later writer's page").unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn put_get_flush_reopen_torn_tail_and_locator() {
