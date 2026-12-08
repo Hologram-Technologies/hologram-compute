@@ -229,7 +229,7 @@ Limits:
 - One runner, one measurement each. Nothing here is a figure for another
   processor.
 
-## A changed unit in a running guest: not measured (runs 48106594643 to 48140814684, 2026-12-08)
+## A changed unit in a running guest: not measured (runs 48106594643 to 48147206502, 2026-12-08)
 
 The job `live` and `vv/kernel/live/` are the real-time loop: a guest under KVM with a
 shell on its serial line, a driver on the host that edits the unit (the kernel's own
@@ -253,9 +253,21 @@ one loaded, and times each stage. It has not produced a time. What five runs sho
   configuration has neither `CONFIG_LIVEPATCH` nor `CONFIG_DYNAMIC_FTRACE`. It has
   `CONFIG_MODULE_UNLOAD` and `CONFIG_KEXEC`.
 
-Next to try, in this order: the guest's 9p share for files and commands instead of the
-serial line (the machine's own route; 9p's modules are among the 17), or QEMU's
-`microvm` machine.
+**The 9p route (run 48147206502), as the code now stands, fails one stage earlier.**
+Files and commands go through a directory the host and the guest share over 9p, on
+QEMU's `microvm` machine, because the machine's units carry virtio over MMIO and not
+over PCI. The guest loads `virtio_mmio`, `netfs`, `9pnet`, `9pnet_virtio` and `9p` from
+the oracle's own units. On `microvm` the oracle's `vmlinux` prints nothing on the serial
+line in 120 s: not one line of the kernel's own, where on the `pc` machine the same
+`vmlinux` booted to its first program. So the share was never reached and is untested.
+
+Ruled out: KVM in the container, the tree, LexLean in the job, the asking module's build
+(all work); the serial line's carrier on the host (socket and QEMU's own input and
+output behave the same); the guest's device name for the line. Not ruled out: why the
+guest reads nothing from its serial line on `pc`; why `microvm` shows no console at all
+(the `-nodefaults` argument, or something this configuration lacks for that machine).
+Not tried: the `pc` machine with a share over virtio-pci, which needs `virtio_pci`, not
+one of the oracle's kept units.
 
 ## What was found (2026-12-07)
 
