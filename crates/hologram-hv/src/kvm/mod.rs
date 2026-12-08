@@ -61,6 +61,14 @@ fn store_err<E: std::fmt::Debug>(what: &'static str) -> impl Fn(E) -> MachineErr
     move |e| MachineError::Store(format!("{what}: {e:?}"))
 }
 
+/// The length of the machine's volume, when it has one.
+fn volume_bytes(cfg: &Config) -> Result<Option<u64>, MachineError> {
+    cfg.volume
+        .as_ref()
+        .map(|path| std::fs::metadata(path).map(|m| m.len()).map_err(host("volume")))
+        .transpose()
+}
+
 /// Everything the exits touch.
 struct Bus {
     ram: Arc<GuestRam>,
@@ -737,6 +745,7 @@ impl KvmMachine {
             .map_err(|_| bad())?
             .restore(&mut r)
             .ok_or_else(bad)?;
+        let mut met = 0;
         for (i, t) in self.bus.transports.iter().enumerate() {
             // A machine that slept before it had a screen, a keyboard or a pointer has no
             // state for them, and its guest never met them: they stay as reset.
@@ -747,6 +756,31 @@ impl KvmMachine {
                 .map_err(|_| bad())?
                 .restore(&mut r)
                 .ok_or_else(bad)?;
+            met = i + 1;
+        }
+        // A volume is part of the machine that slept: its guest holds the disk's size and
+        // may hold it mounted. So a snapshot wakes with a volume only if it slept with one
+        // of the same length, and without one only if it slept without.
+        match volume_bytes(&self.cfg)? {
+            Some(now) => {
+                if met <= Slot::Volume as usize {
+                    return Err(MachineError::Boot(
+                        "this snapshot slept without a volume and wakes only without one".into(),
+                    ));
+                }
+                let then = r.u64().map_err(|_| bad())?;
+                if then != now {
+                    return Err(MachineError::Boot(format!(
+                        "this snapshot slept with a volume of {then} bytes; the one given has {now}"
+                    )));
+                }
+            }
+            None if !r.is_empty() => {
+                return Err(MachineError::Boot(
+                    "this snapshot slept with a volume and wakes only with one".into(),
+                ));
+            }
+            None => {}
         }
         Ok(())
     }
@@ -1216,6 +1250,9 @@ impl KvmMachine {
                     .map_err(|_| MachineError::Host("device".into()))?
                     .save(),
             );
+        }
+        if let Some(bytes) = volume_bytes(&self.cfg)? {
+            devices.extend_from_slice(&bytes.to_le_bytes());
         }
 
         let (base, tree, disk_bytes) = {
