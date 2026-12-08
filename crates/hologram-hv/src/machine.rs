@@ -32,6 +32,9 @@ pub struct Config {
     pub listeners: Listeners,
     /// The screen's size in pixels; `None` is a machine with no screen.
     pub display: Option<(u32, u32)>,
+    /// A seat on a link shared with the owner's other machines: the link's directory and the
+    /// seat's number (see `virtio::net::Link`). `None` is a machine on no link.
+    pub link: Option<(PathBuf, u8)>,
 }
 
 impl Default for Config {
@@ -45,6 +48,7 @@ impl Default for Config {
             echo_console: false,
             listeners: Listeners::default(),
             display: None,
+            link: None,
         }
     }
 }

@@ -41,6 +41,21 @@ pub mod hv_input;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_link_in.rs"]
+pub mod hv_link_in;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_link_out.rs"]
+pub mod hv_link_out;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_link_seat.rs"]
+pub mod hv_link_seat;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_listed.rs"]
 pub mod hv_listed;
 
@@ -68,6 +83,9 @@ mod tests {
             "hv_forward",
             "hv_grant",
             "hv_input",
+            "hv_link_in",
+            "hv_link_out",
+            "hv_link_seat",
             "hv_listed",
             "hv_next",
             "hv_screen",

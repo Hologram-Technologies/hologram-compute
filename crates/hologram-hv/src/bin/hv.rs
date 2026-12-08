@@ -4,7 +4,7 @@
 //! hv import --store DIR --vmlinuz F --agent F --modules DIR --disk F
 //! hv bench  --store DIR --base K [--mem MiB] [--cpus N] [--echo]
 //! hv wake   --store DIR --snapshot K --disk F [--echo]
-//! hv run    --store DIR --snapshot K --disk F --cmd CMD [--sleep]
+//! hv run    --store DIR --snapshot K --disk F --cmd CMD [--sleep] [--link DIR --seat N]
 //! hv screen --store DIR (--base K | --snapshot K --disk F) --screen WxH [--setup CMD]
 //!           [--png PREFIX] [--measure SECONDS] [--app CMD] [--forward PORT [--ssh KEYFILE]]
 //!           [--resize WxH] [--sleep]
@@ -23,6 +23,11 @@
 //! `run` wakes the snapshot, runs one command through the agent, prints what it wrote and exits
 //! with its code. The machine is then powered off and nothing is kept; with `--sleep` it sleeps
 //! instead and its new snapshot is printed, so what the command started is running at the next wake.
+//!
+//! `--link DIR --seat N`, on any command that starts a machine, gives it seat N (1 to 32) on the
+//! link kept in DIR: a wire shared with the other machines started with the same DIR, each a
+//! process of its own. The guest takes the seat's address and `10.0.3.N` on its one card; the
+//! NAT, the allow-list and the forwards are as before.
 
 use std::collections::HashMap;
 
@@ -88,6 +93,9 @@ fn main() {
             let (w, h) = v.split_once('x').expect("--screen WxH");
             (w.parse().expect("--screen"), h.parse().expect("--screen"))
         }),
+        link: a
+            .get("link")
+            .map(|d| (PathBuf::from(d), get("seat").parse().expect("--seat"))),
     };
     let fail = |e: hologram_hv::MachineError| -> ! {
         eprintln!("hv: {e}");

@@ -268,5 +268,38 @@ definition{
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }
+
+definition{name: linkNat, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: linkWire, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: linkDrop, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: hvLinkSeat,
+  parameters: [seat : Nat],
+  result: Bool,
+  body: ((0 <? seat) && (seat <? 33)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvLinkOut,
+  parameters: [joined : Nat, own : Nat, arp : Nat, subnet : Nat, gateway : Nat, group : Nat],
+  result: Nat,
+  body: (if (joined =? 0) then (linkNat) else (if (arp =? 0) then (if ((0 <? gateway) || (0 <? group)) then (linkNat) else (if (own =? 0) then (linkDrop) else (linkWire))) else (if (subnet =? 0) then (linkNat) else (if (own =? 0) then (linkDrop) else (linkWire))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvLinkIn,
+  parameters: [joined : Nat, mine : Nat, group : Nat, arp : Nat, subnet : Nat],
+  result: Bool,
+  body: ((0 <? joined) && ((0 <? mine) || ((0 <? group) && ((0 <? arp) && (0 <? subnet))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
 \end{semanticmodule}
 \end{lexlean}

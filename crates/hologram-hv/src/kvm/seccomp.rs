@@ -4,7 +4,8 @@
 //! thread (network and vsock) and the pager may make only the system calls their work needs. None
 //! may open a file, so a compromised device cannot reach the host's filesystem; only the device
 //! thread may use sockets, and only on descriptors the proxy opened for it or accepted from a
-//! forwarded port's listener (which it cannot open: it has neither `bind` nor `listen`). Name resolution runs on
+//! forwarded port's listener (which it cannot open: it has neither `bind` nor `listen`), and on a link's
+//! socket, bound before confinement (`virtio::net::Link::join`). Name resolution runs on
 //! a thread started before confinement (`virtio::net::PolicyEgress::new`), which resolves only
 //! names the model listed.
 //!
