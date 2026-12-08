@@ -42,7 +42,7 @@ env:
   MODEL_REF: phase1/alpine-base
   PRISM_CODE: "0.11.14"
   # Raise when the build steps below change: what is built is kept under a name made of its inputs.
-  ORACLE_RECIPE: "6"
+  ORACLE_RECIPE: "7"
   # k3s v1.37.3+k3s1: the script `k3s check-config` runs, by commit and by its bytes.
   K3S_COMMIT: 77c474604bef328a4fd421fd5161c9ab3acedf32
   K3S_CHECK_SHA256: 6bcb732ad5185b8e6589d38b2d21a67c677b45336e418dddba027283ebfea5d4
@@ -267,13 +267,14 @@ jobs:
           set -eu
           cd linux
           rm -rf .git
-          find . \( -name '*.o' -o -name '*.ko' -o -name '*.a' -o -name '*.mod.c' \) -not -path './scripts/*' -not -path './tools/*' -not -path './vmlinux.o' -delete
+          find . \( -name '*.o' -o -name '*.ko' -o -name '*.mod.c' \) -not -path './scripts/*' -not -path './tools/*' -not -path './vmlinux.o' -delete
           # Alpine's configuration gives every exported symbol a version, and a unit built later
           # reads the kernel's from vmlinux.o and the command files beside it; so that one object
-          # stays, without its debugging information.
+          # stays, without its debugging information. The archives stay too: they only list
+          # object names, and the build reads the list of the kernel's objects from them.
           llvm-strip --strip-debug vmlinux.o
-          ls -l vmlinux.o .vmlinux.objs Module.symvers
-          rm -f vmlinux vmlinux.a arch/x86/boot/bzImage arch/x86/boot/vmlinux.bin arch/x86/boot/compressed/vmlinux
+          ls -l vmlinux.o vmlinux.a lib/lib.a arch/x86/lib/lib.a .vmlinux.objs Module.symvers
+          rm -f vmlinux arch/x86/boot/bzImage arch/x86/boot/vmlinux.bin arch/x86/boot/compressed/vmlinux
           du -sh .
       - uses: actions/cache/save@v4
         if: matrix.leg == 'a' && steps.built.outputs.cache-hit != 'true'
