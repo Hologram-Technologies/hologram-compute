@@ -45,8 +45,9 @@ for unit in $(/bin/busybox cat /m/order); do
           have = 1
         } else {
           # The padding the compiler puts before a function carries the name of that function.
+          # A name that starts with .L is a label the compiler made inside a function.
           n = $3; sub(/^__(pfx|cfi)_/, "", n)
-          if (!(n in size)) { others += 0; other[others] = a; named[others] = $3; others++ }
+          if (!(n in size) && $3 !~ /^\.L/) { others += 0; other[others] = a; named[others] = $3; others++ }
         }
       }
       END {
