@@ -1,0 +1,14 @@
+#!/bin/busybox sh
+# The first program of a live machine: a shell on the console and nothing else. The host types
+# what to load. No unit is loaded here, so the machine as it stands is the moment before one is.
+/bin/busybox mkdir -p /proc /sys /dev /bin
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mount -t devtmpfs dev /dev
+/bin/busybox --install -s /bin
+exec < /dev/console > /dev/console 2>&1
+stty -echo
+echo LIVE-READY
+# The shell reads the console through a pipe, so it is not a person's shell: no prompt, no line editing.
+cat | sh
+while :; do sleep 1000; done

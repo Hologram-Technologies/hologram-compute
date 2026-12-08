@@ -938,6 +938,118 @@ jobs:
           name: cost
           path: cost.md
 
+  # The real-time loop: a changed crc16 unit answering in a running guest, each stage timed.
+  # First with no model in it (the kernel's own source edited on the host), then from an edit
+  # to the model. The guest runs under KVM on this runner's processor. Nothing built here is
+  # kept: the units exist inside the run, and only the times and the consoles are uploaded.
+  live:
+    name: A changed unit answering in a running guest
+    needs: [build, unit, configuration]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      image: debian:trixie-slim
+      options: --device /dev/kvm
+    steps:
+      - name: Debian's archive at one instant, the toolchain and the machine
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd tar curl qemu-system-x86 busybox-static
+          qemu-system-x86_64 --version | head -1
+          ls -l /dev/kvm
+          grep -m1 'model name' /proc/cpuinfo | tee processor.txt
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ env.MODEL_REPOSITORY }}
+          ref: ${{ env.MODEL_REF }}
+          path: model
+      - uses: actions/download-artifact@v4
+        with:
+          name: configuration
+          path: configuration
+      - uses: actions/cache/restore@v4
+        with:
+          path: linux
+          key: tree-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: oracle-a-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: unit-out
+          key: unit-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - name: Rust, by version
+        run: |
+          set -eu
+          curl -sSfL https://sh.rustup.rs -o rustup-init.sh
+          sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
+          "$HOME/.cargo/bin/rustc" --version
+      - name: The released LexLean, by name, and Lean's toolchain as the unit pins it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p lexlean-release && cd lexlean-release
+          curl -fsSL --retry 5 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$LEXLEAN_REPOSITORY/releases/tags/$LEXLEAN_TAG" > release.json
+          asset=$(python3 -c 'import json,os; print([a["id"] for a in json.load(open("release.json"))["assets"] if a["name"] == os.environ["LEXLEAN_BINARIES"]][0])')
+          curl -fsSL --retry 5 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" -o "$LEXLEAN_BINARIES" "https://api.github.com/repos/$LEXLEAN_REPOSITORY/releases/assets/$asset"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          tar -xzf "$LEXLEAN_BINARIES"
+          bin=$(find . -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          chmod +x "$bin"
+          mkdir -p "$HOME/.local/bin" && cp "$bin" "$HOME/.local/bin/lexlean"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/lexlean" --version
+          cd ..
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat model/units/crc16/lean-toolchain)"
+      - name: The live machine's initrd and the module that asks
+        run: |
+          set -eu
+          ln -s out/oracle oracle
+          mkdir -p initrd/bin
+          cp /usr/bin/busybox initrd/bin/busybox || cp /bin/busybox initrd/bin/busybox
+          initrd/bin/busybox --list | grep -x base64
+          install -m 755 repo/vv/kernel/live/init initrd/init
+          (cd initrd && find . | LC_ALL=C sort | cpio --quiet -o -H newc --reproducible) > live.cpio
+          # The asking module, against the tree's own list of what the kernel's units export,
+          # before any one unit is built here (that build writes the list again, shorter).
+          export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
+          mkdir ask && cp repo/vv/kernel/live/ask.c repo/vv/kernel/live/Kbuild ask/
+          test "$(awk -F'\t' '$2 == "crc16"' linux/Module.symvers | wc -l)" = 1
+          (cd linux && make LLVM=1 LOCALVERSION= M="$(cd ../ask && pwd)" modules)
+          llvm-strip --strip-debug ask/ask.ko
+          modinfo ask/ask.ko
+      - name: Swap the unit in the running guest, three ways asked, each stage timed
+        run: |
+          set -eu
+          python3 repo/vv/kernel/live/live.py || status=$?
+          { echo "Processor: $(cut -d: -f2- processor.txt)"; echo; cat live.md; } >> "$GITHUB_STEP_SUMMARY"
+          exit "${status:-0}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live
+          path: |
+            live.md
+            processor.txt
+            live-*.console
+
   node:
     name: A Kubernetes node's check of the configuration
     needs: build
