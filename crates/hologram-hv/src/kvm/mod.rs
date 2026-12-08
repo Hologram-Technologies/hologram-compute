@@ -65,7 +65,11 @@ fn store_err<E: std::fmt::Debug>(what: &'static str) -> impl Fn(E) -> MachineErr
 fn volume_bytes(cfg: &Config) -> Result<Option<u64>, MachineError> {
     cfg.volume
         .as_ref()
-        .map(|path| std::fs::metadata(path).map(|m| m.len()).map_err(host("volume")))
+        .map(|path| {
+            std::fs::metadata(path)
+                .map(|m| m.len())
+                .map_err(host("volume"))
+        })
         .transpose()
 }
 
