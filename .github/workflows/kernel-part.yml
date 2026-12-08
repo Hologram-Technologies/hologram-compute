@@ -463,6 +463,19 @@ jobs:
           sudo chown -R 0:0 initrd
           (cd initrd && find . | LC_ALL=C sort | sudo cpio --quiet -o -H newc --reproducible) > initrd.cpio
           b3sum initrd.cpio "initrd/m/$UNIT_MODULE.ko"
+          # A content address (BLAKE3 of the bytes) for each stage of this run. Two runs that
+          # should agree show the same address at the same stage; the first stage that differs
+          # is where to look. Only the addresses leave the job, never the bytes.
+          address() { printf '%s %s\n' "$1" "$(b3sum < "$2" | cut -c1-16)"; }
+          {
+            address kernel oracle/vmlinux
+            address unit-object-names "$names"
+            address unit-code-placed initrd/m/symbols
+            address module "initrd/m/$UNIT_MODULE.ko"
+            address caller initrd/m/unit_exercise.ko
+            address first-program initrd/init
+            address initrd initrd.cpio
+          } > "${{ matrix.run }}.addresses"
       - name: Run
         run: |
           set -eu
@@ -473,6 +486,9 @@ jobs:
             --cmdline "console=ttyS0 root=/dev/vda rw rdinit=/init nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0 init_on_free=1 systemd.default_device_timeout_sec=600 systemd.default_timeout_start_sec=600" \
             --memory "$UNIT_RECORD_BYTES" \
             --budget "${{ matrix.exercise == 'fails' && '14000000000' || '60000000000' }}" --script gen/exercise.script --out "${{ matrix.run }}" || status=$?
+          for stage in console calls memory record; do
+            if [ -f "${{ matrix.run }}.$stage" ]; then printf '%s %s\n' "$stage" "$(b3sum < "${{ matrix.run }}.$stage" | cut -c1-16)" >> "${{ matrix.run }}.addresses"; fi
+          done
           echo "--- what the first program said"
           grep -a 'UNIT-\|insmod' "${{ matrix.run }}.console" | head -80 || true
           echo "--- the last of the console"
@@ -499,6 +515,7 @@ jobs:
             ${{ matrix.run }}.calls
             ${{ matrix.run }}.memory
             ${{ matrix.run }}.coverage
+            ${{ matrix.run }}.addresses
 
   verdict:
     name: Does the unit match its model
@@ -525,6 +542,32 @@ jobs:
         with:
           name: projected-${{ inputs.unit }}
           path: projected
+      # One table of content addresses, a row a stage and a column a run. Read across a row:
+      # the kernel's own module twice isolates the harness, compiled again isolates the build,
+      # the model's isolates the unit.
+      - name: Where the runs part, by content address
+        if: always()
+        run: |
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import glob, hashlib, os
+          runs = ["baseline-1", "baseline-2", "rebuilt", "othercode", "defect", "model"]
+          table, stages = {}, []
+          for run in runs:
+              table[run] = {}
+              if os.path.exists(f"runs/{run}.addresses"):
+                  for line in open(f"runs/{run}.addresses"):
+                      stage, address = line.split()
+                      table[run][stage] = address
+                      if stage not in stages: stages.append(stage)
+          digest = hashlib.sha256()
+          for path in sorted(glob.glob("projected/*.rs")): digest.update(open(path, "rb").read())
+          print(f"### {os.environ['UNIT']}: content addresses by stage\n")
+          print(f"The projected Rust, all packages (SHA-256): `{digest.hexdigest()[:16]}`. The rest are BLAKE3, first 16 digits.\n")
+          print("| Stage | " + " | ".join(runs) + " |")
+          print("|---|" + "---|" * len(runs))
+          for stage in stages:
+              print(f"| {stage} | " + " | ".join(f"`{table[run].get(stage, '-')}`" for run in runs) + " |")
+          PY
       # The verdict is the model's: holo-linux's Kernel.Lockstep word is asked about each pair.
       - name: Same bytes, same trace
         run: |
