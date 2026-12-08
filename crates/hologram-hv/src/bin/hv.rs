@@ -57,12 +57,15 @@ pub const WORKLOAD: &str = "TIMEFORMAT=%R; for i in 1 2; do time (perl -e 'my @p
 gzip -c /usr/bin/perl >/dev/null; find /usr/share -xdev | wc -l >/dev/null); done; echo BENCH-DONE; nproc; \
 TIMEFORMAT=%R; time (head -c 16777216 /dev/zero | sha256sum >/dev/null); time (dd if=/dev/zero of=/root/w bs=1M count=256 conv=fsync status=none; rm -f /root/w); echo ALL-$((40+2))-DONE\n";
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 fn main() {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use hologram_hv::kvm::{import, load_base, KvmMachine};
+    #[cfg(not(windows))]
+    use hologram_hv::kvm::{import, load_base, KvmMachine as Vm};
+    #[cfg(windows)]
+    use hologram_hv::whp::{import, load_base, WhpMachine as Vm};
     use hologram_hv::Config;
     use hologram_space::KappaLabel71;
 
@@ -98,7 +101,7 @@ fn main() {
         eprintln!("hv: {e}");
         std::process::exit(1)
     };
-    let workload = |m: &mut KvmMachine| {
+    let workload = |m: &mut Vm| {
         if let Ok(mut w) = m.workspace().lock() {
             w.write_path("bench.sh", WORKLOAD.as_bytes());
         }
@@ -122,7 +125,7 @@ fn main() {
         }
         println!("workload_ok {}", text.contains("ALL-42-DONE"));
     };
-    let report_rss = |m: &KvmMachine| {
+    let report_rss = |m: &Vm| {
         if let Some((mon, guest)) = m.monitor_rss() {
             println!("monitor_rss_bytes {mon}\nguest_resident_bytes {guest}");
         }
@@ -149,7 +152,7 @@ fn main() {
             let cfg = cfg();
             let base = load_base(&cfg.store, &label(get("base"))).unwrap_or_else(|e| fail(e));
             let t0 = Instant::now();
-            let mut m = KvmMachine::boot(cfg, &base).unwrap_or_else(|e| fail(e));
+            let mut m = Vm::boot(cfg, &base).unwrap_or_else(|e| fail(e));
             println!("cold_agent_ready_s {:.3}", m.ready_after.as_secs_f64());
             let login = m.wait_console(b"login: ", Duration::from_secs(60));
             println!(
@@ -172,7 +175,7 @@ fn main() {
         "wake" => {
             let cfg = cfg();
             let t0 = Instant::now();
-            let mut m = KvmMachine::wake(cfg, &label(get("snapshot")), &PathBuf::from(get("disk")))
+            let mut m = Vm::wake(cfg, &label(get("snapshot")), &PathBuf::from(get("disk")))
                 .unwrap_or_else(|e| fail(e));
             println!("wake_agent_ready_s {:.3}", m.ready_after.as_secs_f64());
             let r = m.read_stats();
@@ -200,7 +203,7 @@ fn main() {
         }
         "api" => {
             // The plugin's commands through the handle, each answer checked.
-            use hologram_hv::kvm::native::NativeMachine;
+            type NativeMachine = hologram_hv::native::NativeMachine<Vm>;
             use hologram_hv::{Machine, Window};
             let cfg = cfg();
             let base = load_base(&cfg.store, &label(get("base"))).unwrap_or_else(|e| fail(e));
@@ -325,7 +328,7 @@ fn main() {
         }
         "run" => {
             let cfg = cfg();
-            let mut m = KvmMachine::wake(cfg, &label(get("snapshot")), &PathBuf::from(get("disk")))
+            let mut m = Vm::wake(cfg, &label(get("snapshot")), &PathBuf::from(get("disk")))
                 .unwrap_or_else(|e| fail(e));
             let o = m
                 .run_cmd(&get("cmd"), "", Duration::from_secs(600))
@@ -351,9 +354,10 @@ fn main() {
             let cfg = cfg();
             let t0 = Instant::now();
             let mut m = match a.get("snapshot") {
-                Some(k) => KvmMachine::wake(cfg, &label(k.clone()), &PathBuf::from(get("disk"))),
-                None => load_base(&cfg.store, &label(get("base")))
-                    .and_then(|base| KvmMachine::boot(cfg, &base)),
+                Some(k) => Vm::wake(cfg, &label(k.clone()), &PathBuf::from(get("disk"))),
+                None => {
+                    load_base(&cfg.store, &label(get("base"))).and_then(|base| Vm::boot(cfg, &base))
+                }
             }
             .unwrap_or_else(|e| fail(e));
             println!("agent_ready_s {:.3}", m.ready_after.as_secs_f64());
@@ -380,14 +384,17 @@ fn main() {
 }
 
 /// `hv screen`: the screen, the keyboard, the pointer and a forwarded port, exercised and timed.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 mod screen {
     use std::collections::HashMap;
     use std::f64::consts::TAU;
     use std::io::{Read, Write};
     use std::time::{Duration, Instant};
 
-    use hologram_hv::kvm::KvmMachine;
+    #[cfg(not(windows))]
+    use hologram_hv::kvm::KvmMachine as Vm;
+    #[cfg(windows)]
+    use hologram_hv::whp::WhpMachine as Vm;
     use hologram_hv::{Frame, Input};
 
     fn crc32(data: &[u8]) -> u32 {
@@ -490,18 +497,13 @@ mod screen {
     }
 
     /// Look at the screen for `secs` while `act` drives it, and print what the looks cost.
-    fn measure(
-        m: &KvmMachine,
-        canvas: &mut Canvas,
-        name: &str,
-        secs: f64,
-        mut act: impl FnMut(&KvmMachine, f64),
-    ) {
+    fn measure(m: &Vm, canvas: &mut Canvas, name: &str, secs: f64, mut act: impl FnMut(&Vm, f64)) {
         let d = m.display();
         let first = m.look(false);
         canvas.apply(&first);
         let (mut bytes, mut copy, mut done) = (Vec::new(), Vec::new(), Vec::new());
         let (mut frames, mut total) = (first.frames, 0u64);
+        let (flushed0, read0) = d.work();
         let t0 = Instant::now();
         while t0.elapsed().as_secs_f64() < secs {
             act(m, t0.elapsed().as_secs_f64());
@@ -536,10 +538,35 @@ mod screen {
             pick(&mut done, 0.5),
             pick(&mut done, 0.95),
         );
+        // Of the screen, how much the guest flushed for a frame and how much a look read.
+        let (flushed, read) = d.work();
+        let screen = (f64::from(first.width) * f64::from(first.height)).max(1.0);
+        let per = |px: u64, n: u64| px as f64 / n.max(1) as f64 / screen * 100.0;
+        println!(
+            "{name}_flushed_percent_of_screen_per_frame {:.2}
+{name}_read_percent_of_screen_per_look {:.2}",
+            per(flushed - flushed0, frames - first.frames),
+            per(read - read0, copy.len() as u64),
+        );
+    }
+
+    /// Processor time this process has used, in seconds.
+    #[cfg(windows)]
+    fn cpu_seconds() -> Option<f64> {
+        hologram_hv::whp::sys::cpu_seconds()
+    }
+
+    /// Processor time this process has used, in seconds (`/proc/self/stat`, 100 ticks a second).
+    #[cfg(not(windows))]
+    fn cpu_seconds() -> Option<f64> {
+        let s = std::fs::read_to_string("/proc/self/stat").ok()?;
+        let mut f = s.rsplit_once(')')?.1.split_whitespace().skip(11);
+        let (u, k): (f64, f64) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?);
+        Some((u + k) / 100.0)
     }
 
     /// Look until nothing has changed for `quiet`, at most `limit`.
-    fn settle(m: &KvmMachine, canvas: &mut Canvas, quiet: Duration, limit: Duration) {
+    fn settle(m: &Vm, canvas: &mut Canvas, quiet: Duration, limit: Duration) {
         let (t0, mut last) = (Instant::now(), Instant::now());
         while last.elapsed() < quiet && t0.elapsed() < limit {
             if m.display().wait(Duration::from_millis(50)) {
@@ -561,8 +588,8 @@ mod screen {
         }
     }
 
-    pub fn run(m: &mut KvmMachine, a: &HashMap<String, String>, t0: Instant) {
-        let agent = |m: &mut KvmMachine, what: &str, cmd: &str| match m.run_cmd(
+    pub fn run(m: &mut Vm, a: &HashMap<String, String>, t0: Instant) {
+        let agent = |m: &mut Vm, what: &str, cmd: &str| match m.run_cmd(
             cmd,
             "",
             Duration::from_secs(900),
@@ -655,7 +682,21 @@ mod screen {
             .get("measure")
             .map(|v| v.parse::<f64>().expect("--measure"))
         {
+            let (cpu, t) = (cpu_seconds(), Instant::now());
             measure(m, &mut canvas, "idle", secs, |_, _| {});
+            if let (Some(a), Some(b)) = (cpu, cpu_seconds()) {
+                // Of one processor: 100 is one host processor busy the whole time.
+                println!(
+                    "idle_host_cpu_percent {:.1}",
+                    (b - a) / t.elapsed().as_secs_f64() * 100.0
+                );
+            }
+            if let Some((mon, guest)) = m.monitor_rss() {
+                println!(
+                    "idle_monitor_bytes {mon}
+idle_guest_resident_bytes {guest}"
+                );
+            }
             if let Some(cmd) = a.get("app") {
                 // GNOME opens on its overview: Escape leaves it, so the app's window has the keys.
                 for down in [true, false] {
@@ -705,6 +746,86 @@ mod screen {
                 Duration::from_secs(10),
             );
             save(png_prefix, "typed", &canvas);
+
+            // How long a key takes to reach the screen: one key at a time, the screen quiet
+            // before each. `key_to_frame` ends when the guest has finished the frame that shows
+            // it (the guest's part: the key delivered, the program drawing, the flush);
+            // `key_to_rects` ends when the look has returned its pixels (the monitor's part
+            // added).
+            let d = m.display();
+            let (mut to_frame, mut to_rects) = (Vec::new(), Vec::new());
+            let tries = 40usize;
+            for i in 0..tries {
+                settle(
+                    m,
+                    &mut canvas,
+                    Duration::from_millis(150),
+                    Duration::from_secs(2),
+                );
+                let code = keys[i % keys.len()];
+                let t = Instant::now();
+                m.send_input(Input::Key { code, down: true });
+                while t.elapsed() < Duration::from_millis(500) {
+                    if !d.wait(Duration::from_millis(1)) {
+                        continue;
+                    }
+                    let before = t.elapsed();
+                    let f = m.look(false);
+                    let now = t.elapsed();
+                    if f.rects.is_empty() {
+                        continue;
+                    }
+                    canvas.apply(&f);
+                    let flushed = before.saturating_sub(f.waited.unwrap_or_default());
+                    to_frame.push(flushed.as_secs_f64() * 1e3);
+                    to_rects.push(now.as_secs_f64() * 1e3);
+                    break;
+                }
+                m.send_input(Input::Key { code, down: false });
+            }
+            println!(
+                "key_seen {} of {tries}
+key_to_frame_ms_median {:.3}
+key_to_frame_ms_p95 {:.3}
+key_to_rects_ms_median {:.3}
+key_to_rects_ms_p95 {:.3}",
+                to_rects.len(),
+                pick(&mut to_frame, 0.5),
+                pick(&mut to_frame, 0.95),
+                pick(&mut to_rects, 0.5),
+                pick(&mut to_rects, 0.95),
+            );
+            // The same looks as tiles in one buffer kept across looks: what a look costs then.
+            let mut tiles = Vec::new();
+            let (mut cost, mut held) = (Vec::new(), 0usize);
+            for i in 0..tries {
+                let code = keys[i % keys.len()];
+                m.send_input(Input::Key { code, down: true });
+                m.send_input(Input::Key { code, down: false });
+                let t = Instant::now();
+                while t.elapsed() < Duration::from_millis(200) {
+                    if !d.wait(Duration::from_millis(1)) {
+                        continue;
+                    }
+                    let c = Instant::now();
+                    let _ = m.look_tiles(false, &mut tiles);
+                    if !tiles.is_empty() {
+                        cost.push(c.elapsed().as_secs_f64() * 1e3);
+                        held = held.max(tiles.capacity());
+                    }
+                }
+            }
+            println!(
+                "tiles_looks {}
+tiles_look_ms_median {:.3}
+tiles_look_ms_p95 {:.3}
+tiles_buffer_bytes {held}",
+                cost.len(),
+                pick(&mut cost, 0.5),
+                pick(&mut cost, 0.95),
+            );
+            // The canvas missed those looks: take the screen whole again.
+            canvas.apply(&m.look(true));
 
             // The pointer on a circle, a position every 8 ms.
             let at = |t: f64, r: f64| {
@@ -895,7 +1016,7 @@ mod screen {
     /// `--serve PORT`: the screen in a browser on this computer, for a person to try. A page on
     /// `127.0.0.1` posts its keys and pointer and gets back the tiles that changed. One request
     /// at a time, one connection each; nothing leaves the computer. A test tool, not the app.
-    fn serve(m: &KvmMachine, port: u16) {
+    fn serve(m: &Vm, port: u16) {
         let l = match std::net::TcpListener::bind(("127.0.0.1", port)) {
             Ok(l) => l,
             Err(e) => return println!("serve_failed {e}"),
@@ -983,49 +1104,6 @@ mod screen {
                 .and_then(|()| s.write_all(&out));
         }
     }
-}
-
-/// `hv whp --vmlinuz F --initrd F [--mem MiB] [--exits N]`: boot the kernel on the Windows
-/// Hypervisor Platform and print its console (see `whp.rs` for how far that goes today).
-#[cfg(windows)]
-fn main() {
-    let (cmd, a) = args();
-    let _ = WORKLOAD;
-    if cmd != "whp" {
-        eprintln!("usage: hv whp --vmlinuz F --initrd F [--mem MiB] [--exits N]");
-        std::process::exit(2);
-    }
-    let get = |k: &str| {
-        a.get(k)
-            .cloned()
-            .unwrap_or_else(|| panic!("--{k} is required"))
-    };
-    let bz = std::fs::read(get("vmlinuz")).expect("vmlinuz");
-    let elf = hologram_hv::boot::vmlinux_from_bzimage(&bz).expect("a bzImage");
-    let initrd = std::fs::read(get("initrd")).expect("initrd");
-    let mem = a.get("mem").map_or(512, |v| v.parse().expect("--mem")) << 20;
-    let exits = a
-        .get("exits")
-        .map_or(2_000_000, |v| v.parse().expect("--exits"));
-    let t0 = std::time::Instant::now();
-    let mut m = match hologram_hv::whp::WhpMachine::new(mem, &elf, &initrd) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("hv: {e}");
-            std::process::exit(1);
-        }
-    };
-    let out = m.run(exits).unwrap_or_else(|e| {
-        eprintln!("hv: {e}");
-        m.console()
-    });
-    print!("{}", String::from_utf8_lossy(&out));
-    eprintln!(
-        "
-hv: {} console bytes in {:.3} s",
-        out.len(),
-        t0.elapsed().as_secs_f64()
-    );
 }
 
 #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]

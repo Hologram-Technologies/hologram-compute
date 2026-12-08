@@ -13,14 +13,13 @@ pub mod native;
 pub mod seccomp;
 pub mod vcpu;
 
-use std::fs::{File, OpenOptions};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use hologram_space::{KappaLabel71, KappaStore, PieceTree};
+use hologram_space::{KappaLabel71, KappaStore};
 use kvm_bindings::{
     kvm_clock_data, kvm_irqchip, kvm_pit_config, kvm_pit_state2, kvm_userspace_memory_region,
     CpuId, KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE,
@@ -31,6 +30,8 @@ use vmm_sys_util::eventfd::EventFd;
 use zerocopy::{AsBytes, FromBytes};
 
 use crate::agent_proto;
+use crate::base::open_disk;
+pub use crate::base::{import, load_base, workspace_of};
 use crate::boot;
 use crate::disk::KappaDisk;
 use crate::kappa::{self, Manifest, Reader};
@@ -630,10 +631,17 @@ impl KvmMachine {
         pager
             .serve(ram.host_addr(), ram.len(), names.clone(), store.clone())
             .map_err(host("pager"))?;
-        // Measured here without gain (the hot pages are scattered across the pack), so off unless asked.
-        if !hot.is_empty() && std::env::var("HV_PREFETCH").is_ok_and(|v| v == "1") {
+        // `HV_PREFETCH=1`: the pages the last wake touched first; measured here without gain (they
+        // are scattered across the pack). `HV_PREFETCH=all`: every named page, behind the guest, so
+        // that after a moment nothing waits on its first touch; the machine then holds all its memory.
+        let ahead = match std::env::var("HV_PREFETCH").as_deref() {
+            Ok("1") => hot,
+            Ok("all") => names.iter().map(|n| n.0).collect(),
+            _ => Vec::new(),
+        };
+        if !ahead.is_empty() {
             pager
-                .prefetch(ram.host_addr(), names.clone(), hot, store.clone())
+                .prefetch(ram.host_addr(), names.clone(), ahead, store.clone())
                 .map_err(host("prefetch"))?;
         }
         let disk = open_disk(
@@ -867,49 +875,6 @@ fn rss_trace(at: &str) {
     }
 }
 
-fn open_disk(
-    cfg: &Config,
-    store: &Arc<PackStore>,
-    base: KappaLabel71,
-    tree_k: KappaLabel71,
-    path: &Path,
-    named: &kappa::Names,
-    offsets: Option<&[u64]>,
-) -> Result<KappaDisk, MachineError> {
-    let tree_bytes = store
-        .get(&tree_k)
-        .map_err(store_err("disk tree"))?
-        .ok_or_else(|| MachineError::Store("disk tree not in the store".into()))?;
-    let tree = PieceTree::decode(&tree_bytes).map_err(store_err("disk tree"))?;
-    let file = File::open(path).map_err(host("open base disk"))?;
-    std::fs::create_dir_all(&cfg.scratch).map_err(host("scratch"))?;
-    let ov_path = cfg.scratch.join(format!(
-        "hv-overlay-{}-{}",
-        std::process::id(),
-        Instant::now().elapsed().as_nanos()
-    ));
-    let overlay = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .read(true)
-        .write(true)
-        .open(&ov_path)
-        .map_err(host("overlay"))?;
-    // The overlay is the machine's alone: unlinked now, it disappears with the process.
-    let _ = std::fs::remove_file(&ov_path);
-    KappaDisk::new(
-        file,
-        base,
-        tree,
-        tree_k,
-        overlay,
-        named,
-        offsets,
-        store.clone(),
-    )
-    .map_err(|e| MachineError::Store(format!("disk: {e:?}")))
-}
-
 #[allow(unsafe_code)]
 fn set_memory(vm: &VmFd, ram: &GuestRam, dirty_log: bool) -> Result<(), MachineError> {
     let region = kvm_userspace_memory_region {
@@ -1025,6 +990,12 @@ impl KvmMachine {
     #[must_use]
     pub fn look(&self, whole: bool) -> Frame {
         self.display.look(&*self.bus.ram, whole)
+    }
+
+    /// [`KvmMachine::look`] as tiles in a buffer the caller keeps (see [`Display::look_tiles`]).
+    #[must_use]
+    pub fn look_tiles(&self, whole: bool, out: &mut Vec<u8>) -> Frame {
+        self.display.look_tiles(&*self.bus.ram, whole, out)
     }
 
     /// Offer the guest a screen of another size, and tell it now.
@@ -1288,106 +1259,50 @@ impl Drop for KvmMachine {
     }
 }
 
-/// Import the pinned files into `store` and return the base record's κ and the base: the
-/// kernel's ELF (unpacked from `vmlinuz`), an initrd built from `agent` and the modules under
-/// `modules` (the disk's own `/usr/lib/modules/<release>/kernel`), and the disk's piece table.
-///
-/// # Errors
-///
-/// [`MachineError`].
-pub fn import(
-    store_dir: &Path,
-    vmlinuz: &Path,
-    agent: &Path,
-    modules: &Path,
-    disk: &Path,
-) -> Result<(KappaLabel71, Base), MachineError> {
-    let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
-    let bz = std::fs::read(vmlinuz).map_err(host("read vmlinuz"))?;
-    let elf = boot::vmlinux_from_bzimage(&bz).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
-    boot::Kernel::parse(&elf).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
-    let kernel = store.put("blake3", &elf).map_err(store_err("kernel"))?;
-    let agent = std::fs::read(agent).map_err(host("read agent"))?;
-    let mut mods = Vec::new();
-    for m in boot::MODULES {
-        let b = std::fs::read(modules.join(m)).map_err(host("read module"))?;
-        let name = m.rsplit('/').next().unwrap_or(m).to_string();
-        mods.push((name, b));
+impl crate::machine::Engine for KvmMachine {
+    fn boot(cfg: Config, base: &Base) -> Result<Self, MachineError> {
+        KvmMachine::boot(cfg, base)
     }
-    let initrd = store
-        .put("blake3", &boot::initrd(&agent, &mods))
-        .map_err(store_err("initrd"))?;
-    let mut f = File::open(disk).map_err(host("open disk"))?;
-    let mut b = hologram_space::PieceTreeBuilder::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = std::io::Read::read(&mut f, &mut buf).map_err(host("read disk"))?;
-        if n == 0 {
-            break;
-        }
-        b.update(&buf[..n]);
+    fn wake(cfg: Config, snapshot: &Snapshot, disk_path: &Path) -> Result<Self, MachineError> {
+        KvmMachine::wake(cfg, snapshot, disk_path)
     }
-    let tree = b.finish();
-    let disk_k = tree.kappa();
-    let disk_tree = store
-        .put("blake3", &tree.encode())
-        .map_err(store_err("tree"))?;
-    let base = Base {
-        kernel,
-        initrd,
-        disk: disk_k,
-        disk_tree,
-        disk_path: disk.to_path_buf(),
-    };
-    let bk = store
-        .put("blake3", &base.encode())
-        .map_err(store_err("base"))?;
-    store.flush().map_err(store_err("flush"))?;
-    Ok((bk, base))
-}
-
-/// The workspace a sleeping machine holds, in the emulator's encoding, read from its manifest.
-///
-/// # Errors
-///
-/// [`MachineError::Store`].
-pub fn workspace_of(store_dir: &Path, snapshot: &Snapshot) -> Result<Vec<u8>, MachineError> {
-    let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
-    let bytes = match store.read_locator(snapshot) {
-        Some((m, _, _)) => m,
-        None => store
-            .get(snapshot)
-            .map_err(store_err("manifest"))?
-            .ok_or_else(|| MachineError::Store("manifest not in the store".into()))?
-            .to_vec(),
-    };
-    if hologram_space::kappa::address_bytes(&bytes) != *snapshot {
-        return Err(MachineError::Store(
-            "the manifest is not what its name names".into(),
-        ));
+    fn run_cmd(&mut self, cmd: &str, cwd: &str, timeout: Duration) -> Result<Output, MachineError> {
+        KvmMachine::run_cmd(self, cmd, cwd, timeout)
     }
-    let man = Manifest::decode(&bytes).map_err(store_err("manifest"))?;
-    let bad = || MachineError::Store("device state".into());
-    let mut r = Reader::new(&man.devices);
-    Serial::new().restore(&mut r).ok_or_else(bad)?;
-    Transport::device_state(&mut r).ok_or_else(bad)?; // virtio-blk
-    let p9 = Transport::device_state(&mut r).ok_or_else(bad)?;
-    let mut r = Reader::new(p9);
-    let n = r.u32().map_err(|_| bad())? as usize;
-    r.take(12 * n).map_err(|_| bad())?;
-    Ok(r.take(p9.len() - 4 - 12 * n).map_err(|_| bad())?.to_vec())
-}
-
-/// The base record named `k`.
-///
-/// # Errors
-///
-/// [`MachineError::Store`].
-pub fn load_base(store_dir: &Path, k: &KappaLabel71) -> Result<Base, MachineError> {
-    let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
-    let b = store
-        .get(k)
-        .map_err(store_err("base"))?
-        .ok_or_else(|| MachineError::Store("base not in the store".into()))?;
-    Base::decode(&b).ok_or_else(|| MachineError::Store("not a base record".into()))
+    fn type_bytes(&self, bytes: &[u8]) {
+        KvmMachine::type_bytes(self, bytes);
+    }
+    fn console_tail(&self) -> Vec<u8> {
+        KvmMachine::console_tail(self)
+    }
+    fn workspace(&self) -> Workspace {
+        KvmMachine::workspace(self)
+    }
+    fn adopt_workspace(&self, saved: &[u8]) {
+        KvmMachine::adopt_workspace(self, saved);
+    }
+    fn sleep_now(&mut self) -> Result<(Snapshot, Stats), MachineError> {
+        KvmMachine::sleep_now(self)
+    }
+    fn power_off(&mut self) {
+        KvmMachine::power_off(self);
+    }
+    fn display(&self) -> Display {
+        KvmMachine::display(self)
+    }
+    fn look(&self, whole: bool) -> Frame {
+        KvmMachine::look(self, whole)
+    }
+    fn look_tiles(&self, whole: bool, out: &mut Vec<u8>) -> Frame {
+        KvmMachine::look_tiles(self, whole, out)
+    }
+    fn resize(&self, width: u32, height: u32) {
+        KvmMachine::resize(self, width, height);
+    }
+    fn send_input(&self, input: Input) -> bool {
+        KvmMachine::send_input(self, input)
+    }
+    fn forwards(&self) -> Forwards {
+        KvmMachine::forwards(self)
+    }
 }
