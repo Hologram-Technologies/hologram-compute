@@ -23,6 +23,10 @@ repository and nothing the workflow builds is published.
   offers it: `boundary.rs`, `crc32c_glue.c`, `vectors.rs`, its own
   `exercise.script`, and `caller/`, a module that asks the unit for digests
   and prints them.
+- `speed/`: what a unit from its model costs. `unit_speed.c` is a module that
+  gives 256 MiB to `crc16()` and to the crypto API's `crc32c` and prints the
+  nanoseconds and the answers; `expected.rs` computes the same answers from
+  the projected models; `cost.py` judges the answers and prints the table.
 
 The harness is `spaces/holospaces/examples/lockstep.rs`; the probe is
 `crates/hologram-emulator/src/emulator/x64_probe.rs`.
@@ -174,6 +178,56 @@ model's crc32c takes beside the kernel's is not measured here.
 - The probe holds the clocks only inside the watched unit, so the kernel's
   `crc32c()` costs guest time in the kernel's runs and the model's computing
   costs none in the model's run.
+
+## What a unit from its model costs (run 48064414424, 2026-12-08)
+
+The speed module gives each unit 256 MiB: one mebibyte of a stated sequence,
+256 times, each call starting from the value the last returned. It is loaded
+after all 17 units, once on a machine with the kernel's own `crc16` and
+`crc32c-cryptoapi` and once on a machine with the two built from their models.
+Each machine is run twice over: on the emulator, and under KVM on a runner's
+processor (QEMU 8.2.2, the same `vmlinux` and the same initrd, started directly).
+Both KVM machines ran on one runner, an Intel Xeon Platinum 8573C.
+
+All eight answers are the models' (`crc16` 9363, `crc32c` de234285), computed
+apart from the machines by `expected.rs`. Planted defect: one expected answer
+changed, and the judgement fails.
+
+| Machine | Unit | Kernel's own | From the model | Model / kernel |
+|---|---|---|---|---|
+| Emulator | crc16 | 134,657 ms | 437,651 ms | 3.3 |
+| Emulator | crc32c | 109,427 ms | 892,085 ms | 8.2 |
+| KVM | crc16 | 682.1 ms | 1,062.4 ms | 1.6 |
+| KVM | crc32c | 3.7 ms | 2,909.6 ms | 787.8 |
+
+How to read it:
+
+- The emulator's clock advances by a fixed amount for each instruction, so its
+  milliseconds are not time and its ratio is a ratio of instructions run. Its
+  processor reports neither SSE4.2 nor PCLMULQDQ, so the kernel's `crc32c()`
+  is the table there. The figures were the same to the nanosecond in run
+  48057589865.
+- The KVM figures are time on one shared runner, each measured once. Run
+  48057589865 measured the kernel's units on an AMD EPYC 9V74 (599.8 ms and
+  5.7 ms) and the models' on an Intel Xeon 6975P-C (845.3 ms and 2,267.0 ms);
+  those two columns are not a ratio of units, which is why one runner now
+  times both.
+- Under KVM the processor reports SSE4.2 and PCLMULQDQ, and the kernel's
+  `crc32c()` uses the processor's own instructions: 256 MiB in 3.7 ms. The
+  model's unit goes bit by bit, eight steps a byte, and takes 2.9 seconds.
+  That gap, 788 times, is the cost of a model that cannot state a table or
+  name a processor's instruction.
+- The kernel's `crc16` reads a table. The model's is eight steps
+  a byte and costs 1.6 times the time and 3.3 times the instructions.
+
+Limits:
+
+- The model units carry the limits listed below (no return thunks, no
+  `endbr64`). The measurement is of the units as they are loaded.
+- The crc32c figure for the model includes the crypto API's path into the
+  unit; the kernel's includes the same path into built-in `crc32c()`.
+- One runner, one measurement each. Nothing here is a figure for another
+  processor.
 
 ## What was found (2026-12-07)
 
