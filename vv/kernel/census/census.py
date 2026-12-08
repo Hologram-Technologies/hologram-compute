@@ -230,7 +230,7 @@ def read_module(text, unit):
                 defined[assigned.group(1)] = ("alloca", None)
             elif word == "getelementptr":
                 parts = split_top(rest)
-                fixed = all(re.match(r"^\s*i\d+ -?\d+\s*$", index) for index in parts[2:])
+                fixed = all(re.match(r"^\s*i\d+ -?\d+\s*$", index) for index in parts[2:] if not index.strip().startswith("!"))
                 defined[assigned.group(1)] = ("via" if fixed else "walk", [parts[1] if len(parts) > 1 else ""])
             elif word == "phi" and assigned and rest.startswith("phi ptr"):
                 defined[assigned.group(1)] = ("walk", re.findall(r"\[ ([^,\]]+),", rest))
