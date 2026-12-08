@@ -296,6 +296,12 @@ jobs:
           grep -E '^(# )?CONFIG_(CRC[0-9A-Z_]*|XXHASH|CRYPTO_XXHASH|CRYPTO_CRC32C?|BITREVERSE|CORDIC|GLOB|BASE64|ZLIB_INFLATE|ZLIB_DEFLATE|LZ4_COMPRESS|LZ4_DECOMPRESS|LZO_COMPRESS|LZO_DECOMPRESS|ZSTD_COMPRESS|ZSTD_DECOMPRESS|REED_SOLOMON|BCH|TEXTSEARCH[A-Z_]*|KUNIT|CRYPTO_LIB_[A-Z0-9_]*|RATIONAL|PRIME_NUMBERS|PACKING|UDF_FS|PPP_ASYNC|BT|IEEE802154)[ =]' out/oracle/.config | sort
           echo "--- units under lib/"
           grep -o ' \./lib/.*\.ko$' out/kappa.txt
+          echo "--- which units load a checksum unit (from each unit's own list of what it depends on)"
+          apt-get -o Acquire::Retries=5 install -y --no-install-recommends kmod >/dev/null
+          find out/oracle/all -name '*.ko' | LC_ALL=C sort | while read -r built; do
+            needs=$(modinfo -F depends "$built" | tr ',' ' ' | xargs -n 1 2>/dev/null | grep -E '^(crc|libcrc|xxhash)' | xargs || true)
+            if [ -n "$needs" ]; then echo "${built#out/oracle/all/}: $needs"; fi
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: kappa
