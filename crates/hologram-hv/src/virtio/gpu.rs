@@ -260,6 +260,9 @@ struct Shared {
     events: u32,
     config_irq: bool,
     seen: Seen,
+    /// Pixels the guest has flushed to the screen, and pixels looks have read from guest memory.
+    flushed: u64,
+    read: u64,
     /// Scratch a look reuses, so a look allocates nothing once it has run: the tiles what was
     /// flushed touches, and the band of pixels being compared.
     marked: Vec<bool>,
@@ -347,6 +350,14 @@ impl Display {
             .unwrap_or_default()
     }
 
+    /// How many pixels the guest has flushed to the screen since the machine started, and how
+    /// many the looks have read from guest memory to compare. For measuring: a guest that
+    /// flushes only what it drew keeps both near what changed.
+    #[must_use]
+    pub fn work(&self) -> (u64, u64) {
+        self.0 .0.lock().map_or((0, 0), |s| (s.flushed, s.read))
+    }
+
     /// What changed on the screen since the last look, copied from guest memory: of what the
     /// guest flushed, the tiles that differ from what the host was last shown (`whole`: the whole
     /// screen instead).
@@ -431,6 +442,7 @@ impl Display {
             let y1 = (y0 + TILE).min(limit_y);
             let wide = (x1 - x0) as usize * BPP;
             band.resize(wide * (y1 - y0) as usize, 0);
+            s.read += u64::from(x1 - x0) * u64::from(y1 - y0);
             let at = |y: u32| u64::from(view.y + y) * stride + u64::from(view.x + x0) * BPP as u64;
             let ok = if x1 - x0 == res.width {
                 res.read(mem, at(y0), &mut band)
@@ -634,6 +646,7 @@ impl Gpu {
                         if let Some(r) = r.clip(view) {
                             s.add_damage(r);
                             s.frames += 1;
+                            s.flushed += r.area();
                         }
                     }
                 }
@@ -1036,6 +1049,9 @@ mod tests {
         let f = d.look(&mem, false);
         assert!(f.rects.is_empty() && f.pixels.is_empty());
         assert!(f.waited.is_some(), "the frame is still reported");
+        // The first look read the screen once, this one again; the guest flushed it once.
+        let all_px = u64::from(w * h);
+        assert_eq!(d.work(), (all_px, 2 * all_px));
 
         // One pixel in tile (1, 0), one in tile (3, 2): the bottom right, 8 by 22.
         mem.write(px(70, 3), &[9, 9, 9, 9]).unwrap();
