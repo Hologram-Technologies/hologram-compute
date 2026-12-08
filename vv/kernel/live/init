@@ -1,15 +1,30 @@
 #!/bin/busybox sh
-# The first program of a live machine: a shell on the console and nothing else. The host types
-# what to load. No unit is loaded here, so the machine as it stands is the moment before one is.
-/bin/busybox mkdir -p /proc /sys /dev /bin
+# The first program of a live machine: it mounts the directory it shares with the host and does
+# what the host puts there, one command file after another. No unit is loaded here except what
+# the share itself needs, so the machine as it stands is the moment before the watched unit is.
+/bin/busybox mkdir -p /proc /sys /dev /bin /host
 /bin/busybox mount -t proc proc /proc
 /bin/busybox mount -t sysfs sysfs /sys
 /bin/busybox mount -t devtmpfs dev /dev
 /bin/busybox --install -s /bin
-exec < /dev/ttyS0 > /dev/ttyS0 2>&1
-stty -echo
+for unit in $(cat /m/order); do
+  insmod "/m/$unit.ko" || echo "LIVE-FAILED $unit"
+done
+# A machine made to be snapshotted says so and waits here, with the share not yet mounted.
+if grep -q live.hold /proc/cmdline; then
+  echo LIVE-HOLDING
+  sleep 3
+fi
+mount -t 9p -o trans=virtio,version=9p2000.L,msize=262144 host /host || echo LIVE-FAILED mount
 echo LIVE-READY
-# The shell reads the console through a pipe, so it is not a person's shell: no prompt, no line editing.
-# What the serial line received is shown as it arrives.
-cat | tee /dev/ttyS0 | sh
-while :; do sleep 1000; done
+n=1
+while :; do
+  if [ -f "/host/cmd-$n" ]; then
+    sh "/host/cmd-$n" > "/host/out-$n" 2>&1
+    echo $? > "/host/status-$n.new"
+    mv "/host/status-$n.new" "/host/status-$n"
+    n=$((n + 1))
+  else
+    sleep 0.005
+  fi
+done

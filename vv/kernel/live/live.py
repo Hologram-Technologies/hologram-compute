@@ -20,6 +20,7 @@ import json
 import os
 import re
 import select
+import shutil
 import socket
 import subprocess
 import sys
@@ -54,45 +55,32 @@ def digest(path):
     return hashlib.sha256(data).hexdigest(), blake, len(data)
 
 
-class Pipes:
-    """QEMU's serial line on its own standard input and output, with a socket's three calls."""
-
-    def __init__(self, process):
-        self.process = process
-        self.left = None
-
-    def settimeout(self, seconds):
-        self.left = seconds
-
-    def sendall(self, data):
-        self.process.stdin.write(data)
-        self.process.stdin.flush()
-
-    def recv(self, size):
-        ready, _, _ = select.select([self.process.stdout], [], [], self.left)
-        if not ready:
-            raise socket.timeout()
-        return os.read(self.process.stdout.fileno(), size)
-
-
 class Guest:
+    """A machine under KVM. The host and the guest share one directory over 9p: a command is a file
+    the host puts there, and its output and exit status are files the guest writes back. The guest
+    looks for the next command every 5 ms and the host for its answer every 2 ms; both are inside
+    every time measured here."""
     count = 0
 
-    def __init__(self, incoming=None):
+    def __init__(self, incoming=None, hold=False):
         Guest.count += 1
         self.name = f"guest{Guest.count}"
-        self.serial_path = f"/tmp/{self.name}.serial"
+        self.share = f"/tmp/{self.name}.share"
+        os.makedirs(self.share)
+        shutil.copy(os.path.join(ROOT, "ask/ask.ko"), os.path.join(self.share, "ask.ko"))
         self.monitor_path = f"/tmp/{self.name}.monitor"
-        arguments = ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", "512", "-display", "none", "-no-reboot",
-                     "-kernel", "oracle/vmlinux", "-initrd", "live.cpio",
-                     "-append", "console=ttyS0 rdinit=/init nokaslr nmi_watchdog=0",
+        append = "console=ttyS0 rdinit=/init nokaslr nmi_watchdog=0" + (" live.hold" if hold else "")
+        arguments = ["qemu-system-x86_64", "-M", "microvm", "-enable-kvm", "-cpu", "host", "-m", "512",
+                     "-display", "none", "-no-reboot", "-nodefaults",
+                     "-kernel", "oracle/vmlinux", "-initrd", "live.cpio", "-append", append,
                      "-serial", "stdio",
+                     "-fsdev", f"local,id=share,path={self.share},security_model=none",
+                     "-device", "virtio-9p-device,fsdev=share,mount_tag=host",
                      "-monitor", f"unix:{self.monitor_path},server=on,wait=off"]
         if incoming:
             arguments += ["-incoming", f"exec:cat {incoming}"]
         self.began = time.monotonic()
         self.process = subprocess.Popen(arguments, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
-        self.serial = Pipes(self.process)
         self.monitor = self.connect(self.monitor_path)
         self.text = b""
         self.asked = 0
@@ -123,7 +111,21 @@ class Guest:
         self.monitor.sendall(line.encode() + b"\n")
         return self.read_monitor()
 
+    def drain(self, seconds=0):
+        ready, _, _ = select.select([self.process.stdout], [], [], seconds)
+        if ready:
+            piece = os.read(self.process.stdout.fileno(), 65536)
+            if not piece:
+                self.stop(f"{self.name}: the console closed")
+            self.text += piece
+
+    def stop(self, why):
+        sys.stdout.write(self.text[-3000:].decode("utf-8", "replace"))
+        open(os.path.join(ROOT, f"live-{self.name}.console"), "wb").write(self.text)
+        raise SystemExit(why)
+
     def wait(self, pattern, seconds, since=0):
+        """Wait for the guest's console to say something."""
         deadline = time.monotonic() + seconds
         expression = re.compile(pattern)
         while True:
@@ -132,55 +134,46 @@ class Guest:
                 return found
             left = deadline - time.monotonic()
             if left <= 0:
-                sys.stdout.write(self.text[-3000:].decode("utf-8", "replace"))
-                open(os.path.join(ROOT, f"live-{self.name}.console"), "wb").write(self.text)
-                raise SystemExit(f"{self.name}: no {pattern!r} in {seconds} s")
-            self.serial.settimeout(left)
-            try:
-                piece = self.serial.recv(65536)
-            except socket.timeout:
-                continue
-            if not piece:
-                raise SystemExit(f"{self.name}: the console closed")
-            self.text += piece
+                self.stop(f"{self.name}: no {pattern!r} on the console in {seconds} s")
+            self.drain(min(left, 0.5))
 
     def say(self, command, seconds=120):
-        """Type a command; return what it printed and its exit status."""
+        """Give the guest a command; return what it printed and its exit status."""
         self.asked += 1
-        tag = f"{self.asked:04d}"
-        since = len(self.text)
-        # The mark is typed in two pieces, so a console that echoed the line would not show it whole.
-        self.serial.sendall(command.encode() + f"\necho L''IVE-DONE-{tag} $?\n".encode())
-        found = self.wait(rb"LIVE-DONE-" + tag.encode() + rb" (\d+)\r?\n", seconds, since)
-        return self.text[since:found.start()].decode("utf-8", "replace"), int(found.group(1))
+        tag = self.asked
+        fresh = os.path.join(self.share, f"cmd-{tag}.new")
+        open(fresh, "w", newline="\n").write(command + "\n")
+        os.rename(fresh, os.path.join(self.share, f"cmd-{tag}"))
+        status = os.path.join(self.share, f"status-{tag}")
+        deadline = time.monotonic() + seconds
+        while not os.path.exists(status):
+            if time.monotonic() > deadline:
+                self.stop(f"{self.name}: no answer to command {tag} in {seconds} s: {command[:120]}")
+            self.drain(0)
+            time.sleep(0.002)
+        said = open(os.path.join(self.share, f"out-{tag}"), encoding="utf-8", errors="replace").read()
+        return said, int(open(status).read().split()[0])
 
     def put(self, host_path, guest_path):
-        """Give the guest a file over its console and have it say the file's SHA-256."""
-        # In pieces, each answered before the next is typed: a serial console has no flow control,
-        # and what the guest has not read yet when more arrives is dropped.
-        lines = base64.encodebytes(open(host_path, "rb").read()).splitlines(keepends=True)
-        self.say(f": > {guest_path}")
-        for at in range(0, len(lines), 24):
-            piece = b"".join(lines[at:at + 24]).decode()
-            _, status = self.say(f"base64 -d >> {guest_path} <<'LIVE_END'\n{piece}LIVE_END")
-            if status != 0:
-                raise SystemExit(f"{self.name}: piece {at // 24} of {guest_path} was refused")
-        said, status = self.say(f"sha256sum {guest_path}")
+        """Give the guest a file through the share and have it say the SHA-256 of its own copy."""
+        shutil.copy(host_path, os.path.join(self.share, "incoming"))
+        said, status = self.say(f"cp /host/incoming {guest_path} && sha256sum {guest_path}")
         found = re.search(r"\b([0-9a-f]{64})\b", said)
         if status != 0 or not found:
-            raise SystemExit(f"{self.name}: no digest for {guest_path}: {said!r}")
+            self.stop(f"{self.name}: no digest for {guest_path}: {said!r}")
         return found.group(1)
 
     def load_and_ask(self, unload_first):
         """Load /live.ko as the crc16 unit and ask it. Returns the answer, or None with what was said."""
         before = "rmmod crc16; " if unload_first else ""
-        said, _ = self.say(before + "insmod /live.ko && insmod /ask.ko && rmmod ask; "
+        said, _ = self.say(before + "insmod /live.ko && insmod /host/ask.ko && rmmod ask; "
                            "dmesg | grep LIVE-ANSWER | tail -n 1 | sed 's/.*LIVE-ANSWER/GOT/'; "
                            "grep -c '^crc16 ' /proc/modules")
         found = re.search(r"GOT ([0-9a-f]{4})", said)
         return (found.group(1) if found else None), said
 
     def close(self):
+        self.drain(0)
         try:
             self.tell_monitor("quit")
         except OSError:
@@ -321,7 +314,6 @@ guest = Guest()
 guest.wait(rb"LIVE-READY", 120)
 cold = time.monotonic() - guest.began
 notes.append(f"A machine from nothing to its shell: {cold:.2f} s (QEMU started, kernel booted, first program ready).")
-guest.put("ask/ask.ko", "/ask.ko")
 
 _, said, _ = sh(WORK)
 work_expected = said.split()[0]
@@ -339,44 +331,56 @@ took, unit = build_kernels_own("kernels-own-again")
 reload(guest, unit, "the kernel's source put back", "the entry put back", True,
        {"the kernel's build of the unit": took}, "No model")
 
-# A snapshot of a machine with no unit loaded, and the changed unit loaded into a machine resumed from it.
-early = Guest()
-early.wait(rb"LIVE-READY", 120)
-early.put("ask/ask.ko", "/ask.ko")
-early.tell_monitor("stop")
-snap_began = time.monotonic()
-early.tell_monitor('migrate "exec:cat > /tmp/before-unit.snapshot"')
-for _ in range(600):
-    if "completed" in early.tell_monitor("info migrate"):
-        break
-    time.sleep(0.05)
-else:
-    raise SystemExit("the snapshot was not written")
-snap_took = time.monotonic() - snap_began
-early.close()
-notes.append(f"The snapshot before any unit is loaded: {os.path.getsize('/tmp/before-unit.snapshot')} bytes, written in {snap_took:.2f} s.")
-
-for label, path, want in (("resumed, the changed unit", changed_unit, False), ("resumed, the kernel's own unit", unit, True)):
-    resumed = Guest(incoming="/tmp/before-unit.snapshot")
-    for _ in range(2000):
-        resumed.tell_monitor("cont")
-        if "running" in resumed.tell_monitor("info status"):
+# A snapshot of a machine with no unit loaded, and a unit loaded into each of two machines resumed from it.
+# The machine is stopped before it mounts the share: QEMU refuses to snapshot a mounted 9p share.
+def snapshot_and_resume():
+    early = Guest(hold=True)
+    early.wait(rb"LIVE-HOLDING", 120)
+    early.tell_monitor("stop")
+    snap_began = time.monotonic()
+    said = early.tell_monitor('migrate "exec:cat > /tmp/before-unit.snapshot"')
+    for _ in range(600):
+        state = early.tell_monitor("info migrate")
+        if "completed" in state:
             break
-        time.sleep(0.005)
+        if "failed" in state:
+            raise SystemExit("the snapshot was refused: " + " ".join((said + state).split())[:400])
+        time.sleep(0.05)
     else:
-        raise SystemExit("the resumed machine did not run")
-    running = time.monotonic() - resumed.began
-    sha = resumed.put(path, "/live.ko")
-    answer, said = resumed.load_and_ask(False)
-    took = time.monotonic() - resumed.began
-    host_sha, blake, size = digest(path)
-    if sha != host_sha:
-        failed.append(f"{label}: the guest read {sha}, the host built {host_sha}")
-    expect(label, answer, want)
-    rows.append(("No model", "resume a snapshot, then load", "the changed unit" if not want else "the kernel's own unit",
-                 {"the machine resumed and running": running, "into the guest, loaded and answering": took - running},
-                 answer, blake, sha, size))
-    resumed.close()
+        raise SystemExit("the snapshot was not written")
+    snap_took = time.monotonic() - snap_began
+    early.close()
+    notes.append(f"The snapshot before any unit is loaded: {os.path.getsize('/tmp/before-unit.snapshot')} bytes, written in {snap_took:.2f} s.")
+    for label, path, want in (("resumed, the changed unit", changed_unit, False), ("resumed, the kernel's own unit", unit, True)):
+        resumed = Guest(incoming="/tmp/before-unit.snapshot", hold=True)
+        for _ in range(2000):
+            resumed.tell_monitor("cont")
+            if "running" in resumed.tell_monitor("info status"):
+                break
+            time.sleep(0.005)
+        else:
+            raise SystemExit("the resumed machine did not run")
+        running = time.monotonic() - resumed.began
+        resumed.wait(rb"LIVE-READY", 120)
+        sha = resumed.put(path, "/live.ko")
+        answer, said = resumed.load_and_ask(False)
+        took = time.monotonic() - resumed.began
+        host_sha, blake, size = digest(path)
+        if sha != host_sha:
+            failed.append(f"{label}: the guest read {sha}, the host built {host_sha}")
+        expect(label, answer, want)
+        rows.append(("No model", "resume a snapshot, then load", "the changed unit" if not want else "the kernel's own unit",
+                     {"the machine resumed and running": running,
+                      "its share mounted, the unit into the guest, loaded and answering": took - running},
+                     answer, blake, sha, size))
+        resumed.close()
+
+
+try:
+    snapshot_and_resume()
+except SystemExit as stopped:
+    failed.append(f"resume from a snapshot: {stopped}")
+    notes.append(f"Resume from a snapshot: not measured. {stopped}")
 
 _, said, _ = sh("grep -c 'CONFIG_LIVEPATCH=y' .config || true; grep -c 'CONFIG_DYNAMIC_FTRACE=y' .config || true; "
                 "grep -c 'CONFIG_MODULE_UNLOAD=y' .config || true", cwd=LINUX)
