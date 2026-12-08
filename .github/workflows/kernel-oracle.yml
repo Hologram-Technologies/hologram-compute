@@ -1027,12 +1027,14 @@ jobs:
           initrd/bin/busybox --list | grep -x base64
           install -m 755 repo/vv/kernel/live/init initrd/init
           (cd initrd && find . | LC_ALL=C sort | cpio --quiet -o -H newc --reproducible) > live.cpio
-          # The asking module, against the tree's own list of what the kernel's units export,
-          # before any one unit is built here (that build writes the list again, shorter).
+          # The asking module, against crc16's line of the list the unit's own build writes.
           export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
           mkdir ask && cp repo/vv/kernel/live/ask.c repo/vv/kernel/live/Kbuild ask/
-          test "$(awk -F'\t' '$2 == "crc16"' linux/Module.symvers | wc -l)" = 1
-          (cd linux && make LLVM=1 LOCALVERSION= M="$(cd ../ask && pwd)" modules)
+          (cd linux && make LLVM=1 LOCALVERSION= lib/crc/crc16.ko)
+          awk -F'\t' '$2 == "crc16"' linux/Module.symvers > crc16.symvers
+          wc -l linux/Module.symvers crc16.symvers
+          test "$(wc -l < crc16.symvers)" = 1
+          (cd linux && make LLVM=1 LOCALVERSION= M="$(cd ../ask && pwd)" KBUILD_EXTRA_SYMBOLS="$(cd .. && pwd)/crc16.symvers" modules)
           llvm-strip --strip-debug ask/ask.ko
           modinfo ask/ask.ko
       - name: Swap the unit in the running guest, three ways asked, each stage timed
