@@ -615,7 +615,9 @@ jobs:
             # unit checks must have been refused. A defect that gets through is the failure.
             if [ "${status:-0}" = 0 ]; then echo "the exercise completed on a unit with a planted defect"; exit 1; fi
             if grep -a -q 'UNIT-FAILED' "${{ matrix.run }}.console"; then echo "the kernel refused the unit: nothing was tested"; exit 1; fi
-            grep -a 'ext4_check_descriptors: Checksum for group' "${{ matrix.run }}.console"
+            # Alpine keeps the kernel's own line off the console; the refusal is seen as the mount
+            # reports it. Either is the file system refused on its checksums.
+            grep -a 'ext4_check_descriptors: Checksum for group\|mounting /dev/loop0 on /mnt/u failed: Data consistency error' "${{ matrix.run }}.console"
             echo "the planted defect stopped the exercise, as it must"
             exit 0
           fi
@@ -835,11 +837,11 @@ jobs:
           for run in baseline-1 debian; do
             echo "== $run"
             grep '^instructions \|^clock ' "runs/$run.trace"
-            grep -a '^UPTIME \|Startup finished\|^Mem:\|^MemTotal\|^MemAvailable\|^Slab\|^RELEASE \|^CONFIG-AT ' "runs/$run.console"
+            grep -a 'UPTIME [0-9]\|Startup finished\|^Mem:\|^MemTotal\|^MemAvailable\|^Slab\|^RELEASE \|^CONFIG-AT ' "runs/$run.console"
           done
           # UPTIME is the guest's seconds since boot when the first command after the login ran.
-          grep -a -q '^UPTIME [0-9]' runs/baseline-1.console
-          grep -a -q '^UPTIME [0-9]' runs/debian.console
+          grep -a -q 'UPTIME [0-9]' runs/baseline-1.console
+          grep -a -q 'UPTIME [0-9]' runs/debian.console
           grep -a -q '^CONFIG-AT /boot/config-[0-9]' runs/baseline-1.console
       # The root is Alpine's mini root file system by checksum, plus packages apk verified by
       # Alpine's keys. Their versions are recorded in the repository; another set is a failure.
