@@ -540,8 +540,12 @@ jobs:
           cp -r ../repo/vv/kernel/units/crc32c/caller ../caller
           make LLVM=1 LOCALVERSION= M="$(cd ../caller && pwd)" modules
           cp ../caller/crc32c_caller.ko ../unit-out/crc32c_caller.ko
-          llvm-strip --strip-debug ../unit-out/crc32c-cryptoapi-model.ko ../unit-out/crc32c_caller.ko
-          for built in ../unit-out/crc32c-cryptoapi-model.ko ../unit-out/crc32c_caller.ko; do
+          # The speed module: times 256 MiB through whichever units are loaded.
+          cp -r ../repo/vv/kernel/speed ../speed
+          make LLVM=1 LOCALVERSION= M="$(cd ../speed && pwd)" modules
+          cp ../speed/unit_speed.ko ../unit-out/unit_speed.ko
+          llvm-strip --strip-debug ../unit-out/crc32c-cryptoapi-model.ko ../unit-out/crc32c_caller.ko ../unit-out/unit_speed.ko
+          for built in ../unit-out/crc32c-cryptoapi-model.ko ../unit-out/crc32c_caller.ko ../unit-out/unit_speed.ko; do
             modinfo "$built"
             modinfo -F vermagic "$built" | grep -q "^$(cat include/config/kernel.release) "
           done
@@ -773,6 +777,152 @@ jobs:
             ${{ matrix.run }}.blocks
             ${{ matrix.run }}.calls
             ${{ matrix.run }}.coverage
+
+  # The cost of each unit from its model beside the kernel's own: 256 MiB through crc16 and
+  # through the crypto API's crc32c, timed by the machine's own clock, on two machines. The
+  # emulator's clock is its count of instructions, so its figure is instructions. Under KVM the
+  # kernel runs on this runner's processor, so that figure is time on one shared processor.
+  speed:
+    name: 256 MiB through each unit (${{ matrix.units }})
+    needs: [build, unit, harness]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        units: [kernel, model]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: configuration
+          path: configuration
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: oracle-a-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: unit-out
+          key: unit-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: harness
+          path: target/release/examples
+      - run: chmod +x target/release/examples/lockstep && ln -s out/oracle oracle
+      - name: The first program's shell, from Debian's snapshot
+        run: |
+          set -eu
+          docker run --rm -v "$PWD/busybox:/out" -e DEBIAN_SNAPSHOT debian:trixie-slim sh -euc '
+            rm -f /etc/apt/sources.list.d/*
+            echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+            apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update -q
+            cd /tmp && apt-get download -q busybox-static && dpkg-deb -x busybox-static_*.deb x
+            cp x/usr/bin/busybox /out/busybox || cp x/bin/busybox /out/busybox
+            dpkg-deb -f busybox-static_*.deb Version > /out/version'
+          cat busybox/version
+          sha256sum busybox/busybox
+      - name: The initrd, with the kernel's units or the models'
+        run: |
+          set -eu
+          mkdir -p initrd/bin initrd/m/after
+          cp busybox/busybox initrd/bin/busybox
+          install -m 755 vv/kernel/init initrd/init
+          cp oracle/m/*.ko initrd/m/
+          if [ "${{ matrix.units }}" = model ]; then
+            cp unit-out/crc16-model.ko initrd/m/crc16.ko
+            cp unit-out/crc32c-cryptoapi-model.ko initrd/m/crc32c-cryptoapi.ko
+          fi
+          sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
+          test "$(wc -l < initrd/m/order)" = 17
+          echo crc16 > initrd/m/watched
+          echo crc16 > initrd/m/entries
+          touch initrd/m/stop
+          cp unit-out/unit_speed.ko initrd/m/after/
+          find initrd -exec touch -h -d @0 {} +
+          sudo chown -R 0:0 initrd
+          (cd initrd && find . | LC_ALL=C sort | sudo cpio --quiet -o -H newc --reproducible) > initrd.cpio
+          sha256sum initrd.cpio initrd/m/crc16.ko initrd/m/crc32c-cryptoapi.ko
+      - name: On the emulator
+        run: |
+          set -eu
+          target/release/examples/lockstep \
+            --kernel oracle/vmlinux --initrd initrd.cpio --ram-mib 1024 \
+            --cmdline "console=ttyS0 rdinit=/init nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0" \
+            --budget 120000000000 --script vv/kernel/speed/speed.script --out "emulator-${{ matrix.units }}" || status=$?
+          grep -a 'SPEED\|UNIT-FAILED\|AFTER-' "emulator-${{ matrix.units }}.console" || true
+          exit "${status:-0}"
+      - name: On this runner's processor, under KVM
+        run: |
+          set -eu
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -y -q qemu-system-x86 >/dev/null
+          qemu-system-x86_64 --version | head -1
+          ls -l /dev/kvm
+          grep -m1 'model name' /proc/cpuinfo | tee "kvm-${{ matrix.units }}.processor"
+          # The same kernel and the same initrd. The kernel is started directly, with no firmware's loader.
+          sudo qemu-system-x86_64 -enable-kvm -cpu host -m 1024 -display none -no-reboot \
+            -kernel oracle/vmlinux -initrd initrd.cpio \
+            -append "console=ttyS0 rdinit=/init nokaslr nmi_watchdog=0" \
+            -serial "file:kvm-${{ matrix.units }}.console" &
+          waited=0
+          until sudo grep -a -q 'SPEED-DONE\|AFTER-FAILED\|Kernel panic' "kvm-${{ matrix.units }}.console" 2>/dev/null; do
+            sleep 5; waited=$((waited + 5))
+            if [ "$waited" -ge 1500 ]; then echo "no answer in $waited seconds"; break; fi
+          done
+          sudo pkill qemu-system-x86 || true
+          sudo chmod a+r "kvm-${{ matrix.units }}.console"
+          tail -c 1500 "kvm-${{ matrix.units }}.console"
+          grep -a 'SPEED' "kvm-${{ matrix.units }}.console"
+          grep -a -q 'SPEED-DONE' "kvm-${{ matrix.units }}.console"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: speed-${{ matrix.units }}
+          path: |
+            emulator-${{ matrix.units }}.console
+            emulator-${{ matrix.units }}.trace
+            kvm-${{ matrix.units }}.console
+            kvm-${{ matrix.units }}.processor
+
+  cost:
+    name: What each unit from its model costs
+    needs: [speed, projection]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: speed-*
+          merge-multiple: true
+          path: speed
+      - uses: actions/download-artifact@v4
+        with:
+          name: projected
+          path: projected
+      - uses: actions/download-artifact@v4
+        with:
+          name: projected-crc32c
+          path: projected-crc32c
+      - name: The answers, against the models; the times, beside each other
+        run: |
+          set -eu
+          mkdir expected && cp vv/kernel/speed/expected.rs projected/crc16_model.rs projected-crc32c/crc32c_model.rs expected/
+          rustc --edition 2021 -C opt-level=3 expected/expected.rs -o expected/expected
+          expected/expected | tee expected.txt
+          cat speed/*.processor
+          python3 vv/kernel/speed/cost.py expected.txt speed | tee cost.md
+          cat cost.md >> "$GITHUB_STEP_SUMMARY"
+          # The planted defect: the same judgement with one expected answer changed must fail.
+          sed 's/^crc32c ./crc32c z/' expected.txt > defect.txt
+          if python3 vv/kernel/speed/cost.py defect.txt speed > /dev/null 2>&1; then echo "a wrong expected answer was not seen"; exit 1; fi
+          echo "the planted defect is seen: a changed expected answer fails the judgement"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cost
+          path: cost.md
 
   node:
     name: A Kubernetes node's check of the configuration
