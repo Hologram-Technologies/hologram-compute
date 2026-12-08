@@ -9,8 +9,8 @@ Method, so that any run gives the same number:
   1. A compiled source is the file named on the `source_<object> := <file>` line of an object's
      command file (`.<object>.cmd`), where the command defines __KERNEL__ (so programs built for
      the build's own computer are left out). C and assembly sources count; headers do not.
-  2. An object belongs to a module if a module's `.mod` file lists it; the modules are those in
-     `modules.order`. It belongs to vmlinux if `vmlinux.a` lists it. Anything else compiled for
+  2. An object belongs to a module if a module's `.mod` file lists it; the modules are those with
+     a `.mod` file in the tree. It belongs to vmlinux if `vmlinux.a` lists it. Anything else compiled for
      the kernel (the two `lib.a` archives the link takes from as needed, the boot wrapper, the
      vDSO, the real-mode blob) is counted apart and is not in the total.
   3. A source's size is its count of newline bytes.
@@ -57,15 +57,18 @@ for folder, names, files in os.walk("."):
 # 2. where each object goes
 module_of = {}
 modules = []
-for line in open("modules.order"):
-    built = line.strip()
-    if not built:
-        continue
-    stem = re.sub(r"\.(o|ko)$", "", built)
-    name = os.path.basename(stem)
-    modules.append(name)
-    for part in open(stem + ".mod").read().split():
-        module_of[norm(part)] = name
+# The kept tree has no modules.order (the last single-unit builds leave none), so the modules
+# are found by their .mod files: one per module, listing the objects linked into it.
+for folder, names, files in os.walk("."):
+    names[:] = [n for n in names if not (folder == "." and n in ("scripts", "tools", ".git"))]
+    for name in sorted(files):
+        if not name.endswith(".mod"):
+            continue
+        unit = name[:-4]
+        assert not (unit in modules and unit in machine), f"two modules named {unit}"
+        modules.append(unit)
+        for part in open(os.path.join(folder, name)).read().split():
+            module_of[norm(part)] = unit
 missing = [unit for unit in machine if unit not in modules]
 assert not missing, f"not a module in this build: {missing}"
 
