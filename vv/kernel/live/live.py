@@ -111,6 +111,7 @@ class Guest:
             left = deadline - time.monotonic()
             if left <= 0:
                 sys.stdout.write(self.text[-3000:].decode("utf-8", "replace"))
+                open(os.path.join(ROOT, f"live-{self.name}.console"), "wb").write(self.text)
                 raise SystemExit(f"{self.name}: no {pattern!r} in {seconds} s")
             self.serial.settimeout(left)
             try:
@@ -133,8 +134,15 @@ class Guest:
 
     def put(self, host_path, guest_path):
         """Give the guest a file over its console and have it say the file's SHA-256."""
-        body = base64.encodebytes(open(host_path, "rb").read())
-        self.serial.sendall(f"base64 -d > {guest_path} <<'LIVE_END'\n".encode() + body + b"LIVE_END\n")
+        # In pieces, each answered before the next is typed: a serial console has no flow control,
+        # and what the guest has not read yet when more arrives is dropped.
+        lines = base64.encodebytes(open(host_path, "rb").read()).splitlines(keepends=True)
+        self.say(f": > {guest_path}")
+        for at in range(0, len(lines), 24):
+            piece = b"".join(lines[at:at + 24]).decode()
+            _, status = self.say(f"base64 -d >> {guest_path} <<'LIVE_END'\n{piece}LIVE_END")
+            if status != 0:
+                raise SystemExit(f"{self.name}: piece {at // 24} of {guest_path} was refused")
         said, status = self.say(f"sha256sum {guest_path}")
         found = re.search(r"\b([0-9a-f]{64})\b", said)
         if status != 0 or not found:
