@@ -5,12 +5,16 @@ repository and nothing the workflow builds is published.
 
 - `init`: the first program of a lockstep machine. It loads the 17 units in
   the native monitor's order and tells the run where the watched unit is.
-- `exercise.script`: boots an unmodified Debian 13 root, reads how long the
-  boot took and what memory is in use, makes an ext4 file system without
+- `alpine/root.sh`: the root of a lockstep machine: Alpine's mini root file
+  system by version and by its bytes, with `alpine-base` and `e2fsprogs` added by
+  Alpine's own `apk`. `alpine/packages.txt` records every package and version;
+  the verdict fails on another set.
+- `exercise.script`: boots that root, reads the guest's seconds since boot at
+  the first command after the login and what memory is in use, makes an ext4 file system without
   `metadata_csum` (so its group descriptors are checked with `crc16`), writes
   to it, checks it, powers off.
-- `measure.script`: the same reading on Debian's own kernel and initrd, so the
-  two kernels are read on one machine.
+- `measure.script`: the same reading on Debian 13 with Debian's own kernel and
+  initrd, so the two are read on one machine.
 - `units/crc16/`: the boundary between the kernel and the `crc16` unit built
   from its LexLean model: `boundary.rs` and `crc16_glue.c`. `table.rs` computes
   the unit's table from the model when the unit is built. `vectors.rs` decides
@@ -24,6 +28,59 @@ The harness is `spaces/holospaces/examples/lockstep.rs`; the probe is
 The console, every `virtio-blk` request in order, the disk left behind and how
 the machine stopped, each named by BLAKE3. Whether two traces are equal is
 decided by the `Kernel.Lockstep` word of holo-linux's model, not here.
+
+## The base (run 47975344407, 2026-12-08)
+
+The oracle is torvalds/linux v7.3 (`c03c1a14507d`), unpatched. Alpine 3.25.0
+ships `linux-lts` 7.3.7-r1; 7.3.7 is a stable release and is not in
+torvalds/linux, so the oracle is the tag it descends from and is without the
+stable fixes Alpine's kernel has. Its configuration is Alpine's `virt`
+configuration (aports by commit, the file by its bytes) with the 127 options
+`Kernel.Config` states applied on top; the build fails if one does not stand.
+The 17 units are modules, as Alpine's `virt` has them; `virtio-gpu` and
+`virtio-input` are built in. The root is Alpine 3.25.0 (OpenRC, musl, busybox).
+
+All 16 jobs passed. The two builds have equal names. Two baseline runs and the
+run with the rebuilt unit are Lockstep-agreed: 7,332,921,112 instructions,
+1,952 calls into `crc16`. The planted defect is seen three ways: the mount of
+the file system is refused (`Data consistency error`; Alpine keeps the
+kernel's own line off the console), the trace differs from the baseline's, and
+2 of its 12 recorded calls do not answer as the model does. The baseline's
+1,952 calls and the other-code build's 1,952 are Vector-agreed with the model
+(979 distinct inputs), as are the 1,964 of the unit built from the model (985
+distinct inputs). Inside the unit the kernel's own `crc16` ran 3,541,490
+instructions and the model's 5,331,392: 1.5 times. On the earlier base the
+ratio was 7.1 on another workload; why it differs was not looked into.
+
+Beside Debian 13 on its own kernel (6.12.118), same machine, same emulator.
+The first figure is the guest's own seconds since boot when the first command
+after the login ran; it is the emulator's clock, not a person's wait.
+
+| | v7.3, Alpine 3.25.0 | Debian 13, its own 6.12.118 |
+|---|---|---|
+| Guest seconds to the first command | 117.12 | 581.46 |
+| Memory in use (`free -k`) | 54,524 kB | 141,940 kB |
+| Slab | 12,964 kB | 16,328 kB |
+| Instructions for the whole run | 7,332,921,112 | 11,830,820,568 |
+
+The two runs do not do the same work after the login, so the last row is not a
+comparison of kernels. The two rows above it compare a kernel and its
+distribution together, not the kernel alone.
+
+Alpine's configuration gives every exported symbol a version. A unit built
+later in a kept copy of the tree needs the kernel's: `vmlinux.o` without its
+debugging information and the archives that list the kernel's objects stay in
+that copy. This release also names a unit by its sources, read from a command
+file beside each object; the shipped object's is written by the workflow and
+names the boundary and the projected model.
+
+Not done on this base: a root file system built into the kernel. ext4 built in
+selects `crc16` built in, and a built-in unit cannot be swapped as a module;
+that needs a swap at link time or a live patch and is a separate step.
+
+The sections below were found on the earlier base (v6.12, the default
+configuration, a Debian 13 root) and are kept as found. The first falsifier's
+result stands on this base: the other-code build is compared call by call.
 
 ## What was found (2026-12-07)
 
@@ -87,10 +144,13 @@ Ready on this kernel is not run here. The first program copies the kernel's
 configuration to `/boot/config-<release>` in the root, where the check reads
 it on a machine.
 
-Five of the names (`CRYPTO_AEAD`, `CRYPTO_GCM`, `CRYPTO_GHASH`,
+On the earlier base, five of the names (`CRYPTO_AEAD`, `CRYPTO_GCM`, `CRYPTO_GHASH`,
 `CRYPTO_SEQIV`, `XFRM_ALGO`) are modules in Debian's kernel and built in here:
 other built-in code of v6.12's default configuration selects them, and the
-check takes either.
+check takes either. On v7.3, of the 62 options the check
+names, three are missing and none of those is one it requires:
+`RT_GROUP_SCHED`, `CRYPTO_GHASH` and `INET_XFRM_MODE_TRANSPORT`. v7.3 has no
+option of the last two names.
 
 Cpusets need a kernel built for many processors, so the oracle is now built
 with `CONFIG_SMP=y`. One processor is the machine's: the emulator has one.
