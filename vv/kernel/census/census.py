@@ -21,7 +21,13 @@ Method, so that any run gives the same register:
      numbering of unnamed strings removed.
   5. Its lines are from the line its definition starts on to the last line any of its own
      instructions carries (instructions inlined from elsewhere do not count).
-  6. A function defined in a header and emitted by many sources is one record: the same file,
+  6. Two shapes a machine pass can take are counted beside the classes. Shape 1: no loop; every
+     load and store is at a constant offset from a pointer argument; no load can follow a store;
+     no other cause; it calls nothing, or only shape 1 functions. Shape 2: one loop, not nested;
+     every load and store is reached from a pointer argument (any offset) or reads a constant
+     table, and at least one is; no other cause; it calls only shape 1 functions. `1c` is shape 1
+     but for reads of a constant table; `2+` is shape 2 but for the number of loops.
+  7. A function defined in a header and emitted by many sources is one record: the same file,
      line and name.
 """
 import hashlib
@@ -178,9 +184,22 @@ def read_module(text, unit):
         callees = set()
         reads_constant = False
         defined = {}
-        touched = []  # (how, operand text)
+        touched = []  # (how, operand text, block, position)
         blocks = {"": set()}
         block = ""
+        opened = head[found.end():]
+        depth, close = 1, 0
+        for close, char in enumerate(opened):
+            depth += (char == "(") - (char == ")")
+            if depth == 0:
+                break
+        pointers = set()
+        for part in split_top(opened[:close]):
+            given = re.search(r"(%(?:" + NAME + r"))\s*$", part)
+            if given and part.strip().startswith("ptr"):
+                pointers.add(given.group(1))
+        other_memory = False
+        position = 0
         last = 0
         own = DBG.search(head)
         own = own.group(1) if own else None
@@ -202,6 +221,7 @@ def read_module(text, unit):
                     scope = (field(inside, "scope") or "").lstrip("!")
                     if subprogram_of(scope) == own:
                         last = max(last, int(field(inside, "line") or 0))
+            position += 1
             assigned = ASSIGN.match(line)
             rest = assigned.group(2) if assigned else line
             rest = re.sub(r"^(tail |musttail |notail )", "", rest)
@@ -210,12 +230,18 @@ def read_module(text, unit):
                 defined[assigned.group(1)] = ("alloca", None)
             elif word == "getelementptr":
                 parts = split_top(rest)
-                defined[assigned.group(1)] = ("via", parts[1] if len(parts) > 1 else "")
+                fixed = all(re.match(r"^\s*i\d+ -?\d+\s*$", index) for index in parts[2:])
+                defined[assigned.group(1)] = ("via" if fixed else "walk", [parts[1] if len(parts) > 1 else ""])
+            elif word == "phi" and assigned and rest.startswith("phi ptr"):
+                defined[assigned.group(1)] = ("walk", re.findall(r"\[ ([^,\]]+),", rest))
+            elif word == "select" and assigned and " ptr " in rest:
+                parts = split_top(rest)
+                defined[assigned.group(1)] = ("walk", parts[1:3])
             elif word in ("load", "store"):
                 parts = split_top(rest)
                 if " atomic " in parts[0] + " ":
                     causes.add("atomic")
-                touched.append(("ptr-read" if word == "load" else "ptr-write", parts[1] if len(parts) > 1 else ""))
+                touched.append(("ptr-read" if word == "load" else "ptr-write", parts[1] if len(parts) > 1 else "", block, position))
             elif word in ("atomicrmw", "cmpxchg"):
                 causes.add("atomic")
             elif word in ("call", "invoke", "callbr"):
@@ -246,67 +272,146 @@ def read_module(text, unit):
                 if target.startswith("llvm."):
                     if re.match(r"llvm\.(memcpy|memmove)", target):
                         parts = split_top(inside)
-                        touched.append(("ptr-write", parts[0]))
-                        touched.append(("ptr-read", parts[1] if len(parts) > 1 else ""))
+                        touched.append(("ptr-write", parts[0], block, position))
+                        touched.append(("ptr-read", parts[1] if len(parts) > 1 else "", block, position))
+                        other_memory = True
                     elif target.startswith("llvm.memset"):
-                        touched.append(("ptr-write", split_top(inside)[0]))
+                        touched.append(("ptr-write", split_top(inside)[0], block, position))
+                        other_memory = True
                     continue
                 if LOCK.search(target):
                     causes.add("lock")
                 elif MEMORY.match(target):
+                    other_memory = True
                     causes.add("ptr-read")
                     if re.search(r"memcpy|memmove|memset", target):
                         causes.add("ptr-write")
                 else:
                     callees.add(target)
 
-        def root(operand, depth=0):
+        def root(operand, seen=()):
+            """Where a pointer comes from: `argument` (constant offsets only), `argument-walk`,
+            `stack`, `global`, `percpu` or `pointer` (anything else)."""
             if "addrspace(256)" in operand or "addrspace(257)" in operand:
                 return "percpu", None
             named = GLOBAL_REF.search(operand)
             if named:
                 return "global", named.group(1).strip('"')
             local = LOCAL_REF.search(operand)
-            if local and depth < 64:
-                how = defined.get("%" + local.group(1))
-                if how and how[0] == "alloca":
-                    return "stack", None
-                if how and how[0] == "via":
-                    return root(how[1], depth + 1)
+            if not local:
+                return "pointer", None
+            name = "%" + local.group(1)
+            if name in pointers:
+                return "argument", None
+            how = defined.get(name)
+            if name in seen:
+                return "again", None  # a pointer stepped round a loop comes back to itself
+            if how is None or len(seen) > 64:
+                return "pointer", None
+            if how[0] == "alloca":
+                return "stack", None
+            kinds = {root(part, seen + (name,))[0] for part in how[1]} - {"again"}
+            if not kinds:
+                return "again", None
+            if len(kinds) == 1 and kinds <= {"stack", "percpu"}:
+                return kinds.pop(), None
+            if kinds <= {"argument", "argument-walk"} and kinds:
+                return ("argument" if how[0] == "via" and kinds == {"argument"} else "argument-walk"), None
+            if kinds == {"global"} and len(how[1]) == 1:
+                return root(how[1][0], seen + (name,))
             return "pointer", None
 
-        for how, operand in touched:
+        walked = False
+        at_argument = []  # (how, block, position)
+        for how, operand, where_block, where_at in touched:
             kind, which = root(operand)
-            if kind == "pointer":
+            if kind == "again":
+                kind = "pointer"
+            if kind in ("argument", "argument-walk"):
                 causes.add(how)
+                walked = walked or kind == "argument-walk"
+                at_argument.append((how, where_block, where_at))
+            elif kind == "pointer":
+                causes.add(how)
+                other_memory = True
             elif kind == "global" and which in constant and how == "ptr-read":
                 reads_constant = True
             else:
                 causes.add(kind)
+                other_memory = True
 
-        # a loop: a cycle among the blocks
-        state = {}
-        looped = False
+        # loops: the groups of blocks that reach one another
+        order, visited = [], set()
         for start in blocks:
-            if start in state or looped:
+            if start in visited:
                 continue
+            visited.add(start)
             walk = [(start, iter(sorted(blocks.get(start, ()))))]
-            state[start] = 1
-            while walk and not looped:
-                node, rest_of = walk[-1]
-                for following in rest_of:
-                    if state.get(following) == 1:
-                        looped = True
-                        break
-                    if following not in state:
-                        state[following] = 1
-                        walk.append((following, iter(sorted(blocks.get(following, ())))))
+            while walk:
+                node, following = walk[-1]
+                for target in following:
+                    if target not in visited:
+                        visited.add(target)
+                        walk.append((target, iter(sorted(blocks.get(target, ())))))
                         break
                 else:
-                    state[node] = 2
+                    order.append(node)
                     walk.pop()
-        if looped:
+        before = {}
+        for node, targets in blocks.items():
+            for target in targets:
+                before.setdefault(target, set()).add(node)
+        group = {}
+        for start in reversed(order):
+            if start in group:
+                continue
+            group[start] = start
+            walk = [start]
+            while walk:
+                node = walk.pop()
+                for source in before.get(node, ()):
+                    if source not in group:
+                        group[source] = start
+                        walk.append(source)
+        members = {}
+        for node, leader in group.items():
+            members.setdefault(leader, set()).add(node)
+        rings = [nodes for nodes in members.values() if len(nodes) > 1 or any(n in blocks.get(n, ()) for n in nodes)]
+        loops = "none"
+        if rings:
             causes.add("loop")
+            loops = "many"
+            if len(rings) == 1:
+                ring = rings[0]
+                heads = {n for n in ring if n == "" or any(source not in ring for source in before.get(n, ()))}
+                if len(heads) == 1:
+                    # with its one way in taken out, a loop that is not nested has no cycle left
+                    inner = {n: {t for t in blocks.get(n, ()) if t in ring and t not in heads} for n in ring - heads}
+                    left = dict(inner)
+                    while True:
+                        ends = [n for n, targets in left.items() if not (targets & left.keys())]
+                        if not ends:
+                            break
+                        for n in ends:
+                            del left[n]
+                    if not left:
+                        loops = "one"
+
+        # can a load follow a store? (asked only where there is no loop)
+        follows = False
+        if loops == "none":
+            stores = [(b, at) for how, b, at in at_argument if how == "ptr-write"]
+            reads = [(b, at) for how, b, at in at_argument if how == "ptr-read"]
+            for store_block, store_at in stores:
+                reach, walk = set(), [store_block]
+                while walk:
+                    for target in blocks.get(walk.pop(), ()):
+                        if target not in reach:
+                            reach.add(target)
+                            walk.append(target)
+                if any((b == store_block and at > store_at) or b in reach for b, at in reads):
+                    follows = True
+                    break
 
         first = None
         path = None
@@ -325,6 +430,9 @@ def read_module(text, unit):
             "causes": sorted(causes),
             "callees": sorted(callees),
             "constant": reads_constant,
+            "loops": loops,
+            "memory": "other" if other_memory else ("walk" if walked else ("fixed" if at_argument else "none")),
+            "follows": follows,
         })
     return records
 
@@ -349,6 +457,27 @@ def judge(records):
             if record["class"] is None and not record["causes"] and not record["outside"]:
                 if all(item["class"] in ("pure", "closure") for item in record["reached"]):
                     record["class"] = "closure"
+                    changed = True
+    # the two shapes of the mechanical lane, from a function's own causes
+    memory_only = {"ptr-read", "ptr-write"}
+    for record in records:
+        own = set(record["causes"])
+        record["shape"] = "-"
+        record["fits"] = None
+        if record["memory"] == "other" or record["outside"]:
+            continue
+        if record["loops"] == "none" and own <= memory_only and record["memory"] in ("none", "fixed") and not record["follows"]:
+            record["fits"] = "1c" if record["constant"] else "1"
+        elif record["loops"] != "none" and own <= memory_only | {"loop"} and record["memory"] in ("fixed", "walk"):
+            record["fits"] = "2" if record["loops"] == "one" else "2+"
+    changed = True
+    while changed:
+        changed = False
+        for record in records:
+            if record["fits"] and record["shape"] == "-":
+                allowed = ("1",) if record["fits"] == "1" else ("1", "1c")
+                if all(item["shape"] in allowed for item in record["reached"]):
+                    record["shape"] = record["fits"]
                     changed = True
     for record in records:
         if record["class"] is None:
@@ -519,22 +648,40 @@ def main():
         many = sum(1 for r in stopped if len(r["causes"]) > 1)
         out.write(f"\nA stopped function is counted under every cause it has; {number(many)} of the {number(len(stopped))} have more than one.\n")
 
+        out.write("\n| Shape of the mechanical lane | Functions | Lines | In the 17 modules | Lines | Built in | Lines |\n|---|---|---|---|---|---|---|\n")
+        titles = (
+            ("1", "Shape 1: no loop, fixed reads and writes at its pointer arguments, reads before writes"),
+            ("1c", "Shape 1 but for reading a constant table"),
+            ("2", "Shape 2: one loop over its pointer arguments, constant tables allowed"),
+            ("2+", "Shape 2 but for having more than one loop, or a nested one"),
+        )
+        for key, title in titles:
+            fit = [r for r in kept if r["shape"] == key]
+            inside = [r for r in fit if scope[id(r)] == "modules"]
+            built = [r for r in fit if scope[id(r)] == "vmlinux"]
+            cells = [number(v) for part in (fit, inside, built) for v in tally(part)]
+            out.write(f"| {title} | " + " | ".join(cells) + " |\n")
+        ones = [r for r in kept if r["shape"] in ("1", "1c")]
+        bare = [r for r in ones if r["memory"] == "none"]
+        out.write(f"\nOf the {number(len(ones))} functions of shape 1 (both rows), {number(len(bare))} touch no memory at all and {number(len(ones) - len(bare))} read or write through an argument. A shape counts the function's own lines; a function it calls is its own record.\n")
+
         by_file = {}
-        for record in classes["pure"] + classes["closure"]:
-            entry = by_file.setdefault(record["file"] or record["unit"], [0, 0, 0, 0])
-            entry[0 if record["class"] == "pure" else 2] += 1
-            entry[1 if record["class"] == "pure" else 3] += record["lines"]
-        out.write("\n| File (top 20 by pure lines) | Pure functions | Pure lines | By closure | Lines by closure |\n|---|---|---|---|---|\n")
-        for path, entry in sorted(by_file.items(), key=lambda item: (-item[1][1], item[0]))[:20]:
-            out.write(f"| `{path}` | {entry[0]} | {entry[1]} | {entry[2]} | {entry[3]} |\n")
+        for record in kept:
+            if record["shape"] in ("1", "1c", "2"):
+                entry = by_file.setdefault(record["file"] or record["unit"], [0, 0, 0, 0])
+                entry[0 if record["shape"] != "2" else 2] += 1
+                entry[1 if record["shape"] != "2" else 3] += record["lines"]
+        out.write("\n| File (top 20 by lines that fit shape 1, with or without a table, or shape 2) | Lines | Shape 1 functions | Lines | Shape 2 functions | Lines |\n|---|---|---|---|---|---|\n")
+        for path, entry in sorted(by_file.items(), key=lambda item: (-(item[1][1] + item[1][3]), item[0]))[:20]:
+            out.write(f"| `{path}` | {entry[1] + entry[3]} | {entry[0]} | {entry[1]} | {entry[2]} | {entry[3]} |\n")
 
     with open(register_path, "w", encoding="utf-8") as register:
         for record in sorted(kept, key=lambda r: (r["key"], r["name"])):
             place = f"{record['file'] or record['unit']}:{record['line'] or 0}"
-            register.write(f"{record['key'][:32]}\t{record['class']}\t{record['name']}\t{place}\t{record['lines']}\t{','.join(record['causes'])}\n")
+            register.write(f"{record['key'][:32]}\t{record['class']}\t{record['shape']}\t{record['name']}\t{place}\t{record['lines']}\t{','.join(record['causes'])}\n")
     whole = digest(open(register_path, "rb").read())
     with open(out_path, "a", encoding="utf-8") as out:
-        out.write(f"\nThe register (one line a function: key, class, symbol, place, lines, causes) has the {HASH} `{whole}`.\n")
+        out.write(f"\nThe register (one line a function: key, class, shape, symbol, place, lines, causes) has the {HASH} `{whole}`.\n")
     print(open(out_path, encoding="utf-8").read())
 
 
@@ -543,7 +690,7 @@ def selftest():
     text = sys.stdin.read()
     expected = json.load(open(sys.argv[2], encoding="utf-8"))
     records = judge(read_module(text, "selftest.c"))
-    got = {r["name"]: [r["class"]] + [c for c in r["causes"]] for r in records}
+    got = {r["name"]: [r["class"]] + [c for c in r["causes"]] + ["shape " + r["shape"]] for r in records}
     wrong = {name: (want, got.get(name)) for name, want in expected.items() if got.get(name) != want}
     for name, (want, have) in sorted(wrong.items()):
         print(f"{name}: expected {want}, read {have}")

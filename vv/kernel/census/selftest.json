@@ -1,17 +1,96 @@
 {
-  "add": ["pure"],
-  "looks_up": ["pure"],
-  "calls_pure": ["closure"],
-  "calls_closure": ["closure"],
-  "reads": ["stopped", "ptr-read"],
-  "writes": ["stopped", "ptr-write"],
-  "loops": ["stopped", "loop"],
-  "global_read": ["stopped", "global"],
-  "global_write": ["stopped", "global"],
-  "indirect": ["stopped", "indirect"],
-  "atomic": ["stopped", "atomic"],
-  "assembly": ["stopped", "asm"],
-  "stack": ["stopped", "stack"],
-  "calls_outside": ["stopped", "outside"],
-  "calls_stopped": ["stopped", "stopped-callee"]
+ "add": [
+  "pure",
+  "shape 1"
+ ],
+ "looks_up": [
+  "pure",
+  "shape 1c"
+ ],
+ "calls_pure": [
+  "closure",
+  "shape 1"
+ ],
+ "calls_closure": [
+  "closure",
+  "shape 1"
+ ],
+ "reads": [
+  "stopped",
+  "ptr-read",
+  "shape 1"
+ ],
+ "writes": [
+  "stopped",
+  "ptr-write",
+  "shape 1"
+ ],
+ "loops": [
+  "stopped",
+  "loop",
+  "shape -"
+ ],
+ "global_read": [
+  "stopped",
+  "global",
+  "shape -"
+ ],
+ "global_write": [
+  "stopped",
+  "global",
+  "shape -"
+ ],
+ "indirect": [
+  "stopped",
+  "indirect",
+  "shape -"
+ ],
+ "atomic": [
+  "stopped",
+  "atomic",
+  "shape -"
+ ],
+ "assembly": [
+  "stopped",
+  "asm",
+  "shape -"
+ ],
+ "stack": [
+  "stopped",
+  "stack",
+  "shape -"
+ ],
+ "calls_outside": [
+  "stopped",
+  "outside",
+  "shape -"
+ ],
+ "calls_stopped": [
+  "stopped",
+  "stopped-callee",
+  "shape 1"
+ ],
+ "field_sum": [
+  "stopped",
+  "ptr-read",
+  "shape 1"
+ ],
+ "swap_add": [
+  "stopped",
+  "ptr-read",
+  "ptr-write",
+  "shape 1"
+ ],
+ "store_then_load": [
+  "stopped",
+  "ptr-read",
+  "ptr-write",
+  "shape -"
+ ],
+ "over_buffer": [
+  "stopped",
+  "loop",
+  "ptr-read",
+  "shape 2"
+ ]
 }

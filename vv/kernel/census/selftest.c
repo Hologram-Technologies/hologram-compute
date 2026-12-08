@@ -21,3 +21,16 @@ KEEP int assembly(int a) { __asm__ volatile("nop"); return a; }
 KEEP int stack(unsigned i) { volatile int a[4]; a[i & 3] = 1; return a[(i + 1) & 3]; }
 KEEP int calls_outside(int a) { return outside(a) + 1; }
 KEEP int calls_stopped(const int *p) { return reads(p) + 1; }
+
+struct pair { int a; int b; };
+KEEP int field_sum(const struct pair *p) { return p->a + p->b; }
+KEEP void swap_add(struct pair *p) { int a = p->a, b = p->b; p->a = b; p->b = a + b; }
+KEEP int store_then_load(int *p, const int *q) { *p = 1; return *q; }
+KEEP unsigned over_buffer(const unsigned char *bytes, unsigned long n)
+{
+	unsigned s = 0;
+#pragma clang loop unroll(disable)
+	while (n--)
+		s = (s >> 3) ^ table[(s ^ *bytes++) & 7];
+	return s;
+}
