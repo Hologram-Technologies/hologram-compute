@@ -281,30 +281,41 @@ def batch(queue, name, tree, work, register):
 def calls_of(path, shapes, entries):
     """A run's recorded calls, entry by entry, as what was asked and what was answered: the
     numbers given, the memory watched before and after, the number returned. Addresses are
-    left out: they differ with where code and data were placed."""
+    left out: they differ with where code and data were placed.
+
+    A line is read by position, never by what a word looks like: entry, three arguments, the
+    bytes at the second (may be empty), the value returned, then `e<index>`, the six argument
+    registers, and the watched memory. Returns (calls by entry, lines recorded, lines not
+    read as a call of this batch); the last must be 0 for a comparison to count."""
     found = {symbol: [] for symbol in entries}
     if not os.path.isfile(path):
-        return None
+        return None, 0, 0
+    recorded = unread = 0
     with open(path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
-            words = line.split()
-            # The entry's word is the last of its form: an argument, a length or a returned
-            # value written in hex can look the same (e0 is also 224), and those come before it.
-            at = next((i for i in range(len(words) - 1, -1, -1) if re.fullmatch(r"e\d+", words[i])), None)
-            if at is None:
+            line = line.rstrip(NL).rstrip(chr(13))
+            if not line:
                 continue
-            index = int(words[at][1:])
-            if index >= len(entries):
+            recorded += 1
+            words = line.split(" ")
+            if len(words) < 8 or not re.fullmatch(r"e[0-9]+", words[6]) or int(words[6][1:]) >= len(entries):
+                unread += 1
                 continue
-            symbol = entries[index]
+            symbol = entries[int(words[6][1:])]
             shape = shapes[symbol]
-            registers = [int(r, 16) for r in words[at + 1].split(",")]
+            try:
+                registers = [int(r, 16) for r in words[7].split(",")]
+            except ValueError:
+                unread += 1
+                continue
+            if len(registers) != 6:
+                unread += 1
+                continue
             given = [registers[n] & ((1 << width) - 1) for n, width in shape["scalars"] if n < 6]
-            # The word before the entry's number is what the call returned.
-            back = words[at - 1]
+            back = words[5]
             returned = back if shape["result"] == 0 or back == "-" else "%x" % (int(back, 16) & ((1 << shape["result"]) - 1))
-            found[symbol].append((tuple(given), tuple(words[at + 2:]), "-" if shape["result"] == 0 else returned))
-    return found
+            found[symbol].append((tuple(given), tuple(words[8:]), "-" if shape["result"] == 0 else returned))
+    return found, recorded, unread
 
 
 def lockstep(work, runs):
@@ -335,20 +346,17 @@ def lockstep(work, runs):
     twice = read("baseline-1", ".record") is not None and read("baseline-1", ".record") == read("baseline-2", ".record")
     notes.append("the shipped kernel twice: " + ("the same machine record" if twice else "NOT the same machine record"))
     entries, shapes = b["entries"], b["shapes"]
-    original = calls_of(os.path.join(runs, "original.calls"), shapes, entries)
-    model = calls_of(os.path.join(runs, "model.calls"), shapes, entries)
-    defect = calls_of(os.path.join(runs, "defect.calls"), shapes, entries)
+    original, original_recorded, original_unread = calls_of(os.path.join(runs, "original.calls"), shapes, entries)
+    model, model_recorded, model_unread = calls_of(os.path.join(runs, "model.calls"), shapes, entries)
+    defect, _, _ = calls_of(os.path.join(runs, "defect.calls"), shapes, entries)
+    # Every recorded call must be read, on both sides, or nothing here is called agreement.
+    whole = original is not None and model is not None and original_unread == 0 and model_unread == 0
+    counts = ("recorded %d and read %d in the original's run, recorded %d and read %d in the model's"
+              % (original_recorded, original_recorded - original_unread, model_recorded, model_recorded - model_unread))
     finished = {leg: (read(leg, ".status") or b"").strip() == b"0" for leg in ("original", "model", "defect")}
     for leg in ("original", "model"):
         notes.append(f"the {leg}'s module: the exercise " + ("ran to its end" if finished[leg] else "did NOT run to its end"))
-    for leg, found in (("original", original), ("model", model)):
-        path = os.path.join(runs, leg + ".calls")
-        if found is not None:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                lines = sum(1 for line in handle if line.strip())
-            other = lines - sum(len(calls) for calls in found.values())
-            if other:
-                notes.append(f"the {leg}'s record has {other} lines that are not a call to a function of this batch; they are not compared")
+    notes.append("calls " + counts)
     for symbol in entries:
         row = rows[symbol]
         if original is None or model is None:
@@ -359,8 +367,12 @@ def lockstep(work, runs):
             row["lockstep"] = "not exercised: the original was never called"
         elif not (finished["original"] and finished["model"]):
             row["lockstep"] = "a run did not finish"
+        elif not whole:
+            row["lockstep"] = "NOT DECIDED: compared %d of %d recorded calls (%d of %d in the model's run)" % (
+                original_recorded - original_unread, original_recorded, model_recorded - model_unread, model_recorded)
         elif ours == theirs:
             row["lockstep"] = "%d calls agree (%d distinct)" % (len(ours), len(set(ours)))
+            row["calls_recorded"], row["calls_compared"] = original_recorded, original_recorded - original_unread
         else:
             at = next((i for i, (x, y) in enumerate(zip(ours, theirs)) if x != y), min(len(ours), len(theirs)))
             row["lockstep"] = "DIFFERS at call %d of %d (the model's module made %d)" % (at, len(ours), len(theirs))
@@ -392,17 +404,18 @@ def lockstep(work, runs):
         with open(os.path.join(work, "rows", "row-" + symbol + ".json"), "w", encoding="utf-8") as handle:
             json.dump(row, handle, indent=1)
     print(f"### {b['name']}: the model's module beside the original's" + NL)
-    print("| Function | Lockstep: recorded calls of the out-of-line original against the model's | Planted defect in the kernel | Bytes of code: original, model | Instructions a call, model over original |")
-    print("|---|---|---|---|---|")
+    print("| Function | Lockstep: recorded calls of the out-of-line original against the model's | Calls recorded, compared (original's run; model's run) | Planted defect in the kernel | Bytes of code: original, model | Instructions a call, model over original |")
+    print("|---|---|---|---|---|---|")
     for symbol in entries:
         row = rows[symbol]
-        print(f"| `{symbol}` | {row['lockstep']} | {row.get('defect_in_kernel', '-')} | {row.get('original_bytes', '-')}, {row.get('model_bytes', '-')} | {row.get('cost_ratio', '-')} |")
+        both = f"{original_recorded}, {original_recorded - original_unread}; {model_recorded}, {model_recorded - model_unread}"
+        print(f"| `{symbol}` | {row['lockstep']} | {both} | {row.get('defect_in_kernel', '-')} | {row.get('original_bytes', '-')}, {row.get('model_bytes', '-')} | {row.get('cost_ratio', '-')} |")
     print()
     for note in notes:
         print("- " + note[0].upper() + note[1:] + ".")
     print("- Agreement is on the calls this exercise made. It is a test, not a proof.")
     bad = [s for s in entries if not rows[s]["lockstep"].endswith("distinct)") and not rows[s]["lockstep"].startswith("not exercised")]
-    if bad or not twice:
+    if bad or not twice or not whole:
         sys.exit(1)
 
 
