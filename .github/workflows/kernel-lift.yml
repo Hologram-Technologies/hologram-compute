@@ -513,12 +513,22 @@ jobs:
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # Rows of earlier runs, by the address of each model's text: verdicts and counts, no text.
+      - uses: actions/cache/restore@v4
+        with:
+          path: tested/rows
+          key: lift-rows-${{ env.LEXLEAN_TAG }}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/lane.py') }}-${{ inputs.shards }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            lift-rows-${{ env.LEXLEAN_TAG }}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/lane.py') }}-${{ inputs.shards }}-${{ matrix.shard }}-
+            lift-rows-${{ env.LEXLEAN_TAG }}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/lane.py') }}-
       - name: Lift, LexLean in bundles, side by side
         env:
           BUNDLE: ${{ inputs.bundle }}
           LIMIT: ${{ inputs.limit }}
           SHARD: ${{ matrix.shard }}
           OF: ${{ inputs.shards }}
+          # No new project after this many seconds: the job ends inside its limit and keeps its rows.
+          LIFT_SECONDS: "17400"
         run: |
           set -eu
           python3 repo/vv/kernel/lift/kernel.py tested linux tested "${BUNDLE:-40}" "${LIMIT:-0}" "$SHARD" "${OF:-1}" > tested.md || status=$?
@@ -531,6 +541,12 @@ jobs:
         with:
           name: tested-${{ matrix.shard }}
           path: report
+      # Kept whether the job passed, failed or was cancelled: a stopped run loses one project.
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: tested/rows
+          key: lift-rows-${{ env.LEXLEAN_TAG }}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/lane.py') }}-${{ inputs.shards }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # The calls the lockstep workload makes of ten kernel functions, in the kernel as built, for
   # the modelled trial: nothing is replaced and nothing is lifted. What is uploaded is what the

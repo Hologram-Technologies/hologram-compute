@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -603,7 +604,42 @@ def tested(tree, out, size, limit, shard=0, of=1):
         mine = set(order)
         taken = [r for r in taken if r["folder"] in mine]
         by_folder = {folder: by_folder[folder] for folder in order}
-    lane.through(by_folder, order, work, size, os.cpu_count() or 2)
+    # Rows kept from earlier runs, by the address of the lifted model's text: a body whose model
+    # already has a settled row is not run again. A kept row holds verdicts and counts, no text.
+    kept_at = os.path.join(out, "rows")
+    os.makedirs(kept_at, exist_ok=True)
+    KEPT = ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers")
+
+    def address(folder):
+        with open(os.path.join(work, folder, "parts.json"), "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+
+    todo, reused = [], 0
+    for folder in order:
+        path = os.path.join(kept_at, address(folder) + ".json")
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as handle:
+                by_folder[folder].update({k: v for k, v in json.load(handle).items() if k in KEPT})
+            reused += 1
+        else:
+            todo.append(folder)
+    # A project at a time, its rows kept as soon as it is done: a run that is stopped loses only
+    # the project in flight. No new project is started once the time allowed is nearly spent.
+    began, allowed, unreached = time.time(), float(os.environ.get("LIFT_SECONDS") or 0), 0
+    for start in range(0, len(todo), size):
+        group = todo[start:start + size]
+        if allowed and time.time() - began > allowed:
+            unreached += len(group)
+            continue
+        lane.through(by_folder, group, work, size, os.cpu_count() or 2)
+        for folder in group:
+            row = by_folder[folder]
+            if row.get("checked") == "kernel-checked" and re.fullmatch(r"\d+ compared, \d+ differ", row.get("differential", "")):
+                with open(os.path.join(kept_at, address(folder) + ".json"), "w", encoding="utf-8") as handle:
+                    json.dump({k: row[k] for k in KEPT if k in row}, handle)
+        for name in os.listdir(work):
+            if name.startswith("bundle-") and os.path.isdir(os.path.join(work, name)):
+                shutil.rmtree(os.path.join(work, name), ignore_errors=True)
     for r in taken:
         first = by_folder[r["folder"]]
         for field in ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "stopped"):
@@ -625,6 +661,8 @@ def tested(tree, out, size, limit, shard=0, of=1):
           f"one model a body, and a function that is the same code under another name shares its row. "
           f"**{len(checked)} checked by LexLean** (`kernel-checked`); **{len(agree)} agree with the compiled original** on every input given; "
           f"{len(caught)} of those caught the planted defect." + NL)
+    print(f"- {reused} of the {len(order)} bodies kept their row from an earlier run (same model text, same lifter, same LexLean) and were not run again."
+          + (f" **{unreached} were not reached in the time allowed and read `not run`: the next run takes them up.**" if unreached else "") + NL)
 
     def ranked(title, values):
         counts = {}
