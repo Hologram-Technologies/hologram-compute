@@ -77,6 +77,9 @@ NO_RETURN = re.compile(r"^(panic|__stack_chk_fail|__fortify_panic|fortify_panic|
 SKIPPED_INTRINSICS = re.compile(r"^llvm\.(dbg\.|lifetime\.|assume$|experimental\.noalias\.scope\.decl|prefetch|donothing|invariant\.|sideeffect|var\.annotation|codeview\.annotation|pseudoprobe)")
 
 
+NEVER = "never returns"
+
+
 class Refuse(Exception):
     """The lifter does not say this; the text is the cause counted in the table."""
 
@@ -615,6 +618,9 @@ class Function:
             reach.append(label)
             stack.extend(self.next[label])
         self.reach = [label for label in self.order if label in seen]
+        if not any(self.blocks[label][-1][0] == "ret" for label in self.reach):
+            # nothing to compare a model with: these go on a list for a base written by hand
+            raise Refuse(NEVER)
         # what each block defines, reads, and hands to a phi of a successor
         self.defined = {}
         self.read = {}
@@ -1054,7 +1060,8 @@ class Function:
                 if cur.accept(")"):
                     break
                 cur.expect(",")
-        width = None if returns[0] == "void" else self.width(returns)
+        paired = callee.startswith("@llvm.") and ".with.overflow." in callee
+        width = None if returns[0] == "void" or paired else self.width(returns)
         if callee.startswith("@"):
             symbol = callee[1:].strip('"')
             if symbol.startswith("llvm."):
@@ -1120,6 +1127,13 @@ class Function:
             return self.let(target, f"(if {less} then {first} else {second})")
         if stem == "abs":
             return self.let(target, f"(kSize {terms[0]} {lit(1 << (width - 1))} {lit(mask(width))})")
+        if stem in ("uadd", "usub") and symbol.split(".")[2:3] == ["sat"]:
+            # saturating: the sum held at the largest value, the difference at nothing
+            if stem == "uadd":
+                total = self.fresh("w")
+                made = self.cut(f"(kAdd {terms[0]} {terms[1]})", width)
+                return self.let(total, made) + self.let(target, f"(if (prim less_than {total} {terms[0]} : Bool) then {lit(mask(width))} else {total})")
+            return self.let(target, f"(if (prim less_than {terms[0]} {terms[1]} : Bool) then {lit(0)} else {self.cut(f'(kSub {terms[0]} {terms[1]})', width)})")
         if stem in ("uadd", "usub", "umul", "sadd", "ssub", "smul") and symbol.split(".")[2:4] == ["with", "overflow"]:
             if stem not in ("uadd", "usub"):
                 raise Refuse(f"the compiler's own function {stem}.with.overflow")

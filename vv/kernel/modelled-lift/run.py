@@ -288,6 +288,22 @@ def survey_one(job):
         return index, source, None, None, None, repr(problem)
 
 
+def check_timed(job):
+    import time
+    work, name, texts = job
+    folder = os.path.join(work, name)
+    shutil.rmtree(folder, ignore_errors=True)
+    shutil.copytree(os.path.join(HERE, "project"), folder, ignore=shutil.ignore_patterns(".lexlean", ".lake", "Lifted.lex.tex"))
+    os.makedirs(os.path.join(folder, "src"), exist_ok=True)
+    with open(os.path.join(folder, "src", "Lifted.lex.tex"), "w", encoding="utf-8", newline=NL) as out:
+        out.write(module.module(texts))
+    started = time.time()
+    subprocess.run(["lexlean", "check"], cwd=folder, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    span = time.time() - started
+    shutil.rmtree(folder, ignore_errors=True)
+    return span
+
+
 def check_bundle(job):
     work, name, texts = job
     folder, passed, said = project(work, name, module.module(texts))
@@ -401,6 +417,15 @@ def survey():
             checked[mark] = False
             said_of[mark] = "not settled in twelve rounds of halving"
 
+    # what one check costs: a few hundred lifted functions, each alone with what it calls
+    import time
+    sample = [mark for mark in wanted if checked.get(mark)][::max(1, len(wanted) // 300)][:300]
+    started = time.time()
+    with multiprocessing.get_context("fork").Pool(4) as pool:
+        spans = pool.map(check_timed, [(work, f"t{at}", [by_mark[m]["text"] for m in closure([mark])]) for at, mark in enumerate(sample)])
+    wall = time.time() - started
+    spans.sort()
+
     def tally(marks):
         return len(marks), sum(fact_of[mark]["lines"] for mark in marks)
 
@@ -423,6 +448,12 @@ def survey():
     out.append(row("of those, the lifted definition passes `lexlean check`", passing))
     out.append(row("of those, refused by `lexlean check`", failing))
     out.append("")
+    if spans:
+        out.append(f"What `lexlean check` costs, with no root and nothing proved: {len(spans)} lifted functions, each checked alone in a module with the helpers and what it calls, took "
+                   f"{sum(spans) / len(spans):.2f} seconds each on average (median {spans[len(spans) // 2]:.2f}, slowest {spans[-1]:.2f}); four at a time, {wall / len(spans):.2f} seconds of the clock a function. "
+                   f"Checked together in bundles the whole {len(lifted_final):,} went through in the same job." + NL)
+    never = sorted(mark[1] for mark in kept_marks if status[mark][1] == lift.NEVER)
+    out.append(f"Functions that never return, {len(never):,} of them, are not lifted; they are for a base written by hand: " + ", ".join(f"`{name}`" for name in never[:400]) + ("." if len(never) <= 400 else f", and {len(never) - 400} more.") + NL)
     out.append("A lifted definition here is a model nobody has run: no call of these functions was compared. Only the trial's ten are \"" + WORDS + "\"." + NL)
     causes = {}
     for mark in kept_marks:

@@ -273,6 +273,14 @@ jobs:
           cd repo/vv/kernel/modelled-lift
           (cd project && lexlean lock --check)
           python3 -W ignore selftest.py "$RUNNER_TEMP/own" lexlean
+      - name: One function for each kind of instruction, at each width
+        run: |
+          set -eu
+          cd repo/vv/kernel/modelled-lift
+          status=0
+          python3 -W ignore kinds.py "$RUNNER_TEMP/kinds" > "$RUNNER_TEMP/kinds.md" || status=$?
+          cat "$RUNNER_TEMP/kinds.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - name: The same through compiled Lean, with planted defects
         run: |
           set -eu

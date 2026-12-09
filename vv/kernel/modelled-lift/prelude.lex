@@ -155,14 +155,24 @@ definition{
 }
 
 definition{
+  name: kLeast,
+  parameters: [left : UInt64, right : UInt64, sign : UInt64, mask : UInt64],
+  result: Bool,
+  body: (if (prim equal left sign : Bool) then (prim equal right mask : Bool) else false),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
   name: kSdiv,
   parameters: [left : UInt64, right : UInt64, sign : UInt64, mask : UInt64],
   result: (Option UInt64),
-  body: (match (prim checked_quotient (kSize left sign mask) (kSize right sign mask) : (Option UInt64))
-    | Option.none => (ctor Option.none [UInt64])
-    | Option.some quotient => (if (prim equal (kSet left sign) (kSet right sign) : Bool)
-      then (ctor Option.some [UInt64] (prim bit_and quotient mask : UInt64))
-      else (ctor Option.some [UInt64] (prim bit_and (kNeg quotient) mask : UInt64)))),
+  body: (if (kLeast left right sign mask)
+    then (ctor Option.none [UInt64])
+    else (match (prim checked_quotient (kSize left sign mask) (kSize right sign mask) : (Option UInt64))
+      | Option.none => (ctor Option.none [UInt64])
+      | Option.some quotient => (if (prim equal (kSet left sign) (kSet right sign) : Bool)
+        then (ctor Option.some [UInt64] (prim bit_and quotient mask : UInt64))
+        else (ctor Option.some [UInt64] (prim bit_and (kNeg quotient) mask : UInt64))))),
   axioms: [Quot.sound, propext]
 }
 
@@ -170,11 +180,13 @@ definition{
   name: kSrem,
   parameters: [left : UInt64, right : UInt64, sign : UInt64, mask : UInt64],
   result: (Option UInt64),
-  body: (match (kUrem (kSize left sign mask) (kSize right sign mask))
-    | Option.none => (ctor Option.none [UInt64])
-    | Option.some rest => (if (kSet left sign)
-      then (ctor Option.some [UInt64] (prim bit_and (kNeg rest) mask : UInt64))
-      else (ctor Option.some [UInt64] rest))),
+  body: (if (kLeast left right sign mask)
+    then (ctor Option.none [UInt64])
+    else (match (kUrem (kSize left sign mask) (kSize right sign mask))
+      | Option.none => (ctor Option.none [UInt64])
+      | Option.some rest => (if (kSet left sign)
+        then (ctor Option.some [UInt64] (prim bit_and (kNeg rest) mask : UInt64))
+        else (ctor Option.some [UInt64] rest)))),
   axioms: [Quot.sound, propext]
 }
 
