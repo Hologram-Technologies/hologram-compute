@@ -171,7 +171,31 @@ impl Renderer {
 }
 
 /// What the device remembers of a resource the renderer holds.
+/// The most one resource may be across, and deep (layers times depth).
+const MAX_SIDE: u32 = 16384;
+const MAX_DEEP: u64 = 2048;
+/// The most one resource, and all a guest's resources together, may ask of the host by this
+/// device's own count (four bytes a sample, a third more for smaller levels). A count, not a
+/// measure: what the renderer and the host's driver really take is theirs to know.
+const MAX_RESOURCE_BYTES: u64 = 1 << 30;
+const MAX_HELD_BYTES: u64 = 4 << 30;
+const RESP_ERR_OUT_OF_MEMORY: u32 = 0x1201;
+
+/// What a 3D resource of these sizes is counted as, or `None` past the bounds above.
+fn counted(c: &ResourceCreate3D) -> Option<u64> {
+    let deep = u64::from(c.depth.max(1)) * u64::from(c.array_size.max(1));
+    if c.width > MAX_SIDE || c.height > MAX_SIDE || deep > MAX_DEEP || c.nr_samples > 16 {
+        return None;
+    }
+    let flat = u64::from(c.width) * u64::from(c.height) * 4 * u64::from(c.nr_samples.max(1));
+    let all = flat.checked_mul(deep)?;
+    let all = if c.last_level > 0 { all + all / 3 } else { all };
+    (all <= MAX_RESOURCE_BYTES).then_some(all)
+}
+
 struct Held {
+    /// What it is counted as against [`MAX_HELD_BYTES`].
+    bytes: u64,
     format: u32,
     width: u32,
     height: u32,
@@ -518,12 +542,21 @@ impl Inner {
                 if let Some(no) = refused(GpuCommand::ResourceMake, taken) {
                     return Some(no);
                 }
+                // What it may ask of the host is bounded before the renderer hears of it.
+                let Some(bytes) = counted(&c) else {
+                    return Some(bad_parameter);
+                };
+                let held: u64 = self.held.values().map(|h| h.bytes).sum();
+                if held + bytes > MAX_HELD_BYTES {
+                    return Some((RESP_ERR_OUT_OF_MEMORY, Vec::new()));
+                }
                 if rutabaga.resource_create_3d(id, c).is_err() {
                     return Some(unspec);
                 }
                 self.held.insert(
                     id,
                     Held {
+                        bytes,
                         format: c.format,
                         width: c.width,
                         height: c.height,
@@ -1004,6 +1037,22 @@ mod tests {
             }
         }
         println!("storm answers {answers:x?}, cut short {short}");
+
+        // A resource past the bounds is refused before the renderer hears of it.
+        g.reset();
+        for sizes in [
+            [MAX_SIDE + 1, 1, 1, 1],
+            [1, 1, 4096, 1],
+            [16384, 16384, 2, 1],
+        ] {
+            let [w, h, depth, layers] = sizes;
+            let big = cmd(
+                CMD_RESOURCE_CREATE_3D,
+                0,
+                &[30, 2, 2, 2, w, h, depth, layers, 0, 0, 0, 0],
+            );
+            assert_eq!(say(&mut g, big).0, RESP_ERR_INVALID_PARAMETER);
+        }
         assert!(
             answers.get(&RESP_OK_NODATA).copied().unwrap_or(0) > 100,
             "the storm reached the device: some commands were obeyed"
