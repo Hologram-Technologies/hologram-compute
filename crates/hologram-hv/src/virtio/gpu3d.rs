@@ -176,6 +176,9 @@ struct Held {
     height: u32,
     /// The guest pages lent to the renderer: `(address, bytes)`.
     backing: Vec<(u64, u32)>,
+    /// The device's count of drawing commands when the whole of this was last read back for
+    /// the screen: while the count has not moved, the pixels the host holds are still it.
+    fresh: Option<u64>,
 }
 
 /// One thread that runs what it is handed, one job at a time. The renderer's OpenGL context
@@ -333,6 +336,8 @@ struct Inner {
     held: BTreeMap<u32, Held>,
     contexts: BTreeSet<u32>,
     capsets: Vec<Capset>,
+    /// How many commands that can change what a resource holds have been obeyed.
+    drawn: u64,
 }
 
 impl Inner {
@@ -348,6 +353,7 @@ impl Inner {
             held: BTreeMap::new(),
             contexts: BTreeSet::new(),
             capsets,
+            drawn: 0,
         }
     }
 
@@ -507,6 +513,7 @@ impl Inner {
                         width: c.width,
                         height: c.height,
                         backing: Vec::new(),
+                        fresh: None,
                     },
                 );
                 ok
@@ -532,6 +539,7 @@ impl Inner {
                     return Some(bad_resource);
                 };
                 if ty == CMD_TRANSFER_TO_HOST_3D {
+                    self.drawn += 1;
                     done(rutabaga.transfer_write(ctx, id, t, None))
                 } else {
                     let r = rutabaga.transfer_read(ctx, id, t, None);
@@ -548,6 +556,7 @@ impl Inner {
                 }
                 let n = u32_at(b, 24)? as usize;
                 let mut commands = b.get(32..32 + n)?.to_vec();
+                self.drawn += 1;
                 done(rutabaga.submit_command(ctx, &mut commands, &[]))
             }
             CMD_RESOURCE_ATTACH_BACKING if self.held.contains_key(&u32_at(b, 24)?) => {
@@ -609,8 +618,11 @@ impl Inner {
                 });
                 let whole = s.resources.get(&id)?.bounds();
                 let answer = Gpu::control(s, mem, b)?;
-                if answer.0 == RESP_OK_NODATA {
-                    let _ = self.read_back(s, id, whole);
+                if answer.0 == RESP_OK_NODATA && self.read_back(s, id, whole).is_some() {
+                    let drawn = self.drawn;
+                    if let Some(h) = self.held.get_mut(&id) {
+                        h.fresh = Some(drawn);
+                    }
                 }
                 answer
             }
@@ -621,7 +633,12 @@ impl Inner {
                     // Flushed, but not the screen: nothing to show.
                     return Some(ok);
                 }
-                let _ = self.read_back(s, id, r);
+                // A guest that flips pages shows a resource and then flushes it: the whole of
+                // it was read when it was shown, and is not read again unless it drew since.
+                let fresh = self.held.get(&id).and_then(|h| h.fresh) == Some(self.drawn);
+                if !fresh {
+                    let _ = self.read_back(s, id, r);
+                }
                 Gpu::control(s, mem, b)?
             }
             // Everything else is the software device's: the screen's size, plain pixel
