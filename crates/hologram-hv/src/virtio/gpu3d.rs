@@ -79,9 +79,13 @@ impl Renderer {
             .collect()
     }
 
-    /// The description of capset `id` at `version`, as the guest's driver reads it.
+    /// The description of capset `id` at `version`, as the guest's driver reads it. None for
+    /// one that is not offered: the library itself answers for any number, so the check is here.
     #[must_use]
     pub fn capset(&self, id: u32, version: u32) -> Option<Vec<u8>> {
+        if !self.capsets().iter().any(|c| c.id == id) {
+            return None;
+        }
         self.rutabaga.get_capset(id, version).ok()
     }
 }
