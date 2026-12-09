@@ -16,7 +16,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::IoSliceMut;
+use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use rutabaga_gfx::{
@@ -175,9 +177,153 @@ struct Held {
     backing: Vec<(u64, u32)>,
 }
 
+/// One thread that runs what it is handed, one job at a time. The renderer's OpenGL context
+/// belongs to the thread that made it, and a guest's commands arrive on whichever processor
+/// thread the guest wrote from, so everything that touches the renderer is run here.
+struct Worker {
+    jobs: Option<Sender<Job>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// A job borrowed from its caller, who waits until `done` is sent.
+struct Job {
+    run: *mut (dyn FnMut() + Send),
+    done: SyncSender<()>,
+}
+
+// SAFETY: `run` points at a `Send` closure on the caller's stack; the caller waits in `call`
+// until the worker has run it, so it is used by one thread at a time and outlives its use.
+unsafe impl Send for Job {}
+
+impl Worker {
+    fn new() -> std::io::Result<Self> {
+        let (jobs, taken) = channel::<Job>();
+        let thread = std::thread::Builder::new()
+            .name("hv-gpu".into())
+            .spawn(move || {
+                for job in taken {
+                    // SAFETY: see `Job`; the caller is still waiting in `call`.
+                    unsafe { (*job.run)() };
+                    let _ = job.done.send(());
+                }
+            })?;
+        Ok(Self {
+            jobs: Some(jobs),
+            thread: Some(thread),
+        })
+    }
+
+    /// Run `f` on the worker's thread and wait for it. None when the thread is gone.
+    fn call<R: Send>(&self, f: impl FnOnce() -> R + Send) -> Option<R> {
+        let (mut f, mut out) = (Some(f), None);
+        let mut run = || {
+            if let Some(f) = f.take() {
+                out = Some(f());
+            }
+        };
+        let borrowed: *mut (dyn FnMut() + Send + '_) = &mut run;
+        // SAFETY: only the lifetime is forgotten. This call does not return before the worker
+        // has run the closure and answered, or has gone (then the closure is no longer running:
+        // `done` is dropped only after it returned or unwound).
+        let run = unsafe {
+            std::mem::transmute::<*mut (dyn FnMut() + Send + '_), *mut (dyn FnMut() + Send)>(
+                borrowed,
+            )
+        };
+        let (done, wait) = sync_channel(1);
+        self.jobs.as_ref()?.send(Job { run, done }).ok()?;
+        wait.recv().ok()?;
+        out
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.jobs = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 /// The 3D screen device: the software device's screen, pointer and looks, with the guest's
 /// drawing commands run by the host's renderer.
 pub struct Gpu3d {
+    // Declared before the worker, and emptied on its thread in `drop`.
+    inner: Option<Inner>,
+    worker: Worker,
+    host: Display,
+    capsets: u32,
+}
+
+impl Gpu3d {
+    /// Start the renderer offering the capsets in `ids`, and the device behind `host` that
+    /// draws with it.
+    ///
+    /// # Errors
+    ///
+    /// [`NoRenderer`]: the caller then gives the guest the software device.
+    pub fn start(host: Display, ids: &[u32]) -> Result<Self, NoRenderer> {
+        let worker = Worker::new().map_err(|e| NoRenderer(e.to_string()))?;
+        let screen = host.clone();
+        let inner = worker
+            .call(move || Renderer::start(ids).map(|r| Inner::new(screen, r)))
+            .ok_or_else(|| NoRenderer("its thread ended".into()))??;
+        let capsets = inner.capsets.len() as u32;
+        Ok(Self {
+            inner: Some(inner),
+            worker,
+            host,
+            capsets,
+        })
+    }
+
+    /// Run `f` with the device on the renderer's thread.
+    fn on<R: Send>(&mut self, f: impl FnOnce(&mut Inner) -> R + Send) -> Option<R> {
+        let inner = self.inner.as_mut()?;
+        self.worker.call(move || f(inner))
+    }
+}
+
+impl Drop for Gpu3d {
+    fn drop(&mut self) {
+        // The renderer is let go on the thread that holds its context.
+        let inner = self.inner.take();
+        self.worker.call(move || drop(inner));
+    }
+}
+
+impl Device for Gpu3d {
+    fn id(&self) -> u32 {
+        16
+    }
+    fn features(&self) -> u64 {
+        F_VERSION_1 | F_VIRGL
+    }
+    fn queues(&self) -> usize {
+        2
+    }
+    fn config(&self) -> Vec<u8> {
+        let mut c = Gpu::new(self.host.clone()).config();
+        c[12..16].copy_from_slice(&self.capsets.to_le_bytes());
+        c
+    }
+    fn config_write(&mut self, off: usize, data: &[u8]) {
+        Gpu::new(self.host.clone()).config_write(off, data);
+    }
+    fn config_changed(&mut self) -> bool {
+        Gpu::new(self.host.clone()).config_changed()
+    }
+    fn notify(&mut self, q: usize, queues: &mut [Queue], mem: &dyn GuestMem) -> bool {
+        self.on(move |d| d.notify(q, queues, mem)).unwrap_or(false)
+    }
+    fn reset(&mut self) {
+        self.on(Inner::reset);
+    }
+}
+
+/// The device's state and the renderer, used only on the renderer's thread.
+struct Inner {
     two: Gpu,
     renderer: Renderer,
     held: BTreeMap<u32, Held>,
@@ -185,10 +331,9 @@ pub struct Gpu3d {
     capsets: Vec<Capset>,
 }
 
-impl Gpu3d {
+impl Inner {
     /// The device behind `host`, drawing with `renderer`.
-    #[must_use]
-    pub fn new(host: Display, renderer: Renderer) -> Self {
+    fn new(host: Display, renderer: Renderer) -> Self {
         let capsets = renderer.capsets();
         if let Ok(mut s) = host.0 .0.lock() {
             s.gpu = true;
@@ -464,27 +609,7 @@ impl Gpu3d {
     }
 }
 
-impl Device for Gpu3d {
-    fn id(&self) -> u32 {
-        self.two.id()
-    }
-    fn features(&self) -> u64 {
-        F_VERSION_1 | F_VIRGL
-    }
-    fn queues(&self) -> usize {
-        2
-    }
-    fn config(&self) -> Vec<u8> {
-        let mut c = self.two.config();
-        c[12..16].copy_from_slice(&(self.capsets.len() as u32).to_le_bytes());
-        c
-    }
-    fn config_write(&mut self, off: usize, data: &[u8]) {
-        self.two.config_write(off, data);
-    }
-    fn config_changed(&mut self) -> bool {
-        self.two.config_changed()
-    }
+impl Inner {
     fn notify(&mut self, q: usize, queues: &mut [Queue], mem: &dyn GuestMem) -> bool {
         let Some(queue) = queues.get_mut(q) else {
             return false;
@@ -565,32 +690,41 @@ mod tests {
     // twice, so these run as one test.
     #[test]
     fn the_renderer_starts_and_a_guests_commands_draw_what_a_look_then_shows() {
-        let r = Renderer::start(&[CAPSET_VIRGL2]).expect("a host OpenGL driver, software or not");
-        let offered = r.capsets();
+        // The device, spoken to as a guest's driver speaks to it. The renderer is started and
+        // used on the device's own thread, as it must be: a guest writes from any processor.
+        let mem = VecMem(Mutex::new(vec![0; 0x10000]));
+        let screen = Display::new(Some((64, 64)));
+        let mut g = Gpu3d::start(screen.clone(), &[CAPSET_VIRGL2])
+            .expect("a host OpenGL driver, software or not");
+        let offered = g.on(|d| d.renderer.capsets()).expect("the thread");
         println!("capsets {offered:?}");
         let gl = offered
             .iter()
             .find(|c| c.id == CAPSET_VIRGL2)
             .expect("OpenGL is offered");
         assert!(gl.size > 0);
-        let text = r
-            .capset(CAPSET_VIRGL2, gl.version)
+        let version = gl.version;
+        let text = g
+            .on(|d| d.renderer.capset(CAPSET_VIRGL2, version))
+            .expect("the thread")
             .expect("its description");
         assert_eq!(text.len(), gl.size as usize);
         assert!(
-            r.capset(CAPSET_VENUS, 0).is_none(),
+            g.on(|d| d.renderer.capset(CAPSET_VENUS, 0))
+                .expect("the thread")
+                .is_none(),
             "a capset not asked for is not described"
         );
 
-        // The device, spoken to as a guest's driver speaks to it.
-        let mem = VecMem(Mutex::new(vec![0; 0x10000]));
-        let screen = Display::new(Some((64, 64)));
-        let mut g = Gpu3d::new(screen.clone(), r);
         assert_eq!(g.features() & F_VIRGL, F_VIRGL);
         assert_eq!(g.config()[12], offered.len() as u8);
         let say = |g: &mut Gpu3d, b: Vec<u8>| {
-            let mut s = screen.0 .0.lock().unwrap();
-            g.control(&mut s, &mem, &b).expect("a whole command")
+            g.on(|d| {
+                let mut s = screen.0 .0.lock().unwrap();
+                d.control(&mut s, &mem, &b)
+            })
+            .expect("the thread")
+            .expect("a whole command")
         };
         let (ty, info) = say(&mut g, cmd(CMD_GET_CAPSET_INFO, 0, &[0]));
         assert_eq!(ty, RESP_OK_CAPSET_INFO);
@@ -648,7 +782,8 @@ mod tests {
         body.extend_from_slice(&virgl);
         assert_eq!(say(&mut g, cmd(CMD_SUBMIT_3D, 1, &body)).0, RESP_OK_NODATA);
         assert!(
-            g.renderer.fence(FLAG_FENCE, 9, 0, 0),
+            g.on(|d| d.renderer.fence(FLAG_FENCE, 9, 0, 0))
+                .expect("the thread"),
             "the work is done in time"
         );
 

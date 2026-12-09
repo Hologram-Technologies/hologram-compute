@@ -1041,15 +1041,15 @@ impl KvmMachine {
     #[cfg(feature = "gpu3d")]
     fn screen_device(cfg: &Config, display: &Display) -> Box<dyn Device> {
         use crate::policy::{self, Window};
-        use crate::virtio::gpu::gpu3d::{Gpu3d, Renderer, CAPSET_VIRGL2};
+        use crate::virtio::gpu::gpu3d::{Gpu3d, CAPSET_VIRGL2};
         // `Config::gpu` is the caller's word for both of its facts.
         let window = Window::Own;
-        let renderer = cfg.gpu.then(|| Renderer::start(&[CAPSET_VIRGL2]));
-        let started = matches!(renderer, Some(Ok(_)));
-        match renderer {
-            Some(Ok(r)) if policy::gpu(window, cfg.gpu, started) => {
-                Box::new(Gpu3d::new(display.clone(), r))
-            }
+        // The renderer is started only where the caller's facts could let it be used.
+        let device = (cfg.gpu && policy::gpu(window, cfg.gpu, true))
+            .then(|| Gpu3d::start(display.clone(), &[CAPSET_VIRGL2]));
+        let started = matches!(device, Some(Ok(_)));
+        match device {
+            Some(Ok(d)) if policy::gpu(window, cfg.gpu, started) => Box::new(d),
             other => {
                 if let Some(Err(e)) = other {
                     eprintln!("hv: {e}; the guest draws in software");
