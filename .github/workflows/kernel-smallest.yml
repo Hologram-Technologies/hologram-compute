@@ -44,17 +44,25 @@ jobs:
     name: The smallest kernel, built, booted to a shell and counted (${{ matrix.leg }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    container: debian:trixie-slim
+    container:
+      image: debian:trixie-slim
+      options: ${{ matrix.options }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - leg: plain
             texts: smallest.config
+            options: ""
           - leg: pvh
             texts: smallest.config pvh.config
+            options: ""
+          # The microvm boot needs the runner's KVM: under software emulation that machine gives
+          # the kernel nothing to set its clock by (run 48315554335), and KVM's clock is also
+          # what Hologram's engine gives.
           - leg: hologram
             texts: hologram-smallest.config
+            options: "--device /dev/kvm"
     env:
       TEXTS: ${{ matrix.texts }}
       LEG: ${{ matrix.leg }}
@@ -129,7 +137,7 @@ jobs:
           grep "SMALLEST-" console.log | cut -c1-200
           { echo "## It boots to a shell"; echo; echo '```'; grep "SMALLEST-" console.log | cut -c1-200; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Boot to a shell by the PVH entry
-        if: matrix.leg == 'pvh'
+        if: matrix.leg == 'pvh' || matrix.leg == 'hologram'
         run: |
           set -eu
           # QEMU enters an uncompressed kernel that carries the PVH note by that entry, not by the
@@ -164,9 +172,10 @@ jobs:
         if: matrix.leg == 'hologram'
         run: |
           set -eu
-          # QEMU's microvm machine: no PCI, virtio over MMIO announced through ACPI, and an
-          # uncompressed kernel entered by its PVH note. The command line is the engine's as the
-          # note reads it, with our first program named. It is QEMU, not Hologram's hypervisor.
+          # QEMU's microvm machine under the runner's KVM: no PCI, virtio over MMIO announced
+          # through ACPI, the KVM clock, and an uncompressed kernel entered by its PVH note. The
+          # command line is the engine's as the note reads it, with our first program named. It is
+          # QEMU on KVM, not Hologram's hypervisor.
           llvm-readelf -n linux/vmlinux | grep -q "Xen" || { echo "vmlinux carries no PVH note"; exit 1; }
           zstd -q -d root/disk.img.zst -o disk.img
           cp repo/vv/kernel-smallest/init-hologram tree/init
@@ -176,7 +185,8 @@ jobs:
           # The kernel's early console is asked for as well, so a kernel that stops before its
           # serial driver starts still says where. That word is ours, not the engine's.
           line="console=ttyS0 earlyprintk=ttyS0 8250.nr_uarts=1 pci=off panic=-1 rdinit=/init root=/dev/vda rw"
-          timeout 240 qemu-system-x86_64 -M microvm,acpi=on -accel tcg -cpu max -m 512 -nographic -no-reboot \
+          test -w /dev/kvm || { echo "the runner gives this job no KVM"; exit 1; }
+          timeout 240 qemu-system-x86_64 -M microvm,acpi=on -accel kvm -cpu host -m 512 -nographic -no-reboot \
             -kernel linux/vmlinux -initrd hologram.cpio \
             -drive id=disk,file=disk.img,format=raw,if=none -device virtio-blk-device,drive=disk \
             -append "$line" > hologram.log 2>&1 || true
@@ -185,7 +195,7 @@ jobs:
             # To tell the entry from the machine: the same machine and disk, entered by the
             # compressed image's own boot protocol. It decides nothing; the step still fails.
             cp disk.img disk2.img
-            timeout 240 qemu-system-x86_64 -M microvm,acpi=on -accel tcg -cpu max -m 512 -nographic -no-reboot \
+            timeout 240 qemu-system-x86_64 -M microvm,acpi=on -accel kvm -cpu host -m 512 -nographic -no-reboot \
               -kernel linux/arch/x86/boot/bzImage -initrd hologram.cpio \
               -drive id=disk,file=disk2.img,format=raw,if=none -device virtio-blk-device,drive=disk \
               -append "$line" > other.log 2>&1 || true
@@ -202,7 +212,7 @@ jobs:
         if: matrix.leg == 'hologram'
         run: |
           set -eu
-          timeout 400 qemu-system-x86_64 -M microvm,acpi=on -accel tcg -cpu max -m 512 -nographic -no-reboot \
+          timeout 400 qemu-system-x86_64 -M microvm,acpi=on -accel kvm -cpu host -m 512 -nographic -no-reboot \
             -kernel linux/vmlinux -initrd hologram.cpio \
             -append "console=ttyS0 earlyprintk=ttyS0 8250.nr_uarts=1 pci=off panic=-1 rdinit=/init root=/dev/vda rw" > nodisk.log 2>&1 || true
           grep "SMALLEST-" nodisk.log | cut -c1-200 || true
