@@ -54,9 +54,10 @@ env:
   LEXLEAN_BIN_SHA256: f3792df5f7c302742c4ee5ebb4104d40316afca645eb66da5a14859b9360c862
   RUST_VERSION: "1.97.1"
   LEAN_TOOLCHAIN: "leanprover/lean4:v4.32.2"
-  # The ten hand-written models of the modelled trial: holo-linux, draft PR 26, by commit.
-  MODELS_REPOSITORY: Hologram-Technologies/holo-linux
-  MODELS_COMMIT: 6665a5989311dc5c79e71a90a835d9fdde8e8d4b
+  # Where the hand-written models of the modelled trial are read from: a repository and a commit.
+  # Empty: the models are in no repository, by the owner's word, and the comparison is skipped.
+  MODELS_REPOSITORY: ""
+  MODELS_COMMIT: ""
 
 jobs:
   own:
@@ -595,17 +596,21 @@ jobs:
       # The comparison happens here, in the run: the models are checked out by commit, the
       # evaluator is built, and only the table leaves. Tested, not proved.
       - uses: actions/checkout@v6
+        if: ${{ env.MODELS_COMMIT != '' }}
         with:
           repository: ${{ env.MODELS_REPOSITORY }}
           ref: ${{ env.MODELS_COMMIT }}
           path: models
       - name: LexLean and Lean for the evaluator
+        if: ${{ env.MODELS_COMMIT != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: sh repo/vv/kernel/modelled/tools.sh
       - name: The evaluator, from the models and from the models with a planted defect each
+        if: ${{ env.MODELS_COMMIT != '' }}
         run: python3 repo/vv/kernel/modelled/compare.py build models/modelled/ten trial
       - name: The ten hand-written models against these calls
+        if: ${{ env.MODELS_COMMIT != '' }}
         run: |
           set -eu
           status=0
@@ -718,17 +723,21 @@ jobs:
       # The comparison happens here, in the run: the models are checked out by commit, the
       # evaluator is built, and only the table leaves. Tested, not proved.
       - uses: actions/checkout@v6
+        if: ${{ env.MODELS_COMMIT != '' }}
         with:
           repository: ${{ env.MODELS_REPOSITORY }}
           ref: ${{ env.MODELS_COMMIT }}
           path: models
       - name: LexLean and Lean for the evaluator
+        if: ${{ env.MODELS_COMMIT != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: sh vv/kernel/modelled/tools.sh
       - name: The evaluator, from the models and from the models with a planted defect each
+        if: ${{ env.MODELS_COMMIT != '' }}
         run: python3 vv/kernel/modelled/compare.py build models/modelled/ten trial
       - name: The ten hand-written models against these calls
+        if: ${{ env.MODELS_COMMIT != '' }}
         run: |
           set -eu
           status=0
