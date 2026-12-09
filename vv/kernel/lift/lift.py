@@ -43,17 +43,9 @@ class Refused(Exception):
 
 
 def digest(data):
-    """The content address of some bytes: BLAKE3 where the tool is there, as the census does."""
-    try:
-        import blake3  # type: ignore
-        return "blake3:" + blake3.blake3(data).hexdigest()
-    except ImportError:
-        pass
-    try:
-        out = subprocess.run(["b3sum"], input=data, check=True, capture_output=True).stdout
-        return "blake3:" + out.split()[0].decode()
-    except (OSError, subprocess.CalledProcessError):
-        return "sha256:" + hashlib.sha256(data).hexdigest()
+    """The content address of some bytes, as the census writes it: sha256 (the pinned Debian
+    archive has no BLAKE3 library, so the census settled on this)."""
+    return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
 def normal(line):
@@ -88,6 +80,7 @@ def split_top(text):
 class Module:
     def __init__(self, text):
         self.lines = text.split(NL)
+        self.index = None
         self.types = {}
         self.head = []
         for line in self.lines:
@@ -97,16 +90,25 @@ class Module:
             if line.startswith("target "):
                 self.head.append(line)
 
+    def defined(self):
+        """Every function this module defines, by name, with the line it starts at."""
+        if self.index is None:
+            self.index = {}
+            for at, line in enumerate(self.lines):
+                if line.startswith("define "):
+                    found = re.search(r'@(?:"([^"]+)"|([-\w.$]+))\(', line)
+                    if found:
+                        self.index.setdefault(found.group(1) or found.group(2), at)
+        return self.index
+
     def function(self, name):
-        want = re.compile(r"^define .*@" + re.escape(name) + r"\(")
-        quoted = re.compile(r'^define .*@"' + re.escape(name) + r'"\(')
-        for at, line in enumerate(self.lines):
-            if want.match(line) or quoted.match(line):
-                end = at + 1
-                while self.lines[end] != "}":
-                    end += 1
-                return line, self.lines[at + 1:end]
-        return None
+        at = self.defined().get(name)
+        if at is None:
+            return None
+        end = at + 1
+        while self.lines[end] != "}":
+            end += 1
+        return self.lines[at], self.lines[at + 1:end]
 
     # Sizes as x86-64 lays them out.
     def layout(self, kind):
@@ -1304,6 +1306,26 @@ def write(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8", newline=NL) as handle:
         handle.write(text)
+
+
+def judge(module, name):
+    """Lifted or refused, and why, with nothing written: what a survey of many functions asks."""
+    row = {"symbol": name, "key": None, "lift": "refused", "causes": {}}
+    try:
+        function = Function(module, name)
+        row["key"] = function.key
+        lifted = Lift(function)
+        if not function.causes:
+            lifted.check()
+        definitions = lifted.build() if not function.causes else None
+        if function.causes or definitions is None:
+            row["causes"] = dict(sorted(function.causes.items()))
+        else:
+            row.update({"lift": "lifted", "definitions": len(definitions),
+                        "memory": sum(1 for i in lifted.inputs if i[1] == "load") + sum(1 for o in lifted.outputs if o[0] == "store")})
+    except Refused as why:
+        row["causes"] = {str(why): 1}
+    return row
 
 
 def lift(module_path, name, out, cases=200000):

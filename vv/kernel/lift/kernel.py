@@ -407,6 +407,139 @@ FIELDS = ["key", "symbol", "source", "form", "lift", "causes", "checked", "diffe
           "defect_in_kernel", "definitions", "original_bytes", "model_bytes", "cost_ratio"]
 
 
+def too_slow(signum, frame):
+    raise TimeoutError()
+
+
+def survey_file(job):
+    """One object's saved command, run again for intermediate code; every function it defines
+    is judged. Nothing is written: the code lives in this process and goes with it."""
+    import signal
+    tree, source, where, command = job
+    done = subprocess.run(as_text_command(command), shell=True, cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if done.returncode != 0:
+        return [{"symbol": "-", "key": None, "lift": "refused", "causes": {"source-did-not-compile": 1}, "source": source, "where": where}]
+    module = lift.Module(done.stdout.decode(errors="replace"))
+    rows = []
+    signal.signal(signal.SIGALRM, too_slow)
+    for name in module.defined():
+        signal.alarm(30)
+        try:
+            row = lift.judge(module, name)
+        except TimeoutError:
+            row = {"symbol": name, "key": None, "lift": "refused", "causes": {"lifter:too-slow": 1}}
+        except RecursionError:
+            row = {"symbol": name, "key": None, "lift": "refused", "causes": {"lifter:too-deep": 1}}
+        except Exception as why:  # a fault of the lifter is a refusal with its own name, never a guess
+            row = {"symbol": name, "key": None, "lift": "refused", "causes": {"lifter:" + type(why).__name__: 1}}
+        finally:
+            signal.alarm(0)
+        row["source"], row["where"] = source, where
+        rows.append(row)
+    return rows
+
+
+def survey_sources(tree):
+    """The census's choice of sources: C files compiled as kernel code into vmlinux or a module."""
+    skip = ("scripts", "tools", ".git")
+    found = {}
+    in_module = set()
+    for folder, names, files in os.walk(tree):
+        if os.path.normpath(folder) == os.path.normpath(tree):
+            names[:] = [n for n in names if n not in skip]
+        for file in files:
+            if file.endswith(".mod"):
+                with open(os.path.join(folder, file), encoding="utf-8", errors="replace") as handle:
+                    in_module.update(os.path.normpath(part) for part in handle.read().split())
+            if not (file.startswith(".") and file.endswith(".o.cmd")):
+                continue
+            with open(os.path.join(folder, file), encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+            named = re.search(r"^source_(\S+) := (\S+)$", text, re.M)
+            saved = re.search(r"^(?:saved)?cmd_\S+ := (.*)$", text, re.M)
+            if not named or not saved or "__KERNEL__" not in text or not named.group(2).endswith(".c"):
+                continue
+            source = named.group(2)
+            if os.path.isabs(source):
+                source = os.path.relpath(source, os.path.abspath(tree))
+            if not os.path.exists(os.path.join(tree, source)) or not re.match(r"^\S*clang", saved.group(1)):
+                continue
+            found[os.path.normpath(named.group(1))] = (os.path.normpath(source), saved.group(1))
+    built_in = set()
+    if os.path.isfile(os.path.join(tree, "vmlinux.a")):
+        built_in = {os.path.normpath(n) for n in subprocess.run(["llvm-ar", "t", "vmlinux.a"], cwd=tree, stdout=subprocess.PIPE, text=True, check=True).stdout.split()}
+    jobs = {}
+    for obj, (source, command) in sorted(found.items()):
+        where = "module" if obj in in_module else "vmlinux" if obj in built_in else None
+        if where:
+            jobs[source] = (tree, source, where, command)
+    return list(jobs.values())
+
+
+def family(cause):
+    """A cause without its detail: `instruction:phi` and `instruction:switch` stay apart, a
+    type's or a callee's name does not make a cause of its own."""
+    head = cause.split(":")
+    return ":".join(head[:2]) if head[0] in ("instruction", "pointer", "pointer-read", "pointer-write", "lifter") else head[0]
+
+
+def survey(tree, out):
+    """Every C function compiled into this kernel, through the lifter alone. How many lift, and
+    what stops the rest, by how many it stops. Lifting is a translation; nothing here is checked
+    or run, and the survey says so."""
+    import multiprocessing
+    jobs = survey_sources(tree)
+    seen, rows, sources = set(), [], len(jobs)
+    with multiprocessing.Pool(os.cpu_count() or 2) as pool:
+        for found in pool.imap_unordered(survey_file, jobs, chunksize=4):
+            for row in found:
+                mark = (row["key"], row["symbol"])
+                if row["key"] is not None and mark in seen:
+                    continue
+                seen.add(mark)
+                rows.append(row)
+    rows.sort(key=lambda r: (r["source"], r["symbol"]))
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, "survey.tsv"), "w", encoding="utf-8", newline=NL) as handle:
+        handle.write(TAB.join(["key", "symbol", "source", "in", "lift", "causes", "model words", "memory places"]) + NL)
+        for row in rows:
+            causes = ", ".join(f"{c} ({n})" for c, n in row["causes"].items()) or "-"
+            handle.write(TAB.join([str(row["key"] or "-"), row["symbol"], row["source"], row["where"], row["lift"], causes,
+                                   str(row.get("definitions", "-")), str(row.get("memory", "-"))]) + NL)
+    lifted = [r for r in rows if r["lift"] == "lifted"]
+    stops, alone = {}, {}
+    for row in rows:
+        families = sorted({family(c) for c in row["causes"]})
+        for f in families:
+            stops[f] = stops.get(f, 0) + 1
+        if len(families) == 1:
+            alone[families[0]] = alone.get(families[0], 0) + 1
+    by_file = {}
+    for row in lifted:
+        by_file[row["source"]] = by_file.get(row["source"], 0) + 1
+    print("### The lifter over every compiled C function of the kernel" + NL)
+    print(f"{sources} sources compiled again for intermediate code; {len(rows)} functions; "
+          f"**{len(lifted)} lift** ({sum(1 for r in lifted if r.get('memory'))} of them read or write through an argument); "
+          f"{len(rows) - len(lifted)} refused." + NL)
+    for where in ("vmlinux", "module"):
+        part = [r for r in rows if r["where"] == where]
+        print(f"- In {where if where == 'vmlinux' else 'the modules built'}: {len(part)} functions, {sum(1 for r in part if r['lift'] == 'lifted')} lift.")
+    print()
+    print("| What stops a function | Functions it stops | Functions it alone stops |")
+    print("|---|---|---|")
+    for cause, count in sorted(stops.items(), key=lambda item: (-item[1], item[0])):
+        print(f"| {cause} | {count} | {alone.get(cause, 0)} |")
+    print()
+    print("| Source (top 20 by functions that lift) | Functions that lift |")
+    print("|---|---|")
+    for source, count in sorted(by_file.items(), key=lambda item: (-item[1], item[0]))[:20]:
+        print(f"| `{source}` | {count} |")
+    print()
+    print("- Lifted here means translated to a model. None of these was checked by LexLean, run beside its original, or run in the kernel by this survey.")
+    print("- The code read is the shipped, optimised form, the census's: a function the compiler folded into its callers has no record.")
+    print("- A function is counted under every cause it has; the second column is those with one cause only.")
+
+
 def register(paths):
     """The rows as lines for the register."""
     for path in sorted(paths):
@@ -426,6 +559,14 @@ def main(argv):
         batch(*argv[2:7])
     elif len(argv) == 4 and argv[1] == "lockstep":
         lockstep(argv[2], argv[3])
+    elif len(argv) == 3 and argv[1] == "judge":
+        with open(argv[2], encoding="utf-8", errors="replace") as handle:
+            module = lift.Module(handle.read())
+        for name in module.defined():
+            row = lift.judge(module, name)
+            print(name, row["key"], row["lift"])
+    elif len(argv) == 4 and argv[1] == "survey":
+        survey(argv[2], argv[3])
     elif len(argv) == 3 and argv[1] == "names":
         with open(argv[2], "rb") as handle:
             print(json.dumps([b["name"] for b in tomllib.load(handle).get("batch", [])]))

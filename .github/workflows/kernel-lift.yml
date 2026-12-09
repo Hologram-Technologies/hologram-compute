@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       batches:
-        description: "Batches of the queue (vv/kernel/lift/queue.toml) to run, separated by spaces. Empty: all."
+        description: "Batches of the queue (vv/kernel/lift/queue.toml) to run, separated by spaces. Empty: all. The word census: the lifter alone over every compiled C function of the kernel."
         default: ""
   push:
     branches: ["lane/**"]
@@ -101,6 +101,12 @@ jobs:
             echo "::endgroup::"
           done
           python3 vv/kernel/lift/lane.py table rows/row-*.json | tee -a "$GITHUB_STEP_SUMMARY"
+          # The survey's judgment (lift only, nothing written) must be the lane's.
+          python3 vv/kernel/lift/kernel.py judge selftest.ll | sort | tee judged.txt
+          for row in rows/row-*.json; do
+            python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["symbol"], r["key"], r["lift"])' "$row"
+          done | sort > lane.txt
+          diff judged.txt lane.txt
       # What must lift is lifted, checked, agrees and catches its defect; what must be refused is.
       - name: Each is as expected
         run: |
@@ -162,6 +168,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       batches: ${{ steps.which.outputs.batches }}
+      survey: ${{ steps.which.outputs.survey }}
     steps:
       - uses: actions/checkout@v6
       - id: which
@@ -170,12 +177,16 @@ jobs:
         run: |
           set -eu
           all=$(python3 vv/kernel/lift/kernel.py names vv/kernel/lift/queue.toml)
-          if [ -n "${ASKED:-}" ]; then all=$(printf '%s\n' $ASKED | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))'); fi
+          survey=false
+          case " ${ASKED:-} " in *" census "*) survey=true ;; esac
+          if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps([w for w in os.environ["ASKED"].split() if w != "census"]))'); fi
+          echo "survey=$survey" | tee -a "$GITHUB_OUTPUT"
           echo "batches=$all" | tee -a "$GITHUB_OUTPUT"
 
   lift:
     name: Lift and build · ${{ matrix.batch }}
     needs: [base, queue]
+    if: ${{ needs.queue.outputs.batches != '[]' }}
     runs-on: ubuntu-24.04
     container: debian:trixie-slim
     timeout-minutes: 240
@@ -247,6 +258,7 @@ jobs:
   legs:
     name: Lockstep and the register's rows · ${{ matrix.batch }}
     needs: [base, queue, lift]
+    if: ${{ needs.queue.outputs.batches != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     strategy:
@@ -368,3 +380,42 @@ jobs:
             runs/*.record
             runs/*.status
             runs/*.addresses
+
+  # The lifter alone over every C function compiled into this kernel: how many lift, and what
+  # stops the rest. The intermediate code is read in memory and never written; what is uploaded
+  # is each function's address, name, source path, verdict and causes.
+  survey:
+    name: The lifter over every compiled function
+    needs: [base, queue]
+    if: ${{ needs.queue.outputs.survey == 'true' }}
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 120
+    steps:
+      - name: Debian's archive at one instant, and the toolchain
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends             clang lld llvm make libelf-dev libssl-dev git ca-certificates python3 zstd tar libc6-dev
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/cache/restore@v4
+        with:
+          path: linux
+          key: ${{ needs.base.outputs.tree_key }}
+          fail-on-cache-miss: true
+      - name: Every function, lifted or refused
+        run: |
+          set -eu
+          python3 repo/vv/kernel/lift/kernel.py survey linux survey > survey.md
+          cat survey.md | tee -a "$GITHUB_STEP_SUMMARY"
+          sha256sum survey/survey.tsv
+          wc -l survey/survey.tsv
+          cp survey.md survey/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: survey
+          path: survey
