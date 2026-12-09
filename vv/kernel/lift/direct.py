@@ -104,7 +104,7 @@ def for_host(text, targets):
             continue
         line = re.sub(r",? ![\w.]+ !\d+", "", raw)
         line = re.sub(r" #\d+", "", line)
-        line = re.sub(r" (section|partition) \"[^\"]*\"", "", line) if line.startswith(("define", "@")) else line
+        line = re.sub(r",? (section|partition) \"[^\"]*\"", "", line) if line.startswith(("define", "@")) else line
         if line.startswith("define") and any("@" + name + "(" in line for name in targets):
             line = re.sub(r"^define (internal |private |hidden |dso_local |noundef |protected )*", "define ", line)
         lines.append(line)
