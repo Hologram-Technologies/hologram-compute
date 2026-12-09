@@ -528,16 +528,16 @@ jobs:
           name: tested-${{ matrix.shard }}
           path: report
 
-  # The calls the lockstep workload makes of six kernel functions, in the kernel as built, for
+  # The calls the lockstep workload makes of ten kernel functions, in the kernel as built, for
   # the modelled trial: nothing is replaced and nothing is lifted. What is uploaded is what the
   # machine recorded of each call (registers, the watched bytes, the value returned), the
   # functions' names beside their addresses, and the counts. Input word: record.
   record:
-    name: Recorded calls of six functions
+    name: Recorded calls of ten functions
     needs: [base, queue]
     if: ${{ needs.queue.outputs.record == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 340
     steps:
       - uses: actions/checkout@v6
       - uses: actions/cache/restore@v4
@@ -576,12 +576,16 @@ jobs:
             "HUF_selectDecoder vmlinux -" \
             "dim_turn vmlinux 0:120" \
             "hex2bin vmlinux 0:16,1:32" \
-            "fscache_hash netfs 1:16"
+            "fscache_hash netfs 1:16" \
+            "siphash_2u64 vmlinux 2:16" \
+            "zstd_is_error vmlinux -" \
+            "kobj_attr_show vmlinux 1:24" \
+            "zlib_deflate_workspacesize vmlinux -"
       - name: Calls recorded and lines read, which must be the same number
         run: |
           set -eu
           status=0
-          python3 vv/kernel/lift/kernel.py recorded recorded ext4_getfsmap_dev_compare:2 chksum_final:2 HUF_selectDecoder:0 dim_turn:1 hex2bin:2:16 fscache_hash:1:16 > recorded.md || status=$?
+          python3 vv/kernel/lift/kernel.py recorded recorded ext4_getfsmap_dev_compare:2 chksum_final:2 HUF_selectDecoder:0 dim_turn:1 hex2bin:2:16 fscache_hash:1:16 siphash_2u64:1 zstd_is_error:0 kobj_attr_show:1 zlib_deflate_workspacesize:0 > recorded.md || status=$?
           cat recorded.md >> "$GITHUB_STEP_SUMMARY"; cat recorded.md
           cat recorded/symbols.tsv
           cp recorded.md recorded/
