@@ -432,6 +432,48 @@ def too_slow(signum, frame):
     raise TimeoutError()
 
 
+def files_asked():
+    """The whole-file batch: LIFT_FILES names a text of `PATH FUNCTIONS` lines (the count is the
+    census's, for the table). Unset: every file, as before."""
+    path = os.environ.get("LIFT_FILES")
+    if not path:
+        return None
+    asked = {}
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            words = line.split("#")[0].split()
+            if words:
+                asked[os.path.normpath(words[0]).replace(chr(92), "/")] = int(words[1]) if len(words) > 1 else None
+    return asked
+
+
+def placed(module, tree):
+    """The file each function of this module is written in, from the line tables the compiler
+    keeps: a function from a header is placed in the header, not in the source that includes it."""
+    files, programs, out = {}, {}, {}
+    for line in module.lines:
+        if not line.startswith("!"):
+            continue
+        found = re.match(r'^!(\d+) = (?:distinct )?!DIFile\(filename: "([^"]*)", directory: "([^"]*)"', line)
+        if found:
+            files[found.group(1)] = (found.group(2), found.group(3))
+            continue
+        found = re.match(r"^!(\d+) = distinct !DISubprogram\((.*)$", line)
+        if found:
+            file = re.search(r"\bfile: !(\d+)", found.group(2))
+            if file:
+                programs[found.group(1)] = file.group(1)
+    root = os.path.abspath(tree)
+    for name, at in module.defined().items():
+        mark = re.search(r"!dbg !(\d+)", module.lines[at])
+        if not mark or programs.get(mark.group(1)) not in files:
+            continue
+        filename, directory = files[programs[mark.group(1)]]
+        full = filename if os.path.isabs(filename) else os.path.join(directory or root, filename)
+        out[name] = os.path.relpath(os.path.normpath(full), root).replace(chr(92), "/")
+    return out
+
+
 def survey_file(job):
     """One object's saved command, run again for intermediate code; every function it defines
     is judged. Nothing is written: the code lives in this process and goes with it."""
@@ -442,8 +484,12 @@ def survey_file(job):
         return [{"symbol": "-", "key": None, "lift": "refused", "causes": {"source-did-not-compile": 1}, "source": source, "where": where}]
     module = lift.Module(done.stdout.decode(errors="replace"))
     rows = []
+    asked = files_asked()
+    place = placed(module, tree) if asked is not None else {}
     signal.signal(signal.SIGALRM, too_slow)
     for name in module.defined():
+        if asked is not None and place.get(name, source.replace(chr(92), "/")) not in asked:
+            continue
         signal.alarm(30)
         try:
             row = lift.judge(module, name)
@@ -456,6 +502,7 @@ def survey_file(job):
         finally:
             signal.alarm(0)
         row["source"], row["where"] = source, where
+        row["place"] = place.get(name, source.replace(chr(92), "/"))
         if keep and row["lift"] == "lifted":
             # Written for the lane, inside the job: the model's parts, the entry, the original alone.
             # Named by the body's address: the same code under two names is written once.
@@ -676,12 +723,70 @@ def tested(tree, out, size, limit, shard=0, of=1):
                 print(f"| {value} | {count} |")
             print()
 
+    asked = files_asked()
+    if asked is not None:
+        by_file(tree, asked, rows, taken)
     ranked("LexLean, where it did not say `kernel-checked`", [r["checked"] for r in taken if r["checked"] != "kernel-checked"])
     ranked("Side by side, where it did not agree", [r["differential"] for r in checked if r not in agree])
     ranked("Planted defect, where it was not caught", [r["defect"] for r in agree if r not in caught])
     print("- `kernel-checked` is LexLean's check of the projection. Side by side is a test on 200,000 inputs a function against its original compiled alone on the host. Neither is a proof that a model is its function.")
     print("- No kernel ran here: lockstep is not run for any of these, and none of their lines counts as covered.")
     print("- A planted defect not caught may be a change the function's result does not depend on; it is listed, not excused.")
+
+
+def by_file(tree, asked, rows, taken):
+    """The whole-file batch, a line a file: what this build's code holds of it, and how far each
+    function got. A file is whole when every function found in it agrees or is empty."""
+    symbols = set()
+    if os.path.isfile(os.path.join(tree, "vmlinux")):
+        listed = subprocess.run(["llvm-nm", "--defined-only", "vmlinux"], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+        symbols = {line.split()[-1] for line in listed.splitlines() if len(line.split()) == 3}
+    done = {(r["place"], r["symbol"]): r for r in taken}
+    found = {}
+    for r in rows:
+        mark = (r["place"], r["symbol"])
+        best = done.get(mark, r)
+        if mark not in found or (found[mark]["lift"] != "lifted" and best["lift"] == "lifted"):
+            found[mark] = best
+    print("### Whole files, a line a file" + NL)
+    print("| File | Kind | Functions the census counts | Found in this build's code | Empty | Lifted | Checked by LexLean | Agree side by side | Planted defect caught "
+          "| A symbol in vmlinux | Whole | What stopped the rest |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    whole, totals = [], [0] * 8
+    for path in sorted(asked, key=lambda p: (-(asked[p] or 0), p)):
+        mine = [r for (place, _), r in sorted(found.items()) if place == path]
+        empty = [r for r in mine if r["lift"] == "empty"]
+        lifted = [r for r in mine if r["lift"] == "lifted"]
+        checked = [r for r in lifted if r.get("checked") == "kernel-checked"]
+        agree = [r for r in checked if re.fullmatch(r"\d+ compared, 0 differ", r.get("differential", ""))]
+        caught = [r for r in agree if r.get("defect", "").startswith("caught")]
+        named = [r for r in mine if r["symbol"] in symbols]
+        causes = {}
+        for r in mine:
+            if r["lift"] == "refused":
+                for cause in sorted({family(c) for c in r["causes"]}):
+                    causes[cause] = causes.get(cause, 0) + 1
+            elif r["lift"] == "lifted" and r not in agree:
+                text = re.sub(r"\d+", "N", (r.get("checked") if r not in checked else r.get("differential")) or "not run")[:60]
+                causes[text] = causes.get(text, 0) + 1
+        verdict = "nothing found" if not mine else "yes" if len(agree) + len(empty) == len(mine) else "no"
+        if verdict == "yes" and asked[path] is not None and len(mine) != asked[path]:
+            verdict = "yes, of those found"
+        if verdict.startswith("yes"):
+            whole.append(path)
+        for at, value in enumerate((asked[path] or 0, len(mine), len(empty), len(lifted), len(checked), len(agree), len(caught), len(named))):
+            totals[at] += value
+        print("| `%s` | %s | %s | %d | %d | %d | %d | %d | %d | %d of %d | %s | %s |" % (
+            path, "header" if path.endswith(".h") else "source", asked[path] if asked[path] is not None else "-", len(mine), len(empty), len(lifted),
+            len(checked), len(agree), len(caught), len(named), len(mine), verdict,
+            ", ".join("%s (%d)" % item for item in sorted(causes.items(), key=lambda item: (-item[1], item[0]))) or "-"))
+    print("| **All** | | %d | %d | %d | %d | %d | %d | %d | %d | %d files | |" % (tuple(totals) + (len(whole),)))
+    print()
+    print("- Found in this build's code: functions the compiler kept a body for in some object. One folded into every caller has no body and is not found; the census counted bodies the same way, but its count can differ where a header's function is kept in one object and not another.")
+    print("- Empty: returns nothing and writes nothing, so there is no model to check; counted apart, and it does not stop a file being whole.")
+    print("- Agree side by side: the model's projection against the function's own code compiled alone on the host, 200,000 generated inputs. A test, not a proof. No kernel ran.")
+    print("- A symbol in vmlinux: the name is in the linked kernel's symbol table. A function without one was folded into its callers there: it can be compared, not swapped.")
+    print("- Whole: every function found agrees or is empty. Whole files: " + (", ".join("`%s`" % path for path in whole) or "none") + "." + NL)
 
 
 def register(paths):

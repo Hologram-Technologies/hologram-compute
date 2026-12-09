@@ -42,7 +42,7 @@ permissions:
 concurrency:
   # The recording job alone is its own group: it is small, and must neither cancel a long run on
   # this branch nor wait for it. A new branch could not read this branch's cached oracle.
-  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || '' }}
+  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || inputs.batches == 'files' && '-files' || '' }}
   cancel-in-progress: true
 
 env:
@@ -200,6 +200,7 @@ jobs:
       measure: ${{ steps.which.outputs.measure }}
       record: ${{ steps.which.outputs.record }}
       direct: ${{ steps.which.outputs.direct }}
+      files: ${{ steps.which.outputs.files }}
       shards: ${{ steps.which.outputs.shards }}
     steps:
       - uses: actions/checkout@v6
@@ -222,10 +223,13 @@ jobs:
           direct=false
           case " ${ASKED:-} " in *" direct "*) direct=true ;; esac
           echo "direct=$direct" | tee -a "$GITHUB_OUTPUT"
+          files=false
+          case " ${ASKED:-} " in *" files "*) files=true ;; esac
+          echo "files=$files" | tee -a "$GITHUB_OUTPUT"
           measure=false
           case " ${ASKED:-} " in *" measure "*) measure=true ;; esac
           echo "measure=$measure" | tee -a "$GITHUB_OUTPUT"
-          if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps([w for w in os.environ["ASKED"].split() if w not in ("census", "tested", "measure", "record", "direct")]))'); fi
+          if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps([w for w in os.environ["ASKED"].split() if w not in ("census", "tested", "measure", "record", "direct", "files")]))'); fi
           echo "survey=$survey" | tee -a "$GITHUB_OUTPUT"
           echo "batches=$all" | tee -a "$GITHUB_OUTPUT"
 
@@ -554,6 +558,114 @@ jobs:
         with:
           path: tested/rows
           key: lift-rows-${{ env.LEXLEAN_TAG }}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/lane.py') }}-${{ inputs.shards }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  # Whole files of the first target. Configuration B (the smallest kernel Hologram's engine could
+  # boot: the kernel's tinyconfig and vv/kernel-smallest/hologram-smallest.config, read from the
+  # census's branch by commit) is built here, and the lane runs on the files listed in
+  # vv/kernel/lift/files-b.txt and nothing else: lifted, checked by LexLean, projected, run beside
+  # each function's own code on the host, planted defect. One line a file comes out. The tree,
+  # the intermediate code and the lifted models stay in the job; nothing is uploaded.
+  # Input word: files.
+  files:
+    name: Whole files of configuration B through the lane
+    needs: [queue]
+    if: ${{ needs.queue.outputs.files == 'true' }}
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 240
+    env:
+      LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
+      CONFIGURATION_COMMIT: f68f0578c718219e5c9c0343522971813859368a
+    steps:
+      - name: Debian's archive at one instant, and the toolchain
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd tar curl gh libc6-dev
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CONFIGURATION_COMMIT }}
+          path: configuration
+          sparse-checkout: vv/kernel-smallest
+      - name: Fetch the kernel by commit
+        run: |
+          set -eu
+          mkdir linux && cd linux
+          git init -q
+          git fetch -q --depth 1 https://github.com/torvalds/linux.git "$LINUX_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$LINUX_COMMIT"
+      - name: Configuration B
+        run: |
+          set -eu
+          cd linux
+          make LLVM=1 ARCH=x86_64 tinyconfig
+          ./scripts/kconfig/merge_config.sh -m .config ../configuration/vv/kernel-smallest/hologram-smallest.config
+          make LLVM=1 ARCH=x86_64 olddefconfig
+          # Every line of the text must hold in the configuration the kernel settled on.
+          missed=0
+          while IFS= read -r line; do
+            case "$line" in
+              CONFIG_*=*) grep -qxF "$line" .config || { echo "not taken: $line"; missed=1; } ;;
+              "# CONFIG_"*" is not set") name=${line#\# }; name=${name% is not set}; if grep -q "^$name=" .config; then echo "still set: $name"; missed=1; fi ;;
+            esac
+          done < ../configuration/vv/kernel-smallest/hologram-smallest.config
+          test "$missed" = 0
+          echo "options set: $(grep -c '^CONFIG_' .config)"
+      - name: Build
+        run: |
+          set -eu
+          cd linux
+          make LLVM=1 ARCH=x86_64 LOCALVERSION= -j"$(nproc)" vmlinux
+          ls -l vmlinux | awk '{print $5, $9}'
+      - name: LexLean by name, Lean and Rust by version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p /tmp/lexlean && cd /tmp/lexlean
+          gh release download "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          tar -xzf "$LEXLEAN_BINARIES"
+          bin=$(find . -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          install -m 755 "$bin" /usr/local/bin/lexlean
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          curl -sSfL https://sh.rustup.rs -o rustup-init.sh
+          sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # Rows of earlier runs, by the address of each model's text: a body the full check already
+      # settled is not run again. Read only; this job keeps none.
+      - uses: actions/cache/restore@v4
+        with:
+          path: tested/rows
+          key: lift-rows-${{ env.LEXLEAN_TAG }}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/lane.py') }}-files-${{ github.run_id }}
+          restore-keys: |
+            lift-rows-${{ env.LEXLEAN_TAG }}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/lane.py') }}-
+      - name: The listed files, lifted, checked and run beside their originals
+        env:
+          BUNDLE: ${{ inputs.bundle }}
+          LIFT_SECONDS: "10800"
+        run: |
+          set -eu
+          export LIFT_FILES="$PWD/repo/vv/kernel/lift/files-b.txt"
+          status=0
+          python3 repo/vv/kernel/lift/kernel.py tested linux tested "${BUNDLE:-40}" 0 > files.md || status=$?
+          cat files.md | tee -a "$GITHUB_STEP_SUMMARY"
+          # A line a function, names and verdicts only, to the log: which function stood where.
+          cut -f2,3,5,6,7,8,17 tested/tested.tsv | head -400
+          grep -v "lifted" tested/survey.tsv | cut -f2,3,5,6 | head -200
+          exit "$status"
 
   # Direct recording: each named function's intermediate code from the kernel's own build, compiled
   # for the host by the same compiler with what it calls, and called on generated inputs. No kernel
