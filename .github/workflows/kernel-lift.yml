@@ -54,6 +54,9 @@ env:
   LEXLEAN_BIN_SHA256: f3792df5f7c302742c4ee5ebb4104d40316afca645eb66da5a14859b9360c862
   RUST_VERSION: "1.97.1"
   LEAN_TOOLCHAIN: "leanprover/lean4:v4.32.2"
+  # The ten hand-written models of the modelled trial: holo-linux, draft PR 26, by commit.
+  MODELS_REPOSITORY: Hologram-Technologies/holo-linux
+  MODELS_COMMIT: 6665a5989311dc5c79e71a90a835d9fdde8e8d4b
 
 jobs:
   own:
@@ -572,7 +575,7 @@ jobs:
           apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
           DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
-            python3 perl xz-utils b3sum zstd tar curl libc6-dev
+            python3 perl xz-utils b3sum zstd tar curl gh libc6-dev
       - uses: actions/checkout@v6
         with:
           path: repo
@@ -589,6 +592,27 @@ jobs:
           cat direct.md | tee -a "$GITHUB_STEP_SUMMARY"
           cp direct.md direct/recorded/
           exit "$status"
+      # The comparison happens here, in the run: the models are checked out by commit, the
+      # evaluator is built, and only the table leaves. Tested, not proved.
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ env.MODELS_REPOSITORY }}
+          ref: ${{ env.MODELS_COMMIT }}
+          path: models
+      - name: LexLean and Lean for the evaluator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh repo/vv/kernel/modelled/tools.sh
+      - name: The evaluator, from the models and from the models with a planted defect each
+        run: python3 repo/vv/kernel/modelled/compare.py build models/modelled/ten trial
+      - name: The ten hand-written models against these calls
+        run: |
+          set -eu
+          status=0
+          python3 repo/vv/kernel/modelled/compare.py run trial direct/recorded "made on the host on generated inputs: host differential against the kernel's compiled function" > trial.md || status=$?
+          cat trial.md | tee -a "$GITHUB_STEP_SUMMARY"
+          cp trial.md direct/recorded/
+          exit "$status"
       # Call records and their tables only (per-call values, memory windows, names, addresses,
       # counts, verdicts), by the owner's word of 2026-12-09 for recordings. No source, no
       # intermediate code, no object, no driver: those are in direct/work, which is not uploaded.
@@ -600,6 +624,7 @@ jobs:
           path: |
             direct/recorded/*.calls
             direct/recorded/direct.md
+            direct/recorded/trial.md
             direct/recorded/direct.json
             direct/recorded/symbols.tsv
 
@@ -658,7 +683,7 @@ jobs:
           if [ "${LIMIT:-0}" = 1 ]; then exit 0; fi
           # limit 2: only the two whose recording changed last (wider windows, the read under /sys/kernel).
           if [ "${LIMIT:-0}" = 2 ]; then
-            sh vv/kernel/lift/record.sh ext4-dirhash "hex2bin vmlinux 0:64,1:128" "kobj_attr_show vmlinux 1:24"
+            sh vv/kernel/lift/record.sh ext4-dirhash "hex2bin vmlinux 0:64,1:128" "kobj_attr_show vmlinux 0:64,1:24,2:64"
             cat control.tsv >> recorded/symbols.tsv
             exit 0
           fi
@@ -671,7 +696,7 @@ jobs:
             "fscache_hash netfs 1:16" \
             "siphash_2u64 vmlinux 2:16" \
             "zstd_is_error vmlinux -" \
-            "kobj_attr_show vmlinux 1:24" \
+            "kobj_attr_show vmlinux 0:64,1:24,2:64" \
             "zlib_deflate_workspacesize vmlinux -"
           cat control.tsv >> recorded/symbols.tsv
       - name: Calls recorded and lines read, which must be the same number
@@ -681,14 +706,35 @@ jobs:
           echo "Control: the watch saw $(cat control.count) calls of kobject_init, a built-in function, placed the same way." >> "$GITHUB_STEP_SUMMARY"
           if [ "${LIMIT:-0}" = 1 ]; then exit 0; fi
           if [ "${LIMIT:-0}" = 2 ]; then
-            python3 vv/kernel/lift/kernel.py recorded recorded hex2bin:2:64 kobj_attr_show:1 > recorded.md || status=$?
+            python3 vv/kernel/lift/kernel.py recorded recorded hex2bin:2:64 kobj_attr_show:3 > recorded.md || status=$?
             cat recorded.md >> "$GITHUB_STEP_SUMMARY"; cat recorded.md; cp recorded.md recorded/
             exit "$status"
           fi
-          python3 vv/kernel/lift/kernel.py recorded recorded ext4_getfsmap_dev_compare:2 chksum_final:2 HUF_selectDecoder:0 dim_turn:1 hex2bin:2:64 fscache_hash:1:16 siphash_2u64:1 zstd_is_error:0 kobj_attr_show:1 zlib_deflate_workspacesize:0 > recorded.md || status=$?
+          python3 vv/kernel/lift/kernel.py recorded recorded ext4_getfsmap_dev_compare:2 chksum_final:2 HUF_selectDecoder:0 dim_turn:1 hex2bin:2:64 fscache_hash:1:16 siphash_2u64:1 zstd_is_error:0 kobj_attr_show:3 zlib_deflate_workspacesize:0 > recorded.md || status=$?
           cat recorded.md >> "$GITHUB_STEP_SUMMARY"; cat recorded.md
           cat recorded/symbols.tsv
           cp recorded.md recorded/
+          exit "$status"
+      # The comparison happens here, in the run: the models are checked out by commit, the
+      # evaluator is built, and only the table leaves. Tested, not proved.
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ env.MODELS_REPOSITORY }}
+          ref: ${{ env.MODELS_COMMIT }}
+          path: models
+      - name: LexLean and Lean for the evaluator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh vv/kernel/modelled/tools.sh
+      - name: The evaluator, from the models and from the models with a planted defect each
+        run: python3 vv/kernel/modelled/compare.py build models/modelled/ten trial
+      - name: The ten hand-written models against these calls
+        run: |
+          set -eu
+          status=0
+          python3 vv/kernel/modelled/compare.py run trial recorded "recorded in the kernel as built, on its own workload" > trial.md || status=$?
+          cat trial.md | tee -a "$GITHUB_STEP_SUMMARY"
+          cp trial.md recorded/
           exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -702,6 +748,7 @@ jobs:
             recorded/*.status
             recorded/symbols.tsv
             recorded/recorded.md
+            recorded/trial.md
 
   # How LexLean's time grows with the roots of one project, on the test's own functions (none is
   # kernel code). It sets how many functions a project should hold. Input word: measure.
