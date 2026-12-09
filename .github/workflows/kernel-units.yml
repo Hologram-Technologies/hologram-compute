@@ -49,7 +49,9 @@ permissions:
   actions: read
 
 concurrency:
-  group: kernel-units-${{ github.ref }}
+  # Called with no units (another workflow wants only the cached oracle), a run is its own group:
+  # two such runs on one branch must not cancel each other.
+  group: kernel-units-${{ github.ref }}${{ inputs.units == 'none' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
