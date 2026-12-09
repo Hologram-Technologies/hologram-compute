@@ -559,11 +559,13 @@ jobs:
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           clang --version | head -1
-      - name: One, four, sixteen and sixty-four roots
+      - name: Projects of growing size, to the bend, with each step timed
         run: |
           set -eu
           clang -O2 -S -emit-llvm -Xclang -discard-value-names vv/kernel/lift/selftest.c -o selftest.ll
           for name in $(cut -d' ' -f1 vv/kernel/lift/selftest.expect); do echo "selftest.ll $name $name"; done > list.txt
-          python3 vv/kernel/lift/lane.py measure list.txt out > measure.md || status=$?
-          cat measure.md >> "$GITHUB_STEP_SUMMARY"; cat measure.md
+          # Each line as it comes, so a run that is stopped still shows the sizes it finished.
+          set -o pipefail
+          python3 -u vv/kernel/lift/lane.py measure list.txt out | tee measure.md || status=$?
+          cat measure.md >> "$GITHUB_STEP_SUMMARY"
           exit "${status:-0}"

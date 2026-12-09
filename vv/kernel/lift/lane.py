@@ -28,8 +28,17 @@ sys.path.insert(0, HERE)
 import lift  # noqa: E402
 
 
+# Seconds spent in each LexLean step, by its name; the measurement reads and clears it.
+SPENT = {}
+
+
 def run(argv, cwd=None, limit=3600):
+    import time
+    start = time.time()
     done = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=limit)
+    if argv[0] == "lexlean":
+        step = " ".join(word for word in argv[1:3] if not word.startswith("-") and "/" not in word and "." not in word)
+        SPENT[step] = SPENT.get(step, 0.0) + time.time() - start
     return done.returncode, done.stdout.decode(errors="replace")
 
 
@@ -445,9 +454,10 @@ def through(rows, lifted, out, size=40, workers=4):
     return rows
 
 
-def measure(entries, out, sizes=(1, 4, 16, 64)):
-    """How LexLean's time grows with the roots of one project: the same lifted functions,
-    repeated under other prefixes, as 1, 4, 16 and 64 roots. Prints a table; decides nothing."""
+def measure(entries, out, sizes=(1, 16, 64, 128, 256, 512)):
+    """How LexLean's time grows with the roots of one project, and where the time goes: the same
+    lifted functions, repeated under other prefixes, as projects of growing size. It stops at the
+    bend, where a root costs half as much again as at the best size. Prints a table; decides nothing."""
     import time
     out = os.path.abspath(out)
     parts = []
@@ -456,18 +466,31 @@ def measure(entries, out, sizes=(1, 4, 16, 64)):
         if lift.lift(module, symbol, folder)["lift"] == "lifted":
             with open(os.path.join(folder, "parts.json"), encoding="utf-8") as handle:
                 parts.append(json.load(handle))
-    print("| Roots in one project | Seconds | Seconds a root | LexLean steps run | Projected |")
-    print("|---|---|---|---|---|")
+    steps = ["lock", "check", "production targets", "production build", "production verify-artifact"]
+    print("| Roots in one project | Seconds | Seconds a root | " + " | ".join("`" + step + "`" for step in steps) + " | Times a step ran | Projected |")
+    print("|---|---|---|" + "---|" * len(steps) + "---|---|")
+    best = None
     for size in sizes:
         members = [("lifted_m%d" % at, "m%dx_root" % at, parts[at % len(parts)]["shared"],
                     renamed(parts[at % len(parts)]["own"], "m%dx_" % at)) for at in range(size)]
+        SPENT.clear()
         log, start = [], time.time()
         got = project_bundle(os.path.join(out, "measure-%d" % size), members, log)
         spent = time.time() - start
         done = sum(1 for _, library in got.values() if library)
-        print("| %d | %.0f | %.1f | %d | %d |" % (size, spent, spent / size, len(log), done), flush=True)
+        other = sorted(set(SPENT) - set(steps))
+        print("| %d | %.0f | %.1f | %s | %d | %d |" % (size, spent, spent / size, " | ".join("%.0f" % SPENT.get(step, 0) for step in steps), len(log), done)
+              + (" other steps: " + ", ".join("%s %.0f" % (step, SPENT[step]) for step in other) if other else ""), flush=True)
+        shutil.rmtree(os.path.join(out, "measure-%d" % size), ignore_errors=True)
         if done != size:
-            print(NL + "not all projected: " + sorted({status for status, _ in got.values()})[0][:200])
+            print(NL + "not all projected at %d roots: " % size + sorted({status for status, _ in got.values()})[0][:300], flush=True)
+            break
+        if best is not None and spent / size > 1.5 * best:
+            print(NL + "the bend: at %d roots a root costs %.1f s, against %.1f s at the best size before it." % (size, spent / size, best), flush=True)
+            break
+        best = spent / size if best is None else min(best, spent / size)
+    print(NL + "- The step columns are seconds inside each LexLean command, summed where a step ran more than once (the axiom lists are settled by running it again).")
+    print("- These are the lane's own test functions, not kernel code; roots do not call each other.")
 
 
 def table(paths):
