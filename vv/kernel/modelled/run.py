@@ -295,7 +295,7 @@ def survey():
     machine = [line.strip() for line in open(order_path) if line.strip()]
     chosen, assembly = census.sources(machine)
     jobs = [(index, source, command) for index, (source, (_, _, command)) in enumerate(sorted(chosen.items()))]
-    with multiprocessing.Pool(os.cpu_count() or 2) as pool:
+    with multiprocessing.get_context("fork").Pool(os.cpu_count() or 2) as pool:
         results = pool.map(survey_one, jobs, chunksize=4)
     unread = [(source, problem) for _, source, facts, _, _, problem in results if facts is None]
     for source, problem in unread[:10]:
@@ -375,7 +375,7 @@ def survey():
     round_ = 0
     while bundles and round_ < 12:
         jobs = [(work, f"b{round_}_{at}", [by_mark[m]["text"] for m in closure(bundle)]) for at, bundle in enumerate(bundles)]
-        with multiprocessing.Pool(4) as pool:
+        with multiprocessing.get_context("fork").Pool(4) as pool:
             answers = pool.map(check_bundle, jobs)
         following = []
         for bundle, (passed, said) in zip(bundles, answers):

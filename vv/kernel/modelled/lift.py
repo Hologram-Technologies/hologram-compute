@@ -64,7 +64,8 @@ ATTRIBUTES = {
     "samesign", "volatile", "tail", "musttail", "notail", "fastcc", "ccc", "coldcc", "dso_local", "local_unnamed_addr",
     "unnamed_addr", "internal", "private", "hidden", "weak", "linkonce_odr", "weak_odr", "external", "common",
     "available_externally", "noinline", "nounwind", "cold", "hot", "inrange", "nocf_check", "preserve_mostcc", "preserve_allcc",
-    "preserve_nonecc", "default", "protected",
+    "preserve_nonecc", "default", "protected", "writable", "dead_on_unwind", "dead_on_return", "allocptr", "allocalign",
+    "noext", "nomerge", "noreturn", "willreturn", "nosync", "mustprogress", "nobuiltin", "builtin", "convergent",
 }
 WITH_ARGUMENT = {
     "dereferenceable", "dereferenceable_or_null", "range", "captures", "initializes", "nofpclass", "memory", "addrspace",
@@ -488,6 +489,7 @@ class Function:
         self.seen_data = {}
         self.count = 0
         self.calls = []  # (symbol, number of arguments) of every function called by name
+        self.dry = False
         self.defect = defect  # None, or which constant (counted from 0) to raise by one
         self.constants = 0
         self.planted = None
@@ -642,19 +644,30 @@ class Function:
                     phis.append((target, kind, choices))
                     defined.append(target)
                     continue
-                for at, token in enumerate(rest):
-                    if token.startswith("%") and not (at and rest[at - 1] == "label"):
-                        name = token[1:].strip('"')
-                        if name not in defined:
-                            read.add(name)
                 if target is not None:
                     defined.append(target)
             self.defined[label] = set(defined)
-            self.read[label] = read
             self.phis[label] = phis
-        types = set(self.module.named)
+        # which earlier values a block reads: found by lowering it once and throwing the text
+        # away, so the reader that writes the terms is the one that says what they read
+        self.dry = True
         for label in self.reach:
-            self.read[label] = {name for name in self.read[label] if name not in types or name.isdigit()}
+            self.used = set()
+            self.made = {name for name, _, _ in self.phis[label]}
+            self.pairs = {}
+            self.memory, self.fuel, self.trap = "memory", "fuel", False
+            lines = self.blocks[label]
+            for tokens in lines[:-1]:
+                self.lower(tokens)
+                if len(tokens) > 1 and tokens[1] == "=" and tokens[0].startswith("%"):
+                    self.made.add(tokens[0][1:].strip('"'))
+            self.finish(label, lines[-1])
+            self.read[label] = set(self.used)
+        self.dry = False
+        self.count = 0
+        self.constants = 0
+        self.planted = None
+        self.calls = []
         live = {label: set() for label in self.reach}
         changed = True
         while changed:
@@ -735,6 +748,8 @@ class Function:
         return f"{stem}{self.count}"
 
     def value_name(self, name):
+        if self.dry and name not in self.made:
+            self.used.add(name)
         return "v" + clean(name)
 
     def block_name(self, label):
@@ -806,6 +821,7 @@ class Function:
         self.memory = "memory"
         self.fuel = "rest" if looping else "fuel"
         self.trap = False
+        self.pairs = {}
         opened = []  # the text before the rest of the block, one piece an instruction
         lines = self.blocks[label]
         for tokens in lines[:-1]:
@@ -830,7 +846,7 @@ class Function:
     def lower(self, tokens):
         target = None
         if len(tokens) > 1 and tokens[1] == "=" and tokens[0].startswith("%"):
-            target = self.value_name(tokens[0][1:].strip('"'))
+            target = "v" + clean(tokens[0][1:].strip('"'))
             tokens = tokens[2:]
         word = tokens[0]
         cur = Cursor(tokens, 1)
@@ -1007,6 +1023,8 @@ class Function:
         cur.expect("call")
         cur.skip_attributes()
         returns = read_type(cur)
+        if returns[0] == "function":
+            raise Refuse("a call with a variable number of arguments")
         if cur.peek() == "asm":
             text = " ".join(tokens[cur.at:])
             if "ud2" in text or "__bug_table" in text or "0x0f, 0x0b" in text or "0x0f,0x0b" in text:
@@ -1129,6 +1147,8 @@ class Function:
         raise Refuse(f"the compiler's own function {stem}")
 
     def jump(self, label, after):
+        if self.dry:
+            return ""
         terms = []
         for _, kind, choices in self.phis[after]:
             if label not in choices:
@@ -1175,7 +1195,6 @@ class Function:
     # -- the whole function --
     def lift(self):
         self.analyse()
-        self.pairs = {}
         definitions = []
         loops = 0
         for group in self.groups:
@@ -1188,8 +1207,8 @@ class Function:
                 if looping:
                     body = f"(match fuel | Nat.zero => {NONE} | Nat.succ rest => {body})"
                 parameters = [f"memory : {MEMORY}", f"callbacks : {CALLBACKS}", "fuel : Nat"]
-                parameters += [f"{self.value_name(name)} : UInt64" for name, _, _ in self.phis[label]]
-                parameters += [f"{self.value_name(name)} : UInt64" for name in sorted(self.live[label])]
+                parameters += [f"v{clean(name)} : UInt64" for name, _, _ in self.phis[label]]
+                parameters += [f"v{clean(name)} : UInt64" for name in sorted(self.live[label])]
                 text = ("definition{" + NL + f"  name: {self.block_name(label)}," + NL + f"  parameters: [{', '.join(parameters)}]," + NL
                         + "  result: (Option Ran)," + NL + f"  body: {body}," + NL + "  axioms: [Quot.sound, propext]")
                 if looping:

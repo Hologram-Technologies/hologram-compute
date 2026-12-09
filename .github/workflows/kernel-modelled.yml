@@ -356,3 +356,102 @@ jobs:
         with:
           name: modelled-ten
           path: out
+
+  # Configuration B (vv/kernel-smallest/hologram-smallest.config), the first whole kernel Hologram's
+  # engine could run, built here as the Kernel smallest workflow builds it, and the lifter run over
+  # every function compiled into it: how many lift, why the rest do not, and how many lifted
+  # definitions the released LexLean's check accepts. No call is compared here. Counts, causes,
+  # names and keys leave the job; lifted text does not.
+  survey:
+    name: The lifter over configuration B
+    needs: [selftest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    container: debian:trixie-slim
+    env:
+      TEXTS: hologram-smallest.config
+      LEG: hologram
+    steps:
+      - name: Debian's archive at one instant, and the toolchain
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd gzip tar curl libc6-dev gh
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends python3-blake3 || echo "no python3-blake3 in this archive: keys are sha256"
+          clang --version | head -1
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - name: Fetch the kernel by commit
+        run: |
+          set -eu
+          mkdir linux && cd linux
+          git init -q
+          git fetch -q --depth 1 https://github.com/torvalds/linux.git "$LINUX_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$LINUX_COMMIT"
+      - name: Configure
+        run: |
+          set -eu
+          cd linux
+          make LLVM=1 ARCH=x86_64 tinyconfig
+          cp .config ../tiny.config
+          : > ../ours.config
+          for text in $TEXTS; do cat "../repo/vv/kernel-smallest/$text" >> ../ours.config; done
+          ./scripts/kconfig/merge_config.sh -m .config ../ours.config
+          make LLVM=1 ARCH=x86_64 olddefconfig
+          # Every line of our text must hold in the configuration the kernel settled on.
+          missed=0
+          while IFS= read -r line; do
+            case "$line" in
+              CONFIG_*=*) grep -qxF "$line" .config || { echo "not taken: $line"; missed=1; } ;;
+              "# CONFIG_"*" is not set") name=${line#\# }; name=${name% is not set}; if grep -q "^$name=" .config; then echo "still set: $name"; missed=1; fi ;;
+            esac
+          done < ../ours.config
+          test "$missed" = 0
+          echo "options set: tinyconfig $(grep -c '^CONFIG_' ../tiny.config), smallest $(grep -c '^CONFIG_' .config)"
+          grep -E "^(# )?CONFIG_(SMP|MODULES|BLOCK|NET|INET|PCI|64BIT|PVH|HYPERVISOR_GUEST|KVM_GUEST|ACPI|X86_LOCAL_APIC|X86_IO_APIC|VIRTIO_MMIO|VIRTIO_BLK|EXT4_FS|JBD2|FS_MBCACHE|CRC16|CRC32|CRYPTO_CRC32C|VSOCKETS|VIRTIO_VSOCKETS|DEVTMPFS|KERNEL_[A-Z0-9]+|PREEMPT[A-Z_]*)[= ]" .config || true
+      - name: Build
+        run: |
+          set -eu
+          cd linux
+          make LLVM=1 ARCH=x86_64 LOCALVERSION= -j"$(nproc)" vmlinux bzImage
+          ls -l vmlinux arch/x86/boot/bzImage | awk '{print $5, $9}'
+      - name: LexLean by name, Lean by version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p /tmp/lexlean && cd /tmp/lexlean
+          gh release download "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          tar -xzf "$LEXLEAN_BINARIES"
+          bin=$(find . -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          install -m 755 "$bin" /usr/local/bin/lexlean
+          lexlean --version | head -1
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Every function, lifted or refused, and what lifts held to check
+        run: |
+          set -eu
+          : > order
+          here=$(pwd)
+          (cd linux && python3 "$here/repo/vv/kernel/modelled/run.py" survey "$here/order" "$RUNNER_TEMP/survey" "$here/survey.md" "$here/modelled.tsv") > survey.log || { tail -40 survey.log; exit 1; }
+          cat survey.md >> "$GITHUB_STEP_SUMMARY"
+          cat survey.md
+          mkdir -p out && cp survey.md out/
+          # the register's modelled column for this kernel: key, symbol, the row's words, the cause
+          sha256sum modelled.tsv | cut -d' ' -f1 > out/modelled.tsv.sha256
+          awk -F'	' '$3 != ""' modelled.tsv | wc -l
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: modelled-survey
+          path: out
