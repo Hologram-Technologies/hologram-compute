@@ -217,7 +217,7 @@ jobs:
           for entry in $UNIT_ENTRIES; do llvm-nm --defined-only "$UNIT_PACKAGE.o" | grep -q " T $entry\$"; done
           echo "--- what the caller's calls add up to, by the model"
           "$HOME/.cargo/bin/rustc" --edition 2021 -C opt-level=2 -C linker=clang expect.rs -o expect
-          ./expect | tee expect.txt
+          ./expect > expect.txt; cat expect.txt
           test -s expect.txt
           echo "--- lines: what LexLean projected, what the kit wrote, what is written by hand"
           wc -l ../projected/*.rs
@@ -611,9 +611,18 @@ jobs:
           judge() { vectors/vectors "runs/$1.calls" "runs/$1.memory" "runs/$1.console"; }
           # The original kernel's unit, the same source as other code, and the unit built from
           # the model: each must have answered every call as the model does.
-          judge baseline-1 | tee vectors-baseline.txt
-          judge othercode | tee vectors-othercode.txt
-          judge model | tee vectors-model.txt
+          # Written to a file and then shown: through a pipe the step would report the
+          # pipe's last program, and a comparison that differs would pass.
+          for leg in baseline-1:baseline othercode:othercode model:model; do
+            status=0; judge "${leg%%:*}" > "vectors-${leg##*:}.txt" || status=$?
+            cat "vectors-${leg##*:}.txt"
+            if [ "$status" != 0 ]; then echo "${leg%%:*}: not every call agrees with the model (exit $status)"; exit 1; fi
+            # Every call the machine recorded was judged: the count judged is the count recorded.
+            judged=$(tail -1 "vectors-${leg##*:}.txt" | sed -n 's/^[^ ]* \([0-9]*\) calls agree.*/\1/p')
+            recorded=$(grep -c . "runs/${leg%%:*}.calls")
+            echo "${leg%%:*}: $recorded calls recorded, $judged judged and agreeing"
+            test "$judged" = "$recorded"
+          done
           # The model's unit must have got through the same exercise, loaded by the kernel.
           test "$(grep '^stop ' runs/model.trace | cut -d' ' -f2)" = 1
           if grep -a -q 'UNIT-FAILED\|UNIT-TEXT-WRONG\|UNIT-EXERCISE-FAILED' runs/model.console; then echo "the model's unit was refused"; exit 1; fi
