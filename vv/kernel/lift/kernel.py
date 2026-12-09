@@ -338,6 +338,14 @@ def lockstep(work, runs):
     finished = {leg: (read(leg, ".status") or b"").strip() == b"0" for leg in ("original", "model", "defect")}
     for leg in ("original", "model"):
         notes.append(f"the {leg}'s module: the exercise " + ("ran to its end" if finished[leg] else "did NOT run to its end"))
+    for leg, found in (("original", original), ("model", model)):
+        path = os.path.join(runs, leg + ".calls")
+        if found is not None:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                lines = sum(1 for line in handle if line.strip())
+            other = lines - sum(len(calls) for calls in found.values())
+            if other:
+                notes.append(f"the {leg}'s record has {other} lines that are not a call to a function of this batch; they are not compared")
     for symbol in entries:
         row = rows[symbol]
         if original is None or model is None:

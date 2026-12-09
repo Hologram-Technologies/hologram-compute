@@ -2,3 +2,5 @@
 # (the census's key). The fields are kept apart and none is read as another. A function whose
 # address is here is not put through again. Verdicts are tests and checks, not proofs.
 key	symbol	source	form	lift	causes	checked	side by side	planted defect	lockstep	defect in kernel	model words	bytes original	bytes model	cost ratio
+blake3:9095acc48acf8b577bd0b65c8b41ea597d83903702eba57c699a165c9fa1e7b2	TEA_transform	fs/ext4/hash.c	out-of-line	refused	loop (1)	not run	not run	not run	not run	-	-	-	-	-
+blake3:9b3104aa377fa4858a7c16caa9cc37d065a917fe51de6e964532ae5fee80685f	half_md4_transform	fs/ext4/hash.c	out-of-line	lifted	-	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	10584 calls agree (1655 distinct)	caught: its calls differ from the original's	59	756	1112	3.14
