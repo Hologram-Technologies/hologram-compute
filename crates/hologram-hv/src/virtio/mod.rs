@@ -669,7 +669,7 @@ mod tests {
     #[test]
     fn a_shared_memory_region_is_read_by_its_number_and_any_other_is_absent() {
         let mut t = Transport::new(Box::new(Lender));
-        let mut reg = |t: &mut Transport, off: u64| {
+        let reg = |t: &mut Transport, off: u64| {
             let mut b = [0u8; 4];
             t.read(off, &mut b);
             u32::from_le_bytes(b)
