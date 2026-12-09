@@ -188,14 +188,16 @@ impl GuestMem for GuestRam {
     }
 
     fn host(&self, gpa: u64, len: usize) -> Option<*mut u8> {
-        self.check(gpa, len).ok()?;
+        // Above 4 GiB a guest address is not its place in this memory: `place` gives the place,
+        // and only for a range that lies whole in one part of it.
+        let at = self.place(gpa, len).ok()?;
         // SAFETY: the range is inside the mapping (checked above); the address is only formed.
-        Some(unsafe { self.ptr.add(gpa as usize) })
+        Some(unsafe { self.ptr.add(at as usize) })
     }
 
     fn wrote(&self, gpa: u64, len: usize) {
-        if self.check(gpa, len).is_ok() {
-            self.mark(gpa, len);
+        if let Ok(at) = self.place(gpa, len) {
+            self.mark(at, len);
         }
     }
 }
