@@ -266,7 +266,9 @@ def project_bundle(folder, members, log):
     digest = digests.pop()
     request = {"spec": "lexlean/production-request/2",
                "roots": [{"root": "KernelUnit.Lifted." + root, "package": {"name": package, "version": "0.1.0"},
-                          "targets": [{"id": "rust-core", "digest": digest}]} for package, root, _, _ in members]}
+                          "targets": [{"id": "rust-core", "digest": digest}]}
+                         # LexLean takes the roots of a request only in ascending order of name.
+                         for package, root, _, _ in sorted(members, key=lambda member: member[1])]}
     with open(os.path.join(folder, "request.json"), "w", encoding="utf-8") as handle:
         json.dump(request, handle, separators=(",", ":"))
     shutil.rmtree(os.path.join(folder, ".lexlean", "production"), ignore_errors=True)
@@ -340,7 +342,6 @@ def bundle_or_halves(folder, members, log, depth=0):
 def many(entries, out, size=40, workers=4):
     """Every (module, symbol, name of its folder) through the lane, in bundles. Rows as `one`
     writes them; OUT/<folder>/row.json each."""
-    import concurrent.futures
     out = os.path.abspath(out)
     rows, lifted = {}, []
     for module, symbol, ident in entries:
@@ -351,6 +352,14 @@ def many(entries, out, size=40, workers=4):
         if row["lift"] == "lifted":
             lifted.append(ident)
     print("%d functions in, %d lifted" % (len(entries), len(lifted)), flush=True)
+    return through(rows, lifted, out, size, workers)
+
+
+def through(rows, lifted, out, size=40, workers=4):
+    """Functions already lifted into OUT/<folder>, through LexLean in bundles and then beside
+    their originals. `rows` is {folder: row}; `lifted` the folders to take, in order."""
+    import concurrent.futures
+    out = os.path.abspath(out)
     libraries, changed = {}, {}
     for start in range(0, len(lifted), size):
         group = lifted[start:start + size]
@@ -375,12 +384,21 @@ def many(entries, out, size=40, workers=4):
             at = lifted.index(ident)
             status, library = got.get("lifted_f%d" % at, ("no answer", None))
             rows[ident]["checked"] = status
+            # What LexLean projected is kept beside the function; the bundle's own build is not.
             if library:
-                libraries[ident] = library
-            changed[ident] = [got[name][1] for name in ("lifted_f%dd0" % at, "lifted_f%dd1" % at) if name in got and got[name][1]]
+                libraries[ident] = shutil.copy(library, os.path.join(out, ident, "projected.rs"))
+            changed[ident] = []
+            for which, name in enumerate(("lifted_f%dd0" % at, "lifted_f%dd1" % at)):
+                if name in got and got[name][1]:
+                    changed[ident].append(shutil.copy(got[name][1], os.path.join(out, ident, "projected-defect-%d.rs" % which)))
             if "lifted_f%dd0" % at not in got:
                 rows[ident]["defect"] = "no constant to change"
-        print("bundle %d: %d functions, %d projected" % (start // size, len(group), sum(1 for i in group if i in libraries)), flush=True)
+        for name in os.listdir(out):
+            if name.startswith("bundle-%d" % (start // size)) and os.path.isdir(os.path.join(out, name)):
+                for heavy in (".lake", ".lexlean"):
+                    shutil.rmtree(os.path.join(out, name, heavy), ignore_errors=True)
+        print("bundle %d: %d functions, %d projected, %s" % (start // size, len(group), sum(1 for i in group if i in libraries),
+                                                              sorted({rows[i]["checked"] for i in group})), flush=True)
 
     def beside(ident):
         row, folder, log = rows[ident], os.path.join(out, ident), []

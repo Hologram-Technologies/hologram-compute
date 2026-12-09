@@ -13,7 +13,13 @@ on:
   workflow_dispatch:
     inputs:
       batches:
-        description: "Batches of the queue (vv/kernel/lift/queue.toml) to run, separated by spaces. Empty: all. The word census: the lifter alone over every compiled C function of the kernel."
+        description: "Batches of the queue (vv/kernel/lift/queue.toml) to run, separated by spaces. Empty: all. The word census: the lifter alone over every compiled C function of the kernel. The word tested: everything that lifts, through LexLean and beside its original."
+      bundle:
+        description: "tested: functions a LexLean project."
+        default: "40"
+      limit:
+        description: "tested: take only this many functions (0: all)."
+        default: "0"
         default: ""
   push:
     branches: ["lane/**"]
@@ -177,6 +183,7 @@ jobs:
     outputs:
       batches: ${{ steps.which.outputs.batches }}
       survey: ${{ steps.which.outputs.survey }}
+      tested: ${{ steps.which.outputs.tested }}
     steps:
       - uses: actions/checkout@v6
       - id: which
@@ -187,7 +194,10 @@ jobs:
           all=$(python3 vv/kernel/lift/kernel.py names vv/kernel/lift/queue.toml)
           survey=false
           case " ${ASKED:-} " in *" census "*) survey=true ;; esac
-          if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps([w for w in os.environ["ASKED"].split() if w != "census"]))'); fi
+          tested=false
+          case " ${ASKED:-} " in *" tested "*) tested=true ;; esac
+          echo "tested=$tested" | tee -a "$GITHUB_OUTPUT"
+          if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps([w for w in os.environ["ASKED"].split() if w not in ("census", "tested")]))'); fi
           echo "survey=$survey" | tee -a "$GITHUB_OUTPUT"
           echo "batches=$all" | tee -a "$GITHUB_OUTPUT"
 
@@ -427,3 +437,67 @@ jobs:
         with:
           name: survey
           path: survey
+
+  # Everything that lifts, through LexLean's check and projection in bundles and then beside its
+  # original compiled alone, with a planted defect. No kernel runs. Models, intermediate code and
+  # objects stay in the job; what is uploaded is addresses, names, verdicts and counts.
+  tested:
+    name: What lifts, checked and run beside its original
+    needs: [base, queue]
+    if: ${{ needs.queue.outputs.tested == 'true' }}
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 350
+    steps:
+      - name: Debian's archive at one instant, and the toolchain
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd tar curl gh libc6-dev
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/cache/restore@v4
+        with:
+          path: linux
+          key: ${{ needs.base.outputs.tree_key }}
+          fail-on-cache-miss: true
+      - name: LexLean by name, Lean and Rust by version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p /tmp/lexlean && cd /tmp/lexlean
+          gh release download "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          tar -xzf "$LEXLEAN_BINARIES"
+          bin=$(find . -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          install -m 755 "$bin" /usr/local/bin/lexlean
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          curl -sSfL https://sh.rustup.rs -o rustup-init.sh
+          sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Lift, LexLean in bundles, side by side
+        env:
+          BUNDLE: ${{ inputs.bundle }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          set -eu
+          python3 repo/vv/kernel/lift/kernel.py tested linux tested "${BUNDLE:-40}" "${LIMIT:-0}" > tested.md || status=$?
+          cat tested.md | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p report && cp tested.md tested/survey.tsv tested/tested.tsv report/ || true
+          sha256sum report/*.tsv || true
+          exit "${status:-0}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tested
+          path: report

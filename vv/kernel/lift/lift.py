@@ -1327,6 +1327,10 @@ def judge(module, name):
                         "memory": sum(1 for i in lifted.inputs if i[1] == "load") + sum(1 for o in lifted.outputs if o[0] == "store")})
     except Refused as why:
         row["causes"] = {str(why): 1}
+    # A function that returns nothing and writes nothing has nothing to model. It is a class
+    # of its own: not lifted, and not a line from a model.
+    if set(row["causes"]) == {"no-effect"}:
+        row["lift"], row["causes"] = "empty", {}
     return row
 
 
@@ -1334,6 +1338,11 @@ def lift(module_path, name, out, cases=200000):
     """Lift one function. Always writes OUT/row.json; the rest only when it lifts."""
     with open(module_path, encoding="utf-8", errors="replace") as handle:
         module = Module(handle.read())
+    return lift_in(module, name, out, cases)
+
+
+def lift_in(module, name, out, cases=200000):
+    """The same, of a module already read."""
     row = {"symbol": name, "key": None, "lift": "refused", "causes": {}}
     try:
         function = Function(module, name)

@@ -17,6 +17,7 @@ What is compared is the out-of-line original, not the shipped inlined one; the r
 
 Everything written under WORK except rows/ and batch.json is derived from kernel source and
 stays in the job."""
+import hashlib
 import json
 import os
 import re
@@ -415,7 +416,7 @@ def survey_file(job):
     """One object's saved command, run again for intermediate code; every function it defines
     is judged. Nothing is written: the code lives in this process and goes with it."""
     import signal
-    tree, source, where, command = job
+    tree, source, where, command, keep = job
     done = subprocess.run(as_text_command(command), shell=True, cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if done.returncode != 0:
         return [{"symbol": "-", "key": None, "lift": "refused", "causes": {"source-did-not-compile": 1}, "source": source, "where": where}]
@@ -435,6 +436,13 @@ def survey_file(job):
         finally:
             signal.alarm(0)
         row["source"], row["where"] = source, where
+        if keep and row["lift"] == "lifted":
+            # Written for the lane, inside the job: the model's parts, the entry, the original alone.
+            row["folder"] = row["key"].split(":")[1][:20] + "-" + hashlib.sha256(source.encode()).hexdigest()[:6]
+            try:
+                lift.lift_in(module, name, os.path.join(keep, row["folder"]))
+            except Exception as why:
+                row["lift"], row["causes"] = "refused", {"lifter:" + type(why).__name__: 1}
         rows.append(row)
     return rows
 
@@ -472,7 +480,7 @@ def survey_sources(tree):
     for obj, (source, command) in sorted(found.items()):
         where = "module" if obj in in_module else "vmlinux" if obj in built_in else None
         if where:
-            jobs[source] = (tree, source, where, command)
+            jobs[source] = (tree, source, where, command, None)
     return list(jobs.values())
 
 
@@ -483,12 +491,12 @@ def family(cause):
     return ":".join(head[:2]) if head[0] in ("instruction", "pointer", "pointer-read", "pointer-write", "lifter") else head[0]
 
 
-def survey(tree, out):
+def survey(tree, out, keep=None):
     """Every C function compiled into this kernel, through the lifter alone. How many lift, and
     what stops the rest, by how many it stops. Lifting is a translation; nothing here is checked
     or run, and the survey says so."""
     import multiprocessing
-    jobs = survey_sources(tree)
+    jobs = [job[:4] + (keep,) for job in survey_sources(tree)]
     seen, rows, sources = set(), [], len(jobs)
     if not jobs:
         sys.exit("the survey found no source to read: that is a fault of the survey, not a count")
@@ -509,6 +517,7 @@ def survey(tree, out):
             handle.write(TAB.join([str(row["key"] or "-"), row["symbol"], row["source"], row["where"], row["lift"], causes,
                                    str(row.get("definitions", "-")), str(row.get("memory", "-"))]) + NL)
     lifted = [r for r in rows if r["lift"] == "lifted"]
+    empty = [r for r in rows if r["lift"] == "empty"]
     stops, alone = {}, {}
     for row in rows:
         families = sorted({family(c) for c in row["causes"]})
@@ -522,7 +531,8 @@ def survey(tree, out):
     print("### The lifter over every compiled C function of the kernel" + NL)
     print(f"{sources} sources compiled again for intermediate code; {len(rows)} functions; "
           f"**{len(lifted)} lift** ({sum(1 for r in lifted if r.get('memory'))} of them read or write through an argument); "
-          f"{len(rows) - len(lifted)} refused." + NL)
+          f"{len(empty)} are empty (they return nothing and write nothing: a class of their own, not lines from a model); "
+          f"{len(rows) - len(lifted) - len(empty)} refused." + NL)
     for where in ("vmlinux", "module"):
         part = [r for r in rows if r["where"] == where]
         print(f"- In {where if where == 'vmlinux' else 'the modules built'}: {len(part)} functions, {sum(1 for r in part if r['lift'] == 'lifted')} lift.")
@@ -540,6 +550,58 @@ def survey(tree, out):
     print("- Lifted here means translated to a model. None of these was checked by LexLean, run beside its original, or run in the kernel by this survey.")
     print("- The code read is the shipped, optimised form, the census's: a function the compiler folded into its callers has no record.")
     print("- A function is counted under every cause it has; the second column is those with one cause only.")
+    return rows
+
+
+def tested(tree, out, size, limit):
+    """Step one of the large run: everything that lifts, through LexLean's check and projection
+    in bundles, then beside its compiled original on the host, with a planted defect. No kernel
+    is run here; lockstep stays "not run" and no line is counted as covered."""
+    work = os.path.join(out, "work")
+    rows = survey(tree, out, keep=work)
+    taken = [r for r in rows if r["lift"] == "lifted" and r.get("folder")]
+    # vmlinux first, then modules; a fixed order so a limit cuts the same functions each time.
+    taken.sort(key=lambda r: (r["where"] != "vmlinux", r["source"], r["symbol"]))
+    if limit:
+        taken = taken[:limit]
+    by_folder = {}
+    for r in taken:
+        r.update({"checked": "not run", "differential": "not run", "defect": "not run", "lockstep": "not run"})
+        by_folder[r["folder"]] = r
+    lane.through(by_folder, [r["folder"] for r in taken], work, size, os.cpu_count() or 2)
+    checked = [r for r in taken if r["checked"] == "kernel-checked"]
+    agree = [r for r in checked if re.fullmatch(r"\d+ compared, 0 differ", r["differential"])]
+    caught = [r for r in agree if r["defect"].startswith("caught")]
+    with open(os.path.join(out, "tested.tsv"), "w", encoding="utf-8", newline=NL) as handle:
+        handle.write(TAB.join(["key", "symbol", "source", "in", "lift", "checked", "side by side", "planted defect", "lockstep",
+                               "model words", "projected lines", "unsafe projected", "entry lines", "unsafe entry", "raw pointers"]) + NL)
+        for r in taken:
+            handle.write(TAB.join(str(r.get(f, "-")) for f in ("key", "symbol", "source", "where", "lift", "checked", "differential", "defect",
+                                                                "lockstep", "definitions", "projected_lines", "unsafe_projected",
+                                                                "entry_lines", "unsafe_entry", "raw_pointers")) + NL)
+    print(NL + "### What lifts, checked and run beside its original" + NL)
+    print(f"{len(taken)} functions taken ({sum(1 for r in taken if r['where'] == 'vmlinux')} in vmlinux); "
+          f"**{len(checked)} checked by LexLean** (`kernel-checked`); **{len(agree)} agree with the compiled original** on every input given; "
+          f"{len(caught)} of those caught the planted defect." + NL)
+
+    def ranked(title, values):
+        counts = {}
+        for value in values:
+            value = re.sub(r"\d+", "N", value)[:110]
+            counts[value] = counts.get(value, 0) + 1
+        if counts:
+            print("| " + title + " | Functions |")
+            print("|---|---|")
+            for value, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:25]:
+                print(f"| {value} | {count} |")
+            print()
+
+    ranked("LexLean, where it did not say `kernel-checked`", [r["checked"] for r in taken if r["checked"] != "kernel-checked"])
+    ranked("Side by side, where it did not agree", [r["differential"] for r in checked if r not in agree])
+    ranked("Planted defect, where it was not caught", [r["defect"] for r in agree if r not in caught])
+    print("- `kernel-checked` is LexLean's check of the projection. Side by side is a test on 200,000 inputs a function against its original compiled alone on the host. Neither is a proof that a model is its function.")
+    print("- No kernel ran here: lockstep is not run for any of these, and none of their lines counts as covered.")
+    print("- A planted defect not caught may be a change the function's result does not depend on; it is listed, not excused.")
 
 
 def register(paths):
@@ -567,6 +629,8 @@ def main(argv):
         for name in module.defined():
             row = lift.judge(module, name)
             print(name, row["key"], row["lift"])
+    elif len(argv) in (4, 5, 6) and argv[1] == "tested":
+        tested(argv[2], argv[3], int(argv[4]) if len(argv) > 4 else 40, int(argv[5]) if len(argv) > 5 else 0)
     elif len(argv) == 4 and argv[1] == "survey":
         survey(argv[2], argv[3])
     elif len(argv) == 3 and argv[1] == "names":
