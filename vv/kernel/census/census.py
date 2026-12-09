@@ -1097,6 +1097,9 @@ def main():
         gain(everything, kept, scope, out)
     trial(kept, scope)
 
+    if len(sys.argv) > 5:
+        by_file_table(kept, sys.argv[5], out_path)
+
     with open(register_path, "w", encoding="utf-8") as register:
         for record in sorted(kept, key=lambda r: (r["key"], r["name"])):
             place = f"{record['file'] or record['unit']}:{record['line'] or 0}"
@@ -1105,6 +1108,68 @@ def main():
     with open(out_path, "a", encoding="utf-8") as out:
         out.write(f"\nThe register (one line a function: key, class, shape, symbol, place, lines, causes, projected, modelled; the last two are empty until a unit's row fills them) has the {HASH} `{whole}`.\n")
     print(open(out_path, encoding="utf-8").read())
+
+
+def by_file_table(kept, path, summary_path):
+    """The work queue ranked by file: every file that defines a function of this kernel, with
+    its functions, their body lines, how many are shape 1, and the cause that stops most of them.
+    The whole table goes to `path`; its head and the files that are wholly shape 1 or wholly
+    pure go to the census's own text."""
+    titles = dict(CAUSES)
+    files = {}
+    for record in kept:
+        files.setdefault(record["file"] or record["unit"], []).append(record)
+    rows = []
+    for name, records in files.items():
+        causes = {}
+        for record in records:
+            if record["class"] == "stopped":
+                for key in record["causes"]:
+                    causes[key] = causes.get(key, 0) + 1
+        top = min(causes.items(), key=lambda item: (-item[1], item[0])) if causes else None
+        rows.append({
+            "file": name, "functions": len(records), "lines": sum(r["lines"] for r in records),
+            "pure": sum(1 for r in records if r["class"] == "pure"),
+            "closure": sum(1 for r in records if r["class"] == "closure"),
+            "stopped": sum(1 for r in records if r["class"] == "stopped"),
+            "one": sum(1 for r in records if r["shape"] in ("1", "1c")),
+            "one_lines": sum(r["lines"] for r in records if r["shape"] in ("1", "1c")),
+            "two": sum(1 for r in records if r["shape"] == "2"),
+            "top": f"{titles.get(top[0], top[0])} ({top[1]})" if top else "",
+        })
+    rows.sort(key=lambda row: (-row["lines"], row["file"]))
+    head = ("| File | Functions | Body lines | Pure | Pure by closure | Stopped | Shape 1 | Shape 1 lines | Shape 2 | What stops most of its functions (how many) |\n"
+            "|---|---|---|---|---|---|---|---|---|---|\n")
+
+    def line(row):
+        return (f"| `{row['file']}` | {row['functions']} | {row['lines']} | {row['pure']} | {row['closure']} | {row['stopped']} | "
+                f"{row['one']} | {row['one_lines']} | {row['two']} | {row['top']} |\n")
+
+    with open(path, "w", encoding="utf-8") as out:
+        out.write(f"Every file that defines a function compiled into this kernel, {number(len(rows))} of them, by body lines. A function a header defines is counted once, in the header. Shape 1 counts both of its rows (with and without a constant table).\n\n")
+        out.write(head)
+        for row in rows:
+            out.write(line(row))
+    whole_one = [row for row in rows if row["one"] == row["functions"]]
+    whole_pure = [row for row in rows if row["stopped"] == 0]
+    strict = [row for row in whole_pure if row["pure"] == row["functions"]]
+    both = [row for row in whole_one if row["stopped"] == 0]
+
+    def total(part):
+        return f"{number(len(part))} files, {number(sum(r['functions'] for r in part))} functions, {number(sum(r['lines'] for r in part))} lines"
+
+    def names(part):
+        said = ", ".join(f"`{row['file']}` ({row['functions']}, {row['lines']})" for row in part[:60])
+        return said + (f", and {len(part) - 60} more in the whole table" if len(part) > 60 else "")
+
+    with open(summary_path, "a", encoding="utf-8") as out:
+        out.write(f"\n### The work queue by file\n\n{number(len(rows))} files define a function of this kernel. The first 40 by body lines (the whole table is `files.md` beside this text):\n\n")
+        out.write(head)
+        for row in rows[:40]:
+            out.write(line(row))
+        out.write(f"\nWholly shape 1 (every function the file defines fits shape 1, with or without a constant table): {total(whole_one)}. By lines, each with its functions and lines: {names(whole_one)}.\n")
+        out.write(f"\nWholly pure or pure by closure (no function stopped): {total(whole_pure)}; of those, every function pure with no call: {total(strict)}. By lines: {names(whole_pure)}.\n")
+        out.write(f"\nBoth at once: {total(both)}.\n")
 
 
 def selftest():
