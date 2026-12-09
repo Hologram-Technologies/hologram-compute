@@ -7,6 +7,8 @@
 pub mod blk;
 pub mod fs;
 pub mod gpu;
+#[cfg(all(feature = "gpu3d", target_os = "linux", target_arch = "x86_64"))]
+pub mod gpu3d;
 pub mod input;
 pub mod net;
 pub mod serial;
