@@ -421,7 +421,6 @@ jobs:
             lockstep.md
             work/rows
             runs/*.trace
-            runs/*.record
             runs/*.status
             runs/*.addresses
 
@@ -590,11 +589,16 @@ jobs:
           cat direct.md | tee -a "$GITHUB_STEP_SUMMARY"
           cp direct.md direct/recorded/
           exit "$status"
+      # Call records stay in the job until the owner says whether they may be uploaded: only
+      # tables, names, addresses and counts leave it.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: direct
-          path: direct/recorded
+          path: |
+            direct/recorded/direct.md
+            direct/recorded/direct.json
+            direct/recorded/symbols.tsv
 
   # The calls the lockstep workload makes of ten kernel functions, in the kernel as built, for
   # the modelled trial: nothing is replaced and nothing is lifted. What is uploaded is what the
@@ -687,8 +691,8 @@ jobs:
         if: always()
         with:
           name: recorded
+          # Call records stay in the job until the owner says whether they may be uploaded.
           path: |
-            recorded/*.calls
             recorded/*.trace
             recorded/*.status
             recorded/symbols.tsv
