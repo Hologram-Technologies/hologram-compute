@@ -29,9 +29,10 @@ use rutabaga_gfx::{
 
 use super::{
     rect_at, u32_at, u64_at, Display, Gpu, Rect, Resource, Shared, BPP,
-    CMD_RESOURCE_ATTACH_BACKING, CMD_RESOURCE_DETACH_BACKING, CMD_RESOURCE_FLUSH,
-    CMD_RESOURCE_UNREF, CMD_SET_SCANOUT, FLAG_FENCE, MAX_CMD, MAX_ENTRIES, MAX_HEIGHT, MAX_WIDTH,
-    RESP_ERR_INVALID_PARAMETER, RESP_ERR_INVALID_RESOURCE_ID, RESP_ERR_UNSPEC, RESP_OK_NODATA,
+    CMD_RESOURCE_ATTACH_BACKING, CMD_RESOURCE_CREATE_2D, CMD_RESOURCE_DETACH_BACKING,
+    CMD_RESOURCE_FLUSH, CMD_RESOURCE_UNREF, CMD_SET_SCANOUT, CMD_TRANSFER_TO_HOST_2D, FLAG_FENCE,
+    MAX_CMD, MAX_ENTRIES, MAX_HEIGHT, MAX_WIDTH, RESP_ERR_INVALID_PARAMETER,
+    RESP_ERR_INVALID_RESOURCE_ID, RESP_ERR_UNSPEC, RESP_OK_NODATA,
 };
 use crate::policy::{self, GpuCommand, GpuRefusal};
 use crate::virtio::{Device, GuestMem, Queue, F_VERSION_1};
@@ -334,6 +335,10 @@ struct Inner {
     two: Gpu,
     renderer: Renderer,
     held: BTreeMap<u32, Held>,
+    /// The plain pixel resources the renderer was also told of, so that a drawing command
+    /// that names one finds it there. The software device still shows them and reads the
+    /// pointer from them.
+    twins: BTreeSet<u32>,
     contexts: BTreeSet<u32>,
     capsets: Vec<Capset>,
     /// How many commands that can change what a resource holds have been obeyed.
@@ -355,6 +360,7 @@ impl Inner {
             two: Gpu::new(host),
             renderer,
             held: BTreeMap::new(),
+            twins: BTreeSet::new(),
             contexts: BTreeSet::new(),
             capsets,
             drawn: 0,
@@ -470,14 +476,14 @@ impl Inner {
             CMD_CTX_ATTACH_RESOURCE | CMD_CTX_DETACH_RESOURCE => {
                 let id = u32_at(b, 24)?;
                 let held = self.held.contains_key(&id);
-                // A plain pixel resource is the software device's and the renderer never hears
-                // of it. A guest's driver attaches those to its contexts too; there is nothing
-                // to do for one, and it is no error.
+                // A plain pixel resource is the software device's. A guest's driver attaches
+                // those to its contexts too: the renderer is told when it has the twin, and
+                // when it has not there is nothing to do, and it is no error.
                 let plain = !held && s.resources.contains_key(&id);
                 if let Some(no) = refused(GpuCommand::ContextResource, held || plain) {
                     return Some(no);
                 }
-                if plain {
+                if plain && !self.twins.contains(&id) {
                     return Some(ok);
                 }
                 done(if ty == CMD_CTX_ATTACH_RESOURCE {
@@ -564,6 +570,74 @@ impl Inner {
                 let mut commands = b.get(32..32 + n)?.to_vec();
                 self.drawn += 1;
                 done(rutabaga.submit_command(ctx, &mut commands, &[]))
+            }
+            // A plain pixel resource is made in the software device and, as other hosts of
+            // this renderer do, in the renderer too: a guest's drawing commands may name it.
+            CMD_RESOURCE_CREATE_2D => {
+                let answer = Gpu::control(s, mem, b)?;
+                let (id, format) = (u32_at(b, 24)?, u32_at(b, 28)?);
+                let c = ResourceCreate3D {
+                    target: 2,
+                    format,
+                    bind: 2,
+                    width: u32_at(b, 32)?,
+                    height: u32_at(b, 36)?,
+                    depth: 1,
+                    array_size: 1,
+                    last_level: 0,
+                    nr_samples: 0,
+                    flags: 1,
+                };
+                if answer.0 == RESP_OK_NODATA
+                    && !self.held.contains_key(&id)
+                    && rutabaga.resource_create_3d(id, c).is_ok()
+                {
+                    self.twins.insert(id);
+                }
+                answer
+            }
+            CMD_RESOURCE_ATTACH_BACKING if self.twins.contains(&u32_at(b, 24)?) => {
+                let answer = Gpu::control(s, mem, b)?;
+                let (id, n) = (u32_at(b, 24)?, u32_at(b, 28)? as usize);
+                if answer.0 == RESP_OK_NODATA {
+                    let mut vecs = Vec::with_capacity(n);
+                    for i in 0..n {
+                        let (addr, len) = (u64_at(b, 32 + 16 * i)?, u32_at(b, 40 + 16 * i)?);
+                        if let Some(base) = mem.host(addr, len as usize) {
+                            vecs.push(RutabagaIovec {
+                                base: base.cast(),
+                                len: len as usize,
+                            });
+                        }
+                    }
+                    // Lent whole or not at all: the renderer reads by offset into the list.
+                    if vecs.len() == n {
+                        let _ = rutabaga.attach_backing(id, vecs);
+                    }
+                }
+                answer
+            }
+            CMD_RESOURCE_DETACH_BACKING if self.twins.contains(&u32_at(b, 24)?) => {
+                let _ = rutabaga.detach_backing(u32_at(b, 24)?);
+                Gpu::control(s, mem, b)?
+            }
+            CMD_RESOURCE_UNREF if self.twins.contains(&u32_at(b, 24)?) => {
+                let id = u32_at(b, 24)?;
+                self.twins.remove(&id);
+                let _ = rutabaga.unref_resource(id);
+                Gpu::control(s, mem, b)?
+            }
+            CMD_TRANSFER_TO_HOST_2D if self.twins.contains(&u32_at(b, 48)?) => {
+                let (r, offset, id) = (rect_at(b, 24)?, u64_at(b, 40)?, u32_at(b, 48)?);
+                self.drawn += 1;
+                rutabaga.force_ctx_0();
+                let _ = rutabaga.transfer_write(
+                    0,
+                    id,
+                    Transfer3D::new_2d(r.x, r.y, r.w, r.h, offset),
+                    None,
+                );
+                Gpu::control(s, mem, b)?
             }
             CMD_RESOURCE_ATTACH_BACKING if self.held.contains_key(&u32_at(b, 24)?) => {
                 let (id, n) = (u32_at(b, 24)?, u32_at(b, 28)? as usize);
@@ -730,8 +804,12 @@ impl Inner {
         for &id in self.held.keys() {
             let _ = self.renderer.rutabaga.unref_resource(id);
         }
+        for &id in &self.twins {
+            let _ = self.renderer.rutabaga.unref_resource(id);
+        }
         self.contexts.clear();
         self.held.clear();
+        self.twins.clear();
         self.two.reset();
     }
 }
