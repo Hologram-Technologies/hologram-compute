@@ -455,10 +455,22 @@ impl WhpMachine {
             ));
         }
         let part = Arc::new(Partition::new(vcpus).map_err(MachineError::Host)?);
-        // SAFETY: the allocation is committed and page-aligned, and it outlives the partition:
-        // both live in the bus, where the partition is declared (and so dropped) first.
-        #[allow(unsafe_code)]
-        unsafe { part.map(ram.host_ptr(), 0, ram.len(), true) }.map_err(MachineError::Host)?;
+        // Each part of RAM (`layout::ram_parts`) at its own guest address.
+        for (gpa, place, len) in layout::ram_parts(ram.len()) {
+            // SAFETY: the allocation is committed and page-aligned, each part lies inside it,
+            // and it outlives the partition: both live in the bus, where the partition is
+            // declared (and so dropped) first.
+            #[allow(unsafe_code)]
+            unsafe {
+                part.map(
+                    ram.host_ptr().cast::<u8>().add(place as usize).cast(),
+                    gpa,
+                    len,
+                    true,
+                )
+            }
+            .map_err(MachineError::Host)?;
+        }
 
         let disk = Arc::new(Mutex::new(disk));
         let vsock = VsockHost::new();
@@ -609,7 +621,8 @@ impl WhpMachine {
             ram.write(paddr, &elf[off..off + n])
                 .map_err(|_| MachineError::Boot("kernel segment outside RAM".into()))?;
         }
-        let initrd_at = (mem - initrd.len() as u64) & !(PAGE - 1);
+        // Under the device window, where the kernel's early code reaches it.
+        let initrd_at = (mem.min(layout::LOW_RAM) - initrd.len() as u64) & !(PAGE - 1);
         if initrd_at < kernel.end {
             return Err(MachineError::Boot(
                 "the initrd does not fit above the kernel".into(),
@@ -1029,7 +1042,13 @@ impl WhpMachine {
         // platform's dirty bitmap) and those the host wrote. Each is hashed and kept unless
         // its name is unchanged.
         let ram = self.bus.ram.clone();
-        let mut dirty = part.dirty(0, ram.len()).map_err(MachineError::Host)?;
+        // Each part's bitmap, laid end to end: a part begins on a whole word of it (`LOW_RAM`
+        // is a multiple of 64 pages), so page numbers stay places in RAM.
+        let mut dirty = Vec::with_capacity((ram.len() / PAGE).div_ceil(64) as usize);
+        for (gpa, place, len) in layout::ram_parts(ram.len()) {
+            dirty.resize((place / PAGE / 64) as usize, 0);
+            dirty.extend(part.dirty(gpa, len).map_err(MachineError::Host)?);
+        }
         for (w, h) in dirty.iter_mut().zip(ram.take_host_dirty()) {
             *w |= h;
         }
