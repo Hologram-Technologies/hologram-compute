@@ -88,7 +88,9 @@ def batch(queue, name, tree, work, register):
     functions = [(f["source"], f["symbol"]) for f in b["functions"]]
     os.makedirs(os.path.join(work, "rows"), exist_ok=True)
     os.makedirs(os.path.join(work, "unit-out"), exist_ok=True)
-    shipped = symbols_of(os.path.join(tree, "vmlinux"))
+    # The kept tree has neither the linked kernel nor its objects: the shipped kernel is the
+    # oracle's, and the first link here compiles the kernel again from the same source.
+    shipped = symbols_of(os.environ.get("SHIPPED_VMLINUX", os.path.join(tree, "vmlinux")))
     known = kernel.known_keys(register)
     rows, shapes, modules, pristine = {}, {}, {}, {}
     home_makefile = os.path.join(tree, HOME, "Makefile")
@@ -145,6 +147,8 @@ def batch(queue, name, tree, work, register):
                 shapes[symbol] = shape(modules[rows[symbol]["source"]], symbol)
             flawed = next((s for _, s in good if os.path.isfile(os.path.join(work, s, "defect_model.rs"))), None)
 
+            built_other = {}
+
             def linked(chosen, label):
                 taken = {}
                 for source, symbol in good:
@@ -185,6 +189,14 @@ def batch(queue, name, tree, work, register):
                         raise RuntimeError(f"{label}: the linked kernel has {len(places)} functions named {symbol}")
                     if label == "model":
                         rows[symbol]["linked_bytes"] = places[0][1]
+                if label == "model":
+                    # The kernel was compiled again for this link. What else changed: every
+                    # function whose length is not the shipped kernel's, or that came or went.
+                    ours = {n: sorted(size for _, size, _ in w) for n, w in shipped.items()}
+                    theirs = {n: sorted(size for _, size, _ in w) for n, w in now.items()}
+                    moved = sorted(n for n in set(ours) | set(theirs) if ours.get(n) != theirs.get(n))
+                    built_other["changed"] = moved
+                    print("functions whose length differs from the shipped kernel's: %d: %s" % (len(moved), " ".join(moved[:40])))
                 return len(warned)
 
             warned = linked(objects, "model")
@@ -192,7 +204,7 @@ def batch(queue, name, tree, work, register):
                 changed = dict(objects)
                 changed[flawed] = kernel.kernel_object(os.path.join(work, flawed), os.path.join(work, flawed, "defect_model.rs"), "defect", flawed)
                 linked(changed, "defect")
-            built = {"entries": [symbol for _, symbol in good], "defect": flawed, "build_warnings": warned}
+            built = {"entries": [symbol for _, symbol in good], "defect": flawed, "build_warnings": warned, "changed": built_other.get("changed", [])}
             for _, symbol in good:
                 rows[symbol]["lockstep"] = "built"
     finally:
@@ -206,7 +218,8 @@ def batch(queue, name, tree, work, register):
     described = {"name": name, "source": ", ".join(sorted({s for s, _ in functions})), "module": "vmlinux",
                  "entries": entries, "defect": built.get("defect"), "watches": watches,
                  "shapes": {symbol: shapes[symbol] for symbol in entries}, "workload": b["workload"],
-                 "build_warnings": built.get("build_warnings", 0), "asked": len(functions)}
+                 "build_warnings": built.get("build_warnings", 0), "asked": len(functions),
+                 "changed": built.get("changed", [])}
     with open(os.path.join(work, "batch.json"), "w", encoding="utf-8") as handle:
         json.dump(described, handle, indent=1)
     for symbol, row in rows.items():
@@ -250,6 +263,9 @@ def verdict(work, runs):
             print(f"- The {leg}'s kernel: the batch's functions are {p['own_bytes']} bytes in a stretch of {p['span_bytes']} bytes "
                   f"that holds {p['functions_inside']} functions in all. The guest's clocks stand still inside that stretch.")
     print(f"- Lines of the build's output that name a lifted object as a warning: {b['build_warnings']}.")
+    others = [n for n in b.get("changed", []) if n not in b["entries"]]
+    print(f"- The kernel was compiled again from the same source for this link. Functions whose length differs from the shipped kernel's, "
+          f"other than the batch's own: {len(others)}" + (" (" + ", ".join("`%s`" % n for n in others[:12]) + (", ..." if len(others) > 12 else "") + ")." if others else "."))
 
     def record(leg):
         path = os.path.join(runs, leg + ".record")

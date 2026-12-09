@@ -109,6 +109,12 @@ jobs:
           path: linux
           key: ${{ needs.base.outputs.tree_key }}
           fail-on-cache-miss: true
+      # The shipped kernel: which functions it has, where, and how long each is.
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: ${{ needs.base.outputs.oracle_key }}
+          fail-on-cache-miss: true
       - name: LexLean by name, Lean and Rust by version
         env:
           GH_TOKEN: ${{ github.token }}
@@ -129,12 +135,15 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Each function through the lane, and the kernel linked with the lifted objects
+        env:
+          SHIPPED_VMLINUX: out/oracle/vmlinux
         run: |
           set -eu
-          before=$(b3sum < linux/vmlinux | cut -d' ' -f1)
+          before=$(b3sum < out/oracle/vmlinux | cut -d' ' -f1)
+          df -h . | tail -1
           python3 repo/vv/kernel/kit/builtin.py batch repo/vv/kernel/builtin/queue.toml "${{ matrix.batch }}" linux work repo/vv/kernel/lift/register.tsv
           # Content addresses of what was linked: the kernel before, and each kernel made here.
-          { echo "tree-vmlinux-before $before"; for built in work/unit-out/*.vmlinux; do [ -e "$built" ] && echo "$(basename "$built") $(b3sum < "$built" | cut -d' ' -f1)"; done; } | tee work/linked.addresses
+          { echo "shipped-vmlinux $before"; for built in work/unit-out/*.vmlinux; do [ -e "$built" ] && echo "$(basename "$built") $(b3sum < "$built" | cut -d' ' -f1)"; done; } | tee work/linked.addresses
           # The kernel's release must not have changed: the oracle's modules load only on their own.
           cat linux/include/config/kernel.release
           for built in work/unit-out/*.vmlinux; do [ -e "$built" ] && zstd -q -19 -T0 --rm "$built"; done
