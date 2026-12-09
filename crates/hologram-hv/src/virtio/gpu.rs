@@ -286,6 +286,9 @@ struct Shared {
     band: Vec<u8>,
     /// Whether the guest's drawing commands are run by the host's GPU renderer.
     gpu: bool,
+    /// With the renderer: nanoseconds spent waiting for it to finish what a guest fenced,
+    /// nanoseconds spent reading what it drew back for the screen, and the bytes read back.
+    gpu_work: (u64, u64, u64),
 }
 
 impl Shared {
@@ -374,6 +377,14 @@ impl Display {
             .lock()
             .map(|s| s.pointer_image.clone())
             .unwrap_or_default()
+    }
+
+    /// With the GPU renderer, since the machine started: nanoseconds spent waiting for it to
+    /// finish what the guest fenced, nanoseconds spent reading what it drew back for the screen,
+    /// and the bytes read back. All zero for a guest that draws in software. For measuring.
+    #[must_use]
+    pub fn gpu_work(&self) -> (u64, u64, u64) {
+        self.0 .0.lock().map_or((0, 0, 0), |s| s.gpu_work)
     }
 
     /// How many pixels the guest has flushed to the screen since the machine started, and how

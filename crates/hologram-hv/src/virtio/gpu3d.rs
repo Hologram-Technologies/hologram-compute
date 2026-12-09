@@ -356,6 +356,7 @@ impl Inner {
         let r = r.clip(res.bounds())?;
         let (w, h) = (r.w as usize, r.h as usize);
         let mut part = vec![0u8; w * h * BPP];
+        let began = Instant::now();
         self.renderer.rutabaga.force_ctx_0();
         self.renderer
             .rutabaga
@@ -366,6 +367,7 @@ impl Inner {
                 Some(IoSliceMut::new(&mut part)),
             )
             .ok()?;
+        let took = began.elapsed().as_nanos() as u64;
         let pixels = res.pixels.as_mut()?;
         let stride = res.width as usize * BPP;
         for row in 0..h {
@@ -374,6 +376,8 @@ impl Inner {
                 .get_mut(at..at + w * BPP)?
                 .copy_from_slice(&part[row * w * BPP..(row + 1) * w * BPP]);
         }
+        s.gpu_work.1 += took;
+        s.gpu_work.2 += part.len() as u64;
         Some(())
     }
 
@@ -646,7 +650,11 @@ impl Inner {
                     {
                         if flags & FLAG_FENCE != 0 {
                             let ring = req.get(20).copied().unwrap_or(0);
+                            let began = Instant::now();
                             self.renderer.fence(flags, fence, ctx, ring);
+                            if let Ok(mut s) = host.0 .0.lock() {
+                                s.gpu_work.0 += began.elapsed().as_nanos() as u64;
+                            }
                         }
                     }
                     Gpu::answer(&c, mem, &req, ty, &data)
@@ -740,7 +748,14 @@ mod tests {
         let mut create = cmd(CMD_CTX_CREATE, 1, &[4, 0]);
         create.extend_from_slice(b"test");
         create.resize(24 + 8 + 64, 0);
-        assert_eq!(say(&mut g, create).0, RESP_OK_NODATA);
+        // Made from another thread than the one the device was started on, as a guest's
+        // processor threads do: the renderer's context is current only on the device's own.
+        let made = std::thread::scope(|t| {
+            t.spawn(|| say(&mut g, create))
+                .join()
+                .expect("the other thread")
+        });
+        assert_eq!(made.0, RESP_OK_NODATA);
         let res = cmd(
             CMD_RESOURCE_CREATE_3D,
             1,
