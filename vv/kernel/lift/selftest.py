@@ -55,6 +55,8 @@ class Model:
             a = [self.value(n, env) for n in node[2:end]]
             if op == "bit_xor":
                 return a[0] ^ a[1]
+            if op == "bit_or":
+                return a[0] | a[1]
             if op == "bit_and":
                 return a[0] & a[1]
             if op == "equal":

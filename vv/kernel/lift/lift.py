@@ -747,7 +747,7 @@ class Lift:
             if kind == "xor":
                 return xor(x, y)
             if kind == "or":
-                return "(%s %s %s)" % (h.need("orr"), x, y)
+                return "(prim bit_or %s %s : UInt64)" % (x, y)
             adder = "add64" if width == 64 else "add%d" % width
             if adder not in h.used:
                 for other in (["sum", "right", "left"] if width == 64 else ["sum"]):
