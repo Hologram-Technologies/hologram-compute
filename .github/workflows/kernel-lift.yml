@@ -589,13 +589,16 @@ jobs:
           cat direct.md | tee -a "$GITHUB_STEP_SUMMARY"
           cp direct.md direct/recorded/
           exit "$status"
-      # Call records stay in the job until the owner says whether they may be uploaded: only
-      # tables, names, addresses and counts leave it.
+      # Call records and their tables only (per-call values, memory windows, names, addresses,
+      # counts, verdicts), by the owner's word of 2026-12-09 for recordings. No source, no
+      # intermediate code, no object, no driver: those are in direct/work, which is not uploaded.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: direct
+          name: call-records-direct
+          retention-days: 3
           path: |
+            direct/recorded/*.calls
             direct/recorded/direct.md
             direct/recorded/direct.json
             direct/recorded/symbols.tsv
@@ -690,9 +693,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: recorded
-          # Call records stay in the job until the owner says whether they may be uploaded.
+          # Call records and their tables only, by the owner's word of 2026-12-09 for recordings.
+          name: call-records-kernel
+          retention-days: 3
           path: |
+            recorded/*.calls
             recorded/*.trace
             recorded/*.status
             recorded/symbols.tsv
