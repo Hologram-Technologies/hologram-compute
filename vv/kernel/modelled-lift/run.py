@@ -252,7 +252,7 @@ def ten():
             if (index, record["name"]) in roots:
                 keys[record["name"]] = record["key"][:32]
     print("### The trial's ten functions, lifted by machine" + NL)
-    print("Each function's intermediate code from this kernel's build, lifted to a formal LexLean definition by `vv/kernel/modelled/lift.py`, held to `lexlean check`, and run by compiled Lean on the calls the direct step recorded of the same function compiled for the host. Nothing is proved; a row with no differing call is \"" + WORDS + "\"." + NL)
+    print("Each function's intermediate code from this kernel's build, lifted to a formal LexLean definition by `vv/kernel/modelled-lift/lift.py`, held to `lexlean check`, and run by compiled Lean on the calls the direct step recorded of the same function compiled for the host. Nothing is proved; a row with no differing call is \"" + WORDS + "\"." + NL)
     print(made + NL)
     print("What each lifted definition takes for granted:" + NL + (notes_of(rows, order) or "- nothing beyond the form") + NL)
     with open(os.path.join(work, "modelled-ten.tsv"), "w", encoding="utf-8", newline=NL) as out:

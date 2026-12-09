@@ -19,7 +19,7 @@ on:
       # counted by the Kernel census workflow, which runs no lockstep leg
       - "!vv/kernel/census/**"
       - "!vv/kernel/coverage/**"
-      - "!vv/kernel/modelled/**"
+      - "!vv/kernel/modelled-lift/**"
 
 permissions:
   contents: read

@@ -1,7 +1,7 @@
 name: Kernel modelled
 
 # The modelled lane's machine: a lifter from the compiler's intermediate code to formal LexLean
-# definitions (vv/kernel/modelled/lift.py), in the form the modelled trial fixed by hand.
+# definitions (vv/kernel/modelled-lift/lift.py), in the form the modelled trial fixed by hand.
 #   * Its own test: C functions written for it, lifted, run beside their native build, held to
 #     the released LexLean's check, and run again by compiled Lean; each with a planted defect.
 #   * The trial's ten kernel functions: lifted from this kernel's build, held to check, and run by
@@ -20,7 +20,7 @@ on:
     branches: ["phase1/**"]
     paths:
       - ".github/workflows/kernel-modelled.yml"
-      - "vv/kernel/modelled/**"
+      - "vv/kernel/modelled-lift/**"
 
 permissions:
   contents: read
@@ -47,7 +47,7 @@ env:
   LEXLEAN_BIN_SHA256: f3792df5f7c302742c4ee5ebb4104d40316afca645eb66da5a14859b9360c862
   LEAN_TOOLCHAIN: "leanprover/lean4:v4.32.2"
   # The projected lane's direct step (vv/kernel/lift/direct.py and its list of ten), read at this commit.
-  LANE_COMMIT: 296064373c19838fd53d93c89fb6e5af7853d64d
+  LANE_COMMIT: 3a34f9baf395bda6d18b29a6dfa670b35288796a
 
 jobs:
   configuration:
@@ -270,13 +270,13 @@ jobs:
       - name: Lifted, and run beside the native build
         run: |
           set -eu
-          cd repo/vv/kernel/modelled
+          cd repo/vv/kernel/modelled-lift
           (cd project && lexlean lock --check)
           python3 -W ignore selftest.py "$RUNNER_TEMP/own" lexlean
       - name: The same through compiled Lean, with planted defects
         run: |
           set -eu
-          cd repo/vv/kernel/modelled
+          cd repo/vv/kernel/modelled-lift
           status=0
           python3 -W ignore run.py selftest "$RUNNER_TEMP/own/selftest.ll" "$RUNNER_TEMP/own/selftest.calls.d" "$RUNNER_TEMP/lean" > "$RUNNER_TEMP/own.md" || status=$?
           cat "$RUNNER_TEMP/own.md" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -347,7 +347,7 @@ jobs:
           test "$(wc -l < order)" = 17
           here=$(pwd)
           status=0
-          (cd linux && python3 "$here/repo/vv/kernel/modelled/run.py" ten "$here/lane/vv/kernel/lift/direct-ten.txt" "$here/order" "$here/direct/recorded" "$RUNNER_TEMP/ten") > ten.md || status=$?
+          (cd linux && python3 "$here/repo/vv/kernel/modelled-lift/run.py" ten "$here/lane/vv/kernel/lift/direct-ten.txt" "$here/order" "$here/direct/recorded" "$RUNNER_TEMP/ten") > ten.md || status=$?
           cat ten.md | tee -a "$GITHUB_STEP_SUMMARY"
           mkdir -p out && cp ten.md out/ && cp "$RUNNER_TEMP/ten/modelled-ten.tsv" out/ 2>/dev/null || true
           exit "$status"
@@ -443,7 +443,7 @@ jobs:
           set -eu
           : > order
           here=$(pwd)
-          (cd linux && python3 "$here/repo/vv/kernel/modelled/run.py" survey "$here/order" "$RUNNER_TEMP/survey" "$here/survey.md" "$here/modelled.tsv") > survey.log || { tail -40 survey.log; exit 1; }
+          (cd linux && python3 "$here/repo/vv/kernel/modelled-lift/run.py" survey "$here/order" "$RUNNER_TEMP/survey" "$here/survey.md" "$here/modelled.tsv") > survey.log || { tail -40 survey.log; exit 1; }
           cat survey.md >> "$GITHUB_STEP_SUMMARY"
           cat survey.md
           mkdir -p out && cp survey.md out/
