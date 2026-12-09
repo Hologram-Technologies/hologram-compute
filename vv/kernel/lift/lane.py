@@ -187,6 +187,246 @@ def one(module, symbol, out, known=()):
     return row
 
 
+# ---------------------------------------------------------------------------------------------
+# Many functions, one LexLean project. A function a project paid LexLean's start four times a
+# function; here a bundle pays it once. Every function's words carry its own prefix, the words
+# all functions share are written once, and each function is a root with a package of its own.
+
+def renamed(own, prefix):
+    """A function's own definitions under a prefix, so that many sit in one model."""
+    blob = chr(10).join(own)
+    for name in sorted(set(re.findall(r"^  name: (\w+),$", blob, re.M)), key=len, reverse=True):
+        blob = re.sub(r"(?<![\w.])" + re.escape(name) + r"(?!\w)", prefix + name, blob)
+    return blob
+
+
+def with_defect(own, folder, which):
+    """The same definitions with the planted defect, or None where there is nothing to change."""
+    path = os.path.join(folder, "defect-%d.lex.tex" % which)
+    with open(path, "w", encoding="utf-8", newline=chr(10)) as handle:
+        handle.write(chr(10).join(own))
+    if lift.mutate(path, which * 7 + 1) != 0:
+        return None
+    with open(path, encoding="utf-8") as handle:
+        return handle.read().split(chr(10) + chr(10) + "definition{")
+
+
+def project_bundle(folder, members, log):
+    """LexLean's check and projection of one bundle. `members` is a list of (package, root word,
+    shared definitions, own definitions already renamed). Returns {package: (status, library)}
+    for every member, or a refusal for all of them with LexLean's words."""
+    folder = os.path.abspath(folder)
+    shared, seen = [], set()
+    for _, _, words, _ in members:
+        for text in words:
+            if text not in seen:
+                seen.add(text)
+                shared.append(text)
+    names = re.findall(r"^  name: (\w+),$", chr(10).join(shared), re.M)
+    if len(names) != len(set(names)):
+        return {package: ("two functions give one shared word two meanings", None) for package, _, _, _ in members}
+    model = os.path.join(folder, "src", "Lifted.lex.tex")
+    lift.write(model, lift.model_text(shared + [blob for _, _, _, blob in members]))
+    lift.write(os.path.join(folder, "lexlean.toml"), lift.MANIFEST)
+    lift.write(os.path.join(folder, "lakefile.toml"), 'name = "lifted_function_host"' + chr(10) + 'version = "0.1.0"' + chr(10))
+    lift.write(os.path.join(folder, "lake-manifest.json"),
+               '{"version": "1.2.0",' + chr(10) + ' "packagesDir": ".lake/packages",' + chr(10) + ' "packages": [],' + chr(10)
+               + ' "name": "lifted_function_host",' + chr(10) + ' "lakeDir": ".lake",' + chr(10) + ' "fixedToolchain": false}' + chr(10))
+    lift.write(os.path.join(folder, "lean-toolchain"), "leanprover/lean4:v4.32.2" + chr(10))
+    lift.write(os.path.join(folder, "glossary", "unit.titles", "lexicon.toml"), lift.LEXICON)
+    lift.write(os.path.join(folder, "glossary", "unit.titles", "entries", "lifted.toml"), lift.ENTRY)
+
+    def all_refused(why):
+        return {package: (why, None) for package, _, _, _ in members}
+
+    def settle(argv):
+        """Run a step until LexLean has no more axiom lists to state, or refuses for another reason."""
+        for attempt in range(12):
+            code, said = run(argv, cwd=folder, limit=7200)
+            log.append(said[-20000:])
+            if code == 0:
+                return None
+            said_path = os.path.join(folder, "said.txt")
+            with open(said_path, "w", encoding="utf-8") as handle:
+                handle.write(said)
+            if "exact axiom policy" not in said or lift.axioms(model, said_path) != 0:
+                return code_of(said)
+        return "axiom lists did not settle"
+
+    code, said = run(["lexlean", "lock"], cwd=folder)
+    log.append(said)
+    refused = settle(["lexlean", "check"])
+    if refused:
+        return all_refused(refused)
+    code, said = run(["lexlean", "production", "targets"], cwd=folder)
+    digests = set(re.findall(r'"id"\s*:\s*"rust-core"[^{}]*?"digest"\s*:\s*"([^"]+)"', said)) | \
+        set(re.findall(r'"digest"\s*:\s*"([^"]+)"[^{}]*?"id"\s*:\s*"rust-core"', said))
+    if len(digests) != 1:
+        return all_refused("no one rust-core target is offered")
+    digest = digests.pop()
+    request = {"spec": "lexlean/production-request/2",
+               "roots": [{"root": "KernelUnit.Lifted." + root, "package": {"name": package, "version": "0.1.0"},
+                          "targets": [{"id": "rust-core", "digest": digest}]} for package, root, _, _ in members]}
+    with open(os.path.join(folder, "request.json"), "w", encoding="utf-8") as handle:
+        json.dump(request, handle, separators=(",", ":"))
+    shutil.rmtree(os.path.join(folder, ".lexlean", "production"), ignore_errors=True)
+    refused = settle(["lexlean", "production", "build", "--request", "request.json"])
+    if refused:
+        return all_refused(refused)
+    produced = os.path.join(folder, ".lexlean", "production")
+    bundles = [os.path.join(produced, name) for name in sorted(os.listdir(produced)) if os.path.isdir(os.path.join(produced, name))]
+    if len(bundles) != 1:
+        return all_refused("the projection left %d bundles" % len(bundles))
+    code, said = run(["lexlean", "production", "verify-artifact", bundles[0]], cwd=folder)
+    log.append(said)
+    if code != 0:
+        return all_refused(code_of(said))
+    with open(os.path.join(bundles[0], "result.json"), encoding="utf-8") as handle:
+        result = json.load(handle)
+    log.append("the record's first 3000 characters: " + json.dumps(result)[:3000])
+    # What LexLean's record says, package by package: the smallest part of the record that
+    # names the package and states a certification. Where the record names none, the bundle's.
+    stated = {}
+
+    def walk(node, depth=0):
+        if isinstance(node, dict):
+            text = json.dumps(node)
+            for package, _, _, _ in members:
+                if '"' + package + '"' in text and '"certification"' in text:
+                    stated[package] = (depth, node)
+            for value in node.values():
+                walk(value, depth + 1)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value, depth + 1)
+
+    def statuses(node):
+        found = []
+
+        def inner(part):
+            if isinstance(part, dict):
+                if "certification" in part and isinstance(part["certification"], dict):
+                    found.append(part["certification"].get("status", "none"))
+                for value in part.values():
+                    inner(value)
+            elif isinstance(part, list):
+                for value in part:
+                    inner(value)
+
+        inner(node)
+        return ", ".join(sorted(set(found))) or "none stated"
+
+    walk(result)
+    out = {}
+    for package, _, _, _ in members:
+        library = os.path.join(bundles[0], "packages", "rust-core", package, "src", "lib.rs")
+        status = statuses(stated[package][1]) if package in stated else statuses(result)
+        out[package] = (status, library) if os.path.isfile(library) else ("no projected Rust was written", None)
+    return out
+
+
+def bundle_or_halves(folder, members, log, depth=0):
+    """A bundle; where LexLean refuses it for a cause that is not one member's, its halves, so
+    one function's refusal does not become its neighbours'."""
+    got = project_bundle(folder, members, log)
+    if len(members) > 1 and all(library is None for _, library in got.values()):
+        half = len(members) // 2
+        got = {}
+        got.update(bundle_or_halves(folder + "a", members[:half], log, depth + 1))
+        got.update(bundle_or_halves(folder + "b", members[half:], log, depth + 1))
+    return got
+
+
+def many(entries, out, size=40, workers=4):
+    """Every (module, symbol, name of its folder) through the lane, in bundles. Rows as `one`
+    writes them; OUT/<folder>/row.json each."""
+    import concurrent.futures
+    out = os.path.abspath(out)
+    rows, lifted = {}, []
+    for module, symbol, ident in entries:
+        folder = os.path.join(out, ident)
+        row = lift.lift(module, symbol, folder)
+        row.update({"checked": "not run", "differential": "not run", "defect": "not run", "lockstep": "not run"})
+        rows[ident] = row
+        if row["lift"] == "lifted":
+            lifted.append(ident)
+    print("%d functions in, %d lifted" % (len(entries), len(lifted)), flush=True)
+    libraries, changed = {}, {}
+    for start in range(0, len(lifted), size):
+        group = lifted[start:start + size]
+        members, log = [], []
+        for ident in group:
+            folder = os.path.join(out, ident)
+            with open(os.path.join(folder, "parts.json"), encoding="utf-8") as handle:
+                parts = json.load(handle)
+            at = lifted.index(ident)
+            members.append(("lifted_f%d" % at, "f%dx_root" % at, parts["shared"], renamed(parts["own"], "f%dx_" % at)))
+            # The planted defect rides in the same bundle, as a second root of the same function.
+            for which in range(2):
+                mutated = with_defect(parts["own"], folder, which)
+                if mutated is None:
+                    break
+                mutated = [mutated[0]] + ["definition{" + text for text in mutated[1:]]
+                members.append(("lifted_f%dd%d" % (at, which), "f%dd%d_root" % (at, which), parts["shared"], renamed(mutated, "f%dd%d_" % (at, which))))
+        got = bundle_or_halves(os.path.join(out, "bundle-%d" % (start // size)), members, log)
+        with open(os.path.join(out, "bundle-%d.log" % (start // size)), "w", encoding="utf-8") as handle:
+            handle.write((chr(10) + "=" * 80 + chr(10)).join(log))
+        for ident in group:
+            at = lifted.index(ident)
+            status, library = got.get("lifted_f%d" % at, ("no answer", None))
+            rows[ident]["checked"] = status
+            if library:
+                libraries[ident] = library
+            changed[ident] = [got[name][1] for name in ("lifted_f%dd0" % at, "lifted_f%dd1" % at) if name in got and got[name][1]]
+            if "lifted_f%dd0" % at not in got:
+                rows[ident]["defect"] = "no constant to change"
+        print("bundle %d: %d functions, %d projected" % (start // size, len(group), sum(1 for i in group if i in libraries)), flush=True)
+
+    def beside(ident):
+        row, folder, log = rows[ident], os.path.join(out, ident), []
+        try:
+            library = libraries[ident]
+            with open(library, encoding="utf-8") as handle:
+                rust = handle.read()
+            row["projected_lines"] = len(rust.splitlines())
+            row["unsafe_projected"] = rust.count("unsafe") - rust.count("unsafe_code")
+            with open(os.path.join(folder, "boundary.rs"), encoding="utf-8") as handle:
+                entry = [line for line in handle.read().splitlines() if not line.lstrip().startswith("//")]
+            row["entry_lines"] = len(entry)
+            row["unsafe_entry"] = sum(line.count("unsafe") for line in entry)
+            row["raw_pointers"] = sum(line.count("*const ") + line.count("*mut ") for line in entry)
+            code, said = run(["clang", "-O2", "-c", "original.ll", "-o", "original.o", "-Wno-override-module"], cwd=folder)
+            log.append(said)
+            if code != 0:
+                row["differential"] = "the original did not compile alone: " + (said.strip().splitlines() or ["-"])[-1][:160]
+                return
+            counted, problem = side_by_side(folder, library, "differ", log)
+            row["differential"] = problem or "%d compared, %d differ" % counted
+            if changed.get(ident):
+                row["defect"] = "not caught"
+                for other in changed[ident]:
+                    counted, problem = side_by_side(folder, other, "differ-defect", log)
+                    if counted and counted[1] > 0:
+                        row["defect"] = "caught: %d of %d differ" % (counted[1], counted[0])
+                        shutil.copy(other, os.path.join(folder, "defect_model.rs"))
+                        break
+            elif row["defect"] == "not run":
+                row["defect"] = "the changed model was refused"
+            shutil.copy(library, os.path.join(folder, "lifted_model.rs"))
+        except Exception as problem:  # a row must say what stopped it, never be dropped
+            row["stopped"] = repr(problem)[:300]
+        finally:
+            with open(os.path.join(folder, "log.txt"), "w", encoding="utf-8") as handle:
+                handle.write((chr(10) + "=" * 80 + chr(10)).join(log))
+
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        list(pool.map(beside, [ident for ident in lifted if ident in libraries]))
+    for ident, row in rows.items():
+        with open(os.path.join(out, ident, "row.json"), "w", encoding="utf-8") as handle:
+            json.dump(row, handle, indent=1)
+    return rows
+
+
 def table(paths):
     rows = []
     for path in paths:
@@ -223,10 +463,15 @@ def table(paths):
 def main(argv):
     if len(argv) == 5 and argv[1] == "one":
         one(argv[2], argv[3], argv[4])
+    elif len(argv) in (4, 5) and argv[1] == "many":
+        # LIST: a line a function, "MODULE.ll SYMBOL FOLDER".
+        with open(argv[2], encoding="utf-8") as handle:
+            entries = [tuple(line.split()) for line in handle if line.strip()]
+        many(entries, argv[3], int(argv[4]) if len(argv) == 5 else 40, os.cpu_count() or 2)
     elif len(argv) >= 3 and argv[1] == "table":
         table(argv[2:])
     else:
-        sys.exit("usage: lane.py one MODULE.ll SYMBOL OUT | table ROW.json...")
+        sys.exit("usage: lane.py one MODULE.ll SYMBOL OUT | many LIST OUT [BUNDLE SIZE] | table ROW.json...")
 
 
 if __name__ == "__main__":

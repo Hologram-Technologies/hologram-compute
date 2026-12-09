@@ -93,13 +93,17 @@ jobs:
           set -eu
           clang -O2 -S -emit-llvm -Xclang -discard-value-names vv/kernel/lift/selftest.c -o selftest.ll
           mkdir rows
+          # All of them in one LexLean project: the bundle the kernel's functions go through.
+          for name in $(cut -d' ' -f1 vv/kernel/lift/selftest.expect); do echo "selftest.ll $name $name"; done > list.txt
+          python3 vv/kernel/lift/lane.py many list.txt out
           for name in $(cut -d' ' -f1 vv/kernel/lift/selftest.expect); do
             echo "::group::$name"
-            python3 vv/kernel/lift/lane.py one selftest.ll "$name" "out/$name" || true
             cp "out/$name/row.json" "rows/row-$name.json" || true
-            tail -c 1500 "out/$name/log.txt" || true
+            cat "out/$name/row.json" || true
+            tail -c 600 "out/$name/log.txt" || true
             echo "::endgroup::"
           done
+          echo "::group::the bundle's log"; tail -c 6000 out/bundle-0.log || true; echo "::endgroup::"
           python3 vv/kernel/lift/lane.py table rows/row-*.json | tee -a "$GITHUB_STEP_SUMMARY"
           # The survey's judgment (lift only, nothing written) must be the lane's.
           python3 vv/kernel/lift/kernel.py judge selftest.ll | sort | tee judged.txt
@@ -148,6 +152,10 @@ jobs:
             out/*/lifted_model.rs
             out/*/original.ll
             out/*/log.txt
+            out/bundle-*.log
+            out/bundle-*/src
+            out/bundle-*/said.txt
+            out/bundle-*/request.json
             selftest.ll
 
   # ---- The kernel's own functions. Nothing lifted from them, and nothing built from them, leaves

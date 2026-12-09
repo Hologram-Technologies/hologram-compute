@@ -999,7 +999,9 @@ class Lift:
         root_params = ["pick : UInt64"] + ["%s : UInt64" % name for name, _, _, _, _ in self.inputs]
         entry_args = "".join(" " + self.var(v) for v in params_of_entry[f.entry])
         root = define("root", root_params, "(%s pick%s)" % (stage(f.entry, 0), entry_args), production=True)
-        return self.h.all() + placed + [root]
+        # Kept apart for a bundle of many functions: the shared words, and this function's own.
+        self.parts = (self.h.all(), placed + [root])
+        return self.parts[0] + self.parts[1]
 
     def groups(self):
         """The outputs, gathered into words of at most 64 bits, first output highest."""
@@ -1352,6 +1354,7 @@ def lift(module_path, name, out, cases=200000):
             write(os.path.join(out, "project", "lean-toolchain"), "leanprover/lean4:v4.32.2" + NL)
             write(os.path.join(out, "project", "glossary", "unit.titles", "lexicon.toml"), LEXICON)
             write(os.path.join(out, "project", "glossary", "unit.titles", "entries", "lifted.toml"), ENTRY)
+            write(os.path.join(out, "parts.json"), json.dumps({"shared": lifted.parts[0], "own": lifted.parts[1]}))
             write(os.path.join(out, "boundary.rs"), boundary(lifted, name))
             write(os.path.join(out, "differ.rs"), boundary(lifted, name) + harness(lifted, name, cases))
             write(os.path.join(out, "original.ll"), alone(module, function))
