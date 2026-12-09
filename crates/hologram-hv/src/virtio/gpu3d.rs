@@ -325,6 +325,9 @@ impl Device for Gpu3d {
     fn notify(&mut self, q: usize, queues: &mut [Queue], mem: &dyn GuestMem) -> bool {
         self.on(move |d| d.notify(q, queues, mem)).unwrap_or(false)
     }
+    fn later(&self) -> bool {
+        true
+    }
     fn reset(&mut self) {
         self.on(Inner::reset);
     }

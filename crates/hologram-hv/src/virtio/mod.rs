@@ -267,6 +267,11 @@ pub trait Device: Send {
     fn poll(&mut self, _queues: &mut [Queue], _mem: &dyn GuestMem) -> bool {
         false
     }
+    /// Whether the device's work may take long enough that the guest's processor should not
+    /// wait for it: the machine then serves its queues on a thread of their own.
+    fn later(&self) -> bool {
+        false
+    }
     /// The driver reset the device.
     fn reset(&mut self) {}
     /// State beyond the transport's that a sleep must keep.
@@ -324,6 +329,13 @@ impl Transport {
 
     fn q(&mut self) -> Option<&mut Queue> {
         self.queues.get_mut(self.queue_sel as usize)
+    }
+
+    /// Whether the device asks for its queues to be served off the guest's processors
+    /// ([`Device::later`]).
+    #[must_use]
+    pub fn later(&self) -> bool {
+        self.dev.later()
     }
 
     /// Whether the driver has finished setting the device up (`DRIVER_OK`).
