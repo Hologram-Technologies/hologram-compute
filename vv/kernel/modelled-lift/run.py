@@ -29,7 +29,7 @@ import lift  # noqa: E402
 import module  # noqa: E402
 
 NL, TAB = chr(10), chr(9)
-ROUNDS = 6
+ROUNDS = 8
 WORDS = "modelled, agrees with the kernel's compiled function on generated inputs"
 
 
@@ -134,28 +134,42 @@ def both(work, units, roots, calls, first_defect=None):
         rows[symbol]["counts"] = counts.get(symbol)
     print(f"lexlean check, the lifted module: {said}")
 
-    # planted defects: raise one constant of each function by one; where no call shows it, the next constant
-    pending = {symbol: (first_defect or {}).get(symbol, 0) for symbol in lifted_symbols}
+    # planted defects: raise one constant of each function by one; where no call shows it, the
+    # next constant; where the function has no constant left of its own (it only calls), a
+    # constant of a function it calls, and the row says whose.
+    called = {record["symbol"]: [callee for callee, _ in record["calls"]] for record in final}
+    site = {symbol: [symbol, (first_defect or {}).get(symbol, 0), [symbol]] for symbol in lifted_symbols}  # where, which, tried
     for round_ in range(ROUNDS):
-        if not pending or not passed:
+        if not site or not passed:
             break
-        chosen = {}
+        wanted = {}
+        for where, which, _ in site.values():
+            wanted.setdefault(where, which)
         records = []
         for index, text in units:
-            lifted, _ = lift.lift_unit(text, index, dict(pending))
+            lifted, _ = lift.lift_unit(text, index, wanted)
             records += lifted
         final_defect, _, _ = lift.assemble(records, roots)
         planted = {record["symbol"]: record["defect"] for record in final_defect}
-        ok, said_defect, counts = compare(work, f"defect{round_}", final_defect, list(pending), calls)
-        for symbol in list(pending):
+        ok, said_defect, counts = compare(work, f"defect{round_}", final_defect, list(site), calls)
+        for symbol in list(site):
+            where, which, tried = site[symbol]
+            if wanted.get(where) != which:
+                continue  # another row holds this place this round
             got = counts.get(symbol) if ok else None
-            tried = rows[symbol].setdefault("tried", [])
-            tried.append(pending[symbol])
-            if got and got[2] > 0 and planted.get(symbol):
-                rows[symbol]["defect"] = (planted[symbol], got[2], got[0])
-                del pending[symbol]
+            rows[symbol].setdefault("tried", []).append(which if where == symbol else f"{where} {which}")
+            if got and got[2] > 0 and planted.get(where) and wanted.get(where) == which:
+                rows[symbol]["defect"] = (planted[where] + ("" if where == symbol else f", in `{where}` which it calls"), got[2], got[0])
+                del site[symbol]
+            elif planted.get(where) and wanted.get(where) == which:
+                site[symbol][1] += 1
             else:
-                pending[symbol] += 1
+                # no such constant there: on to a function it calls that has not been tried
+                following = [callee for at in tried for callee in called.get(at, []) if callee not in tried]
+                if following:
+                    site[symbol] = [following[0], 0, tried + [following[0]]]
+                else:
+                    site[symbol][1] += 1
         if not ok:
             print(f"lexlean check, a module with planted defects: {said_defect}")
     return rows
