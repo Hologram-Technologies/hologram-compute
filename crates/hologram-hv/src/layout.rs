@@ -41,6 +41,11 @@ pub const HIGH_RAM: u64 = 0x1_0000_0000;
 /// address every x86-64 processor has.
 pub const MAX_RAM: u64 = 32 << 30;
 
+// The parts' places are whole words of a page bitmap, so the parts' bitmaps join end to end.
+const _: () = assert!(LOW_RAM / PAGE % 64 == 0);
+// The most RAM ends inside 36 bits of address.
+const _: () = assert!(HIGH_RAM + (MAX_RAM - LOW_RAM) <= 1 << 36);
+
 /// A machine's RAM of `mem` bytes as its parts: `(guest physical address, place in RAM, bytes)`,
 /// the part below the device window and, when there is more, the part from [`HIGH_RAM`].
 #[must_use]
@@ -169,9 +174,5 @@ mod ram_tests {
         assert_eq!(ram_offset(mem, LOW_RAM - 4, 8), None);
         assert_eq!(ram_offset(mem, last + 1, 8), None);
         assert_eq!(ram_offset(mem, u64::MAX, 2), None);
-        // The parts' places are whole words of a page bitmap, so the parts' bitmaps join.
-        assert_eq!(LOW_RAM / PAGE % 64, 0);
-        // The most RAM ends inside 36 bits of address.
-        assert!(HIGH_RAM + (MAX_RAM - LOW_RAM) <= 1 << 36);
     }
 }
