@@ -495,6 +495,10 @@ mod screen {
         canvas.apply(&first);
         let (mut bytes, mut copy, mut done) = (Vec::new(), Vec::new(), Vec::new());
         let (mut frames, mut total) = (first.frames, 0u64);
+        // What naming the changed pixels by BLAKE3 would add to a look, in pieces the size of
+        // one tile. Measured beside the look and counted into none of the figures above.
+        let (mut naming, mut named) = (Vec::new(), 0u64);
+        let piece = (hologram_hv::virtio::gpu::TILE as usize).pow(2) * 4;
         let (flushed0, read0) = d.work();
         let t0 = Instant::now();
         while t0.elapsed().as_secs_f64() < secs {
@@ -516,7 +520,19 @@ mod screen {
             done.push((f.waited.unwrap_or_default() + took).as_secs_f64() * 1e3);
             frames = f.frames;
             canvas.apply(&f);
+            let t = Instant::now();
+            for p in f.pixels.chunks(piece) {
+                std::hint::black_box(blake3::hash(p));
+                named += 1;
+            }
+            naming.push(t.elapsed().as_secs_f64() * 1e3);
         }
+        println!(
+            "{name}_name_changed_ms_median {:.3}\n{name}_name_changed_ms_p95 {:.3}\n{name}_names_per_look {:.1}",
+            pick(&mut naming, 0.5),
+            pick(&mut naming, 0.95),
+            named as f64 / naming.len().max(1) as f64,
+        );
         println!(
             "{name}_guest_fps {:.1}\n{name}_looks {}\n{name}_looks_with_change {}\n{name}_bytes_per_s {:.0}\n{name}_bytes_per_look_median {:.0}\n{name}_bytes_per_look_least {:.0}\n{name}_copy_ms_median {:.3}\n{name}_copy_ms_p95 {:.3}\n{name}_frame_done_to_rects_ms_median {:.3}\n{name}_frame_done_to_rects_ms_p95 {:.3}",
             (frames - first.frames) as f64 / secs,
