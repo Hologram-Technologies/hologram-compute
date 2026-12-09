@@ -13,6 +13,13 @@
 //! renderer when the guest flushes it, and shown through the same looks as before. A fenced
 //! command is answered when the renderer says the work is done, waited for in place. A machine
 //! with this device does not sleep yet: the renderer's state is not saved.
+//!
+//! Not done, and why the feature is for its own test only. The renderer runs inside the
+//! engine's own process, not in a confined process of its own. Its command path has a storm
+//! test of malformed commands from fixed seeds and no coverage-guided fuzzer. The Windows
+//! engine does not use the device. It has never run on a real GPU: every run so far drew with
+//! the host's software drivers. The model's theorems (`hvGpu`, `hvGpuAdmit`) cover which
+//! commands this device passes on; they say nothing about the renderer.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::IoSliceMut;

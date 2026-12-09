@@ -1,0 +1,31 @@
+name: hv, the guest's GPU stays off
+
+# hologram-hv's `gpu3d` feature links a renderer that reads a guest's drawing commands inside
+# the engine's own process. It is for its own test only until that renderer runs in a process
+# of its own. This fails if a default feature set, a crate of this workspace or any other
+# workflow turns it on.
+
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+  push:
+    branches: [main]
+
+jobs:
+  off:
+    name: gpu3d is off everywhere but its own test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: No build turns it on
+        run: cargo metadata --format-version 1 --no-deps | python3 scripts/gpu3d-off.py
+      - name: The check itself fails when it should
+        run: |
+          # The same question asked of a copy in which the feature is a default: it must say no.
+          cargo metadata --format-version 1 --no-deps \
+            | python3 -c 'import json,sys; m=json.load(sys.stdin); [p["features"].__setitem__("default", ["gpu3d"]) for p in m["packages"] if p["name"]=="hologram-hv"]; json.dump(m, sys.stdout)' \
+            | python3 scripts/gpu3d-off.py && { echo "::error::the check passed a default that turns gpu3d on"; exit 1; } || true

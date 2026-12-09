@@ -43,6 +43,8 @@ windows = { version = "0.58", features = ["Win32_System_Hypervisor", "Win32_Foun
 [features]
 # A 3D screen device, so the guest draws with the host's GPU. Linux hosts only for now; off by
 # default, so the default build links no C library.
+# For its own test only: the renderer reads a guest's commands inside the engine's process,
+# unconfined. `scripts/gpu3d-off.py` fails CI if any other build turns it on.
 gpu3d = ["dep:rutabaga_gfx"]
 
 [[bin]]
