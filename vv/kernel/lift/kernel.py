@@ -453,9 +453,15 @@ def survey_file(job):
         row["source"], row["where"] = source, where
         if keep and row["lift"] == "lifted":
             # Written for the lane, inside the job: the model's parts, the entry, the original alone.
-            row["folder"] = row["key"].split(":")[1][:20] + "-" + hashlib.sha256(source.encode()).hexdigest()[:6]
+            # Named by the body's address: the same code under two names is written once.
+            row["folder"] = row["body"].split(":")[1][:24]
             try:
-                lift.lift_in(module, name, os.path.join(keep, row["folder"]))
+                if not os.path.exists(os.path.join(keep, row["folder"], "row.json")):
+                    lift.lift_in(module, name, os.path.join(keep, row["folder"] + ".part-%d" % os.getpid()))
+                    try:
+                        os.rename(os.path.join(keep, row["folder"] + ".part-%d" % os.getpid()), os.path.join(keep, row["folder"]))
+                    except OSError:
+                        pass  # another worker wrote the same body first
             except Exception as why:
                 row["lift"], row["causes"] = "refused", {"lifter:" + type(why).__name__: 1}
         rows.append(row)
@@ -548,6 +554,8 @@ def survey(tree, out, keep=None):
           f"**{len(lifted)} lift** ({sum(1 for r in lifted if r.get('memory'))} of them read or write through an argument); "
           f"{len(empty)} are empty (they return nothing and write nothing: a class of their own, not lines from a model); "
           f"{len(rows) - len(lifted) - len(empty)} refused." + NL)
+    print(f"Counted by the code itself, the name set aside: the {len(lifted)} that lift are {len({r.get('body') for r in lifted})} distinct bodies, "
+          f"the {len(empty)} empty ones are {len({r.get('body') for r in empty})}." + NL)
     for where in ("vmlinux", "module"):
         part = [r for r in rows if r["where"] == where]
         print(f"- In {where if where == 'vmlinux' else 'the modules built'}: {len(part)} functions, {sum(1 for r in part if r['lift'] == 'lifted')} lift.")
@@ -579,23 +587,32 @@ def tested(tree, out, size, limit):
     taken.sort(key=lambda r: (r["where"] != "vmlinux", r["source"], r["symbol"]))
     if limit:
         taken = taken[:limit]
+    # One model a body: functions that are the same code under other names share its row.
     by_folder = {}
     for r in taken:
         r.update({"checked": "not run", "differential": "not run", "defect": "not run", "lockstep": "not run"})
-        by_folder[r["folder"]] = r
-    lane.through(by_folder, [r["folder"] for r in taken], work, size, os.cpu_count() or 2)
+        by_folder.setdefault(r["folder"], dict(r))
+    order = list(by_folder)
+    lane.through(by_folder, order, work, size, os.cpu_count() or 2)
+    for r in taken:
+        first = by_folder[r["folder"]]
+        for field in ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "stopped"):
+            if field in first:
+                r[field] = first[field]
+        r["model_of"] = first["symbol"] if first["symbol"] != r["symbol"] or first["source"] != r["source"] else "-"
     checked = [r for r in taken if r["checked"] == "kernel-checked"]
     agree = [r for r in checked if re.fullmatch(r"\d+ compared, 0 differ", r["differential"])]
     caught = [r for r in agree if r["defect"].startswith("caught")]
     with open(os.path.join(out, "tested.tsv"), "w", encoding="utf-8", newline=NL) as handle:
         handle.write(TAB.join(["key", "symbol", "source", "in", "lift", "checked", "side by side", "planted defect", "lockstep",
-                               "model words", "projected lines", "unsafe projected", "entry lines", "unsafe entry", "raw pointers"]) + NL)
+                               "model words", "projected lines", "unsafe projected", "entry lines", "unsafe entry", "raw pointers", "body", "same body as"]) + NL)
         for r in taken:
             handle.write(TAB.join(str(r.get(f, "-")) for f in ("key", "symbol", "source", "where", "lift", "checked", "differential", "defect",
                                                                 "lockstep", "definitions", "projected_lines", "unsafe_projected",
-                                                                "entry_lines", "unsafe_entry", "raw_pointers")) + NL)
+                                                                "entry_lines", "unsafe_entry", "raw_pointers", "body", "model_of")) + NL)
     print(NL + "### What lifts, checked and run beside its original" + NL)
-    print(f"{len(taken)} functions taken ({sum(1 for r in taken if r['where'] == 'vmlinux')} in vmlinux); "
+    print(f"{len(taken)} functions taken ({sum(1 for r in taken if r['where'] == 'vmlinux')} in vmlinux), which are {len(order)} distinct bodies: "
+          f"one model a body, and a function that is the same code under another name shares its row. "
           f"**{len(checked)} checked by LexLean** (`kernel-checked`); **{len(agree)} agree with the compiled original** on every input given; "
           f"{len(caught)} of those caught the planted defect." + NL)
 

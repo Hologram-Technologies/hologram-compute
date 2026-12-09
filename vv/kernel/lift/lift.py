@@ -191,6 +191,10 @@ class Function:
             raise Refused("not-emitted")
         self.head, self.body = found
         self.key = digest(NL.join([normal(self.head)] + [normal(row) for row in self.body]).encode())
+        # The same code under another name: the address of the body with the function's own
+        # name taken out of its first line. Functions that share it share one model.
+        nameless = normal(self.head).replace("@" + name + "(", "@(").replace('@"' + name + '"(', "@(")
+        self.body_key = digest(NL.join([nameless] + [normal(row) for row in self.body]).encode())
         self.causes = {}
         self.read()
 
@@ -1315,7 +1319,7 @@ def judge(module, name):
     row = {"symbol": name, "key": None, "lift": "refused", "causes": {}}
     try:
         function = Function(module, name)
-        row["key"] = function.key
+        row["key"], row["body"] = function.key, function.body_key
         lifted = Lift(function)
         if not function.causes:
             lifted.check()
