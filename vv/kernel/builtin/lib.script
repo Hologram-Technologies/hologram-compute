@@ -1,0 +1,17 @@
+# Boot the distribution on the kernel under test, make the kernel use small library functions, power off.
+# Hexadecimal text written to the kernel is read a digit at a time; the clock chip is read and
+# written in decimal digits; connections and pings on the machine's own loopback are numbered and
+# hashed; numbers written as text to the kernel's settings are parsed. Each command may fail:
+# what matters is that the kernel was asked. Nothing leaves the machine.
+# A marker is typed as PARSED-""done so that the terminal's echo of the line is not the marker.
+expect login:
+send root
+expect :~#
+send for v in 1 3 5 7 9 b d f A C E 02 46 8a ce 0f F0 g z 1,1 ffffffff 00000001 deadBEEF; do echo $v > /proc/irq/default_smp_affinity; echo $v > /sys/class/net/lo/queues/rx-0/rps_cpus; done 2> /dev/null; echo 1 > /proc/irq/default_smp_affinity; echo HEX-""done
+expect HEX-done
+send ip link set lo up; ping -c 2 -W 1 127.0.0.1; ping -c 2 -W 1 ::1; for p in 80 81 8080; do wget -T 2 -q -O /dev/null http://127.0.0.1:$p/; nc -w 1 127.0.0.1 $p < /dev/null; done; echo NET-""done
+expect NET-done
+send hwclock -r; hwclock -w; date; cat /proc/sys/kernel/random/uuid; head -c 32 /dev/urandom | od -x | head -2; echo 0x10 > /proc/sys/vm/stat_interval; echo 010 > /proc/sys/vm/stat_interval; echo 1 > /proc/sys/vm/stat_interval; sync; echo PARSED-""done
+expect PARSED-done
+send poweroff
+halt

@@ -9,3 +9,58 @@ workload = "hex"
 functions = [
   { source = "lib/hexdump.c", symbol = "hex_to_bin" },
 ]
+
+# Twenty in one link. More are named than are wanted: the lane refuses some shapes, and a name
+# the kernel does not have as one global function is refused before the lane. The first twenty
+# that pass are linked; the rest are not put through. The first one carries the planted defect.
+[[batch]]
+name = "lib-twenty"
+workload = "lib"
+take = 20
+functions = [
+  { source = "lib/hexdump.c", symbol = "hex_to_bin" },
+  { source = "lib/bcd.c", symbol = "_bcd2bin" },
+  { source = "lib/bcd.c", symbol = "_bin2bcd" },
+  { source = "lib/siphash.c", symbol = "siphash_1u64" },
+  { source = "lib/siphash.c", symbol = "siphash_2u64" },
+  { source = "lib/siphash.c", symbol = "siphash_3u64" },
+  { source = "lib/siphash.c", symbol = "siphash_4u64" },
+  { source = "lib/siphash.c", symbol = "siphash_1u32" },
+  { source = "lib/siphash.c", symbol = "siphash_3u32" },
+  { source = "lib/siphash.c", symbol = "hsiphash_1u32" },
+  { source = "lib/siphash.c", symbol = "hsiphash_2u32" },
+  { source = "lib/siphash.c", symbol = "hsiphash_3u32" },
+  { source = "lib/siphash.c", symbol = "hsiphash_4u32" },
+  { source = "lib/random32.c", symbol = "prandom_u32_state" },
+  { source = "lib/math/gcd.c", symbol = "gcd" },
+  { source = "lib/math/lcm.c", symbol = "lcm" },
+  { source = "lib/math/lcm.c", symbol = "lcm_not_zero" },
+  { source = "lib/math/int_sqrt.c", symbol = "int_sqrt" },
+  { source = "lib/math/int_pow.c", symbol = "int_pow" },
+  { source = "lib/math/reciprocal_div.c", symbol = "reciprocal_value" },
+  { source = "lib/math/div64.c", symbol = "iter_div_u64_rem" },
+  { source = "lib/hweight.c", symbol = "__sw_hweight8" },
+  { source = "lib/hweight.c", symbol = "__sw_hweight16" },
+  { source = "lib/clz_ctz.c", symbol = "__clzsi2" },
+  { source = "lib/clz_ctz.c", symbol = "__ctzsi2" },
+  { source = "lib/clz_ctz.c", symbol = "__clzdi2" },
+  { source = "lib/clz_ctz.c", symbol = "__ctzdi2" },
+  { source = "lib/win_minmax.c", symbol = "minmax_running_max" },
+  { source = "lib/win_minmax.c", symbol = "minmax_running_min" },
+  { source = "lib/kstrtox.c", symbol = "_parse_integer_fixup_radix" },
+  { source = "lib/errseq.c", symbol = "errseq_sample" },
+  { source = "lib/errseq.c", symbol = "errseq_check" },
+  { source = "lib/dynamic_queue_limits.c", symbol = "dql_reset" },
+  { source = "lib/dynamic_queue_limits.c", symbol = "dql_init" },
+  { source = "lib/timerqueue.c", symbol = "timerqueue_iterate_next" },
+  { source = "lib/net_utils.c", symbol = "mac_pton" },
+  { source = "lib/uuid.c", symbol = "uuid_is_valid" },
+  { source = "lib/memweight.c", symbol = "memweight" },
+  { source = "lib/bitmap.c", symbol = "__bitmap_weight" },
+  { source = "lib/bitmap.c", symbol = "__bitmap_equal" },
+  { source = "lib/bitmap.c", symbol = "__bitmap_intersects" },
+  { source = "lib/bitmap.c", symbol = "__bitmap_subset" },
+  { source = "lib/string.c", symbol = "strnlen" },
+  { source = "lib/string.c", symbol = "strcmp" },
+  { source = "lib/string.c", symbol = "strchr" },
+]

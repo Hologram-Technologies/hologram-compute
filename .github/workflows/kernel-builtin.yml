@@ -60,6 +60,8 @@ jobs:
           sh -n vv/kernel/kit/init
           all=$(python3 vv/kernel/kit/builtin.py names vv/kernel/builtin/queue.toml)
           if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps(os.environ["ASKED"].split()))'); fi
+          # A push runs the queue's last batch alone: one kernel link and one set of boots at a time.
+          if [ -z "${ASKED:-}" ] && [ "${{ github.event_name }}" = push ]; then all=$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])[-1:]))' "$all"); fi
           python3 - "$all" <<'PY'
           import json, os, sys, tomllib
           batches = {b["name"]: b for b in tomllib.load(open("vv/kernel/builtin/queue.toml", "rb"))["batch"]}
@@ -296,7 +298,14 @@ jobs:
           echo "--- lines for the register (vv/kernel/lift/register.tsv)"
           python3 vv/kernel/lift/kernel.py register work/rows/row-*.json | tee register-lines.tsv
           exit "$status"
-      # Verdicts, names, hashes and counts, and what the machine recorded of the calls it made.
+      # What the machine recorded of the calls it made, as its own small artifact.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: calls-${{ matrix.batch }}
+          if-no-files-found: ignore
+          path: runs/*.calls
+      # Verdicts, names, hashes and counts.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
