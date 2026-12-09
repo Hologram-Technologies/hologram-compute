@@ -42,7 +42,7 @@ pub const HIGH_RAM: u64 = 0x1_0000_0000;
 pub const MAX_RAM: u64 = 32 << 30;
 
 // The parts' places are whole words of a page bitmap, so the parts' bitmaps join end to end.
-const _: () = assert!(LOW_RAM / PAGE % 64 == 0);
+const _: () = assert!((LOW_RAM / PAGE).is_multiple_of(64));
 // The most RAM ends inside 36 bits of address.
 const _: () = assert!(HIGH_RAM + (MAX_RAM - LOW_RAM) <= 1 << 36);
 
