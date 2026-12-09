@@ -200,6 +200,22 @@ fn counted(c: &ResourceCreate3D) -> Option<u64> {
     (all <= MAX_RESOURCE_BYTES).then_some(all)
 }
 
+/// Whether `asked` more may be taken when `taken` already is and `limit` is the most.
+fn room(taken: u64, asked: u64, limit: u64) -> bool {
+    taken.checked_add(asked).is_some_and(|all| all <= limit)
+}
+
+/// What a guest's resources in the renderer are counted as now: the 3D ones it holds and the
+/// plain pixel ones the renderer was also told of. Summed from what is held, so it falls when
+/// a resource is given up.
+fn taken(held: &BTreeMap<u32, Held>, twins: &BTreeSet<u32>, s: &Shared) -> u64 {
+    let plain = twins.iter().filter_map(|id| s.resources.get(id));
+    held.values().map(|h| h.bytes).sum::<u64>()
+        + plain
+            .map(|r| u64::from(r.width) * u64::from(r.height) * 4)
+            .sum::<u64>()
+}
+
 struct Held {
     /// What it is counted as against [`MAX_HELD_BYTES`].
     bytes: u64,
@@ -373,6 +389,8 @@ struct Inner {
     /// that names one finds it there. The software device still shows them and reads the
     /// pointer from them.
     twins: BTreeSet<u32>,
+    /// The most a guest's resources may be counted as together: [`MAX_HELD_BYTES`].
+    max_held: u64,
     contexts: BTreeSet<u32>,
     capsets: Vec<Capset>,
     /// How many commands that can change what a resource holds have been obeyed.
@@ -395,6 +413,7 @@ impl Inner {
             renderer,
             held: BTreeMap::new(),
             twins: BTreeSet::new(),
+            max_held: MAX_HELD_BYTES,
             contexts: BTreeSet::new(),
             capsets,
             drawn: 0,
@@ -553,8 +572,7 @@ impl Inner {
                 let Some(bytes) = counted(&c) else {
                     return Some(bad_parameter);
                 };
-                let held: u64 = self.held.values().map(|h| h.bytes).sum();
-                if held + bytes > MAX_HELD_BYTES {
+                if !room(taken(&self.held, &self.twins, s), bytes, self.max_held) {
                     return Some((RESP_ERR_OUT_OF_MEMORY, Vec::new()));
                 }
                 if rutabaga.resource_create_3d(id, c).is_err() {
@@ -631,7 +649,11 @@ impl Inner {
                     nr_samples: 0,
                     flags: 1,
                 };
+                // Past what the guest may take, it stays the software device's alone.
+                let fits = counted(&c)
+                    .is_some_and(|n| room(taken(&self.held, &self.twins, s), n, self.max_held));
                 if answer.0 == RESP_OK_NODATA
+                    && fits
                     && !self.held.contains_key(&id)
                     && rutabaga.resource_create_3d(id, c).is_ok()
                 {
@@ -1045,6 +1067,37 @@ mod tests {
         }
         println!("storm answers {answers:x?}, cut short {short}");
 
+        // What a guest's resources take together, with a small limit in place of the shipped
+        // one: two 64 by 64 resources are counted as 16384 bytes each.
+        g.reset();
+        g.on(|d| d.max_held = 2 * 16384).expect("the thread");
+        let make = |id: u32| {
+            cmd(
+                CMD_RESOURCE_CREATE_3D,
+                0,
+                &[id, 2, 2, 2, 64, 64, 1, 1, 0, 0, 0, 0],
+            )
+        };
+        assert_eq!(say(&mut g, make(40)).0, RESP_OK_NODATA, "under the limit");
+        assert_eq!(say(&mut g, make(41)).0, RESP_OK_NODATA, "exactly at it");
+        assert_eq!(say(&mut g, make(42)).0, RESP_ERR_OUT_OF_MEMORY, "over");
+        // A plain pixel resource is still made, in the software device alone.
+        let plain = cmd(CMD_RESOURCE_CREATE_2D, 0, &[43, 2, 64, 64]);
+        assert_eq!(say(&mut g, plain).0, RESP_OK_NODATA);
+        assert!(!g.on(|d| d.twins.contains(&43)).expect("the thread"));
+        // One given up makes room again: the count falls.
+        assert_eq!(
+            say(&mut g, cmd(CMD_RESOURCE_UNREF, 0, &[40, 0])).0,
+            RESP_OK_NODATA
+        );
+        assert_eq!(say(&mut g, make(42)).0, RESP_OK_NODATA, "room again");
+        assert_eq!(
+            say(&mut g, make(40)).0,
+            RESP_ERR_OUT_OF_MEMORY,
+            "and full again"
+        );
+        g.on(|d| d.max_held = MAX_HELD_BYTES).expect("the thread");
+
         // A resource past the bounds is refused before the renderer hears of it.
         g.reset();
         for sizes in [
@@ -1116,6 +1169,40 @@ mod tests {
         let px = &frame.pixels[..4];
         println!("pixel after the storm {px:?}");
         assert_eq!(&px[..3], &[0, 255, 0], "blue 0, green 255, red 0");
+    }
+
+    // The rule itself, with small numbers and no renderer.
+    #[test]
+    fn what_resources_take_together_is_a_sum_against_a_limit() {
+        assert!(room(0, 10, 10), "exactly at the limit");
+        assert!(room(4, 5, 10), "under");
+        assert!(!room(4, 7, 10), "one over");
+        assert!(
+            !room(u64::MAX, 1, u64::MAX),
+            "a sum past what a number holds"
+        );
+        let c = |width, height, depth, last_level| ResourceCreate3D {
+            target: 2,
+            format: 2,
+            bind: 2,
+            width,
+            height,
+            depth,
+            array_size: 1,
+            last_level,
+            nr_samples: 0,
+            flags: 0,
+        };
+        assert_eq!(counted(&c(64, 64, 1, 0)), Some(16384));
+        assert_eq!(counted(&c(64, 64, 2, 0)), Some(32768));
+        assert_eq!(counted(&c(60, 60, 1, 1)), Some(14400 + 4800));
+        assert_eq!(
+            counted(&c(16384, 16384, 1, 0)),
+            Some(1 << 30),
+            "exactly 1 GiB"
+        );
+        assert_eq!(counted(&c(16384, 16384, 2, 0)), None);
+        assert_eq!(counted(&c(MAX_SIDE + 1, 1, 1, 0)), None);
     }
 
     /// One command of the storm: a known type more often than not, with numbers that are
