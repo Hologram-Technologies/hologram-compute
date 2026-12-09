@@ -40,8 +40,36 @@ env:
   ALPINE_MINIROOTFS_SHA256: 2ca566adec81d9e0002c2a50366c3a139236bfc9b5763165fd02809613bab568
 
 jobs:
+  # The Alpine root the hologram leg boots from: found in the cache the Kernel oracle workflow
+  # keeps it in, or built here by the same script from the same inputs (the mini root file
+  # system by version and by its bytes) and kept under the same name. A missing cache slows
+  # the leg; it does not fail it.
+  root:
+    name: The lockstep rig's Alpine root, found or built
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v4
+        id: root
+        with:
+          path: |
+            root/disk.img.zst
+            root/packages.txt
+          key: alpine-root-${{ env.ALPINE_VERSION }}-${{ env.ALPINE_MINIROOTFS_SHA256 }}-${{ hashFiles('vv/kernel/alpine/root.sh') }}
+      - name: Build Alpine from its mini root file system
+        if: steps.root.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          sudo apt-get install -y -q zstd >/dev/null
+          sh vv/kernel/alpine/root.sh "$PWD/root"
+          zstd -q -T0 root/disk.img -o root/disk.img.zst
+          ls -l root
+      - run: wc -l root/packages.txt
+
   smallest:
     name: The smallest kernel, built, booted to a shell and counted (${{ matrix.leg }})
+    needs: [root]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     container:
