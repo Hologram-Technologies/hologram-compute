@@ -216,10 +216,20 @@ def read_module(text, unit):
             if depth == 0:
                 break
         pointers = set()
+        order_of = {}
+        widths = []
         for part in split_top(opened[:close]):
+            if not part.strip():
+                continue
             given = re.search(r"(%(?:" + NAME + r"))\s*$", part)
+            widths.append(part.strip().split(" ")[0])
+            if given:
+                order_of[given.group(1)] = len(widths) - 1
             if given and part.strip().startswith("ptr"):
                 pointers.add(given.group(1))
+        gives = found.group(1).strip().split(" ")[-1] if found.group(1).strip() else "void"
+        offsets = {}  # a pointer made by a constant offset: (from, how far, said how)
+        seen_at = []  # (read or write, width, operand)
         other_memory = False
         position = 0
         needs = set()
@@ -275,6 +285,10 @@ def read_module(text, unit):
                 parts = split_top(rest)
                 fixed = all(re.match(r"^\s*i\d+ -?\d+\s*$", index) for index in parts[2:] if not index.strip().startswith("!"))
                 defined[assigned.group(1)] = ("via" if fixed else "walk", [parts[1] if len(parts) > 1 else ""])
+                if fixed and len(parts) > 2:
+                    kind = parts[0].split(" ")[-1]
+                    steps_in = [index.strip().split(" ")[-1] for index in parts[2:] if not index.strip().startswith("!")]
+                    offsets[assigned.group(1)] = (parts[1], ("+" + steps_in[0] + " bytes") if kind == "i8" and len(steps_in) == 1 else ("field " + ".".join(steps_in)))
             elif word == "phi" and assigned and rest.startswith("phi ptr"):
                 defined[assigned.group(1)] = ("walk", re.findall(r"\[ ([^,\]]+),", rest))
             elif word == "select" and assigned and " ptr " in rest:
@@ -286,6 +300,8 @@ def read_module(text, unit):
                     causes.add("atomic")
                 touched.append(("ptr-read" if word == "load" else "ptr-write", parts[1] if len(parts) > 1 else "", block, position))
                 plain.append(("ptr-read" if word == "load" else "ptr-write", parts[1] if len(parts) > 1 else ""))
+                size = [token for token in parts[0].split(" ") if token not in ("load", "store", "atomic", "volatile")]
+                seen_at.append(("read" if word == "load" else "write", size[0] if size else "?", parts[1] if len(parts) > 1 else ""))
                 if word == "load" and assigned and rest.startswith("load ptr"):
                     defined[assigned.group(1)] = ("loaded", [parts[1] if len(parts) > 1 else ""])
             elif word in ("atomicrmw", "cmpxchg"):
@@ -559,6 +575,29 @@ def read_module(text, unit):
         if wants:
             needs.add("call")
 
+        # where each load and store lands, said by widths and offsets only
+        lands = []
+        for way, size, operand in seen_at[:24]:
+            local = LOCAL_REF.search(operand)
+            spot = "%" + local.group(1) if local else None
+            said = ""
+            if spot in offsets:
+                said = " " + offsets[spot][1]
+                inner = LOCAL_REF.search(offsets[spot][0])
+                spot = "%" + inner.group(1) if inner else None
+            kind, moved = trace(operand)
+            if kind == "argument" and spot in order_of:
+                where_to = f"argument {order_of[spot]}" + (said or " +0 bytes")
+            elif kind == "argument":
+                where_to = "an argument, " + ("at an offset that is not constant" if moved else "by more than one step")
+            elif kind == "constant":
+                where_to = "a constant table" if moved else "constant data"
+            else:
+                where_to = kind
+            lands.append(f"{way} {size} at {where_to}")
+        if len(seen_at) > 24:
+            lands.append(f"and {len(seen_at) - 24} more")
+
         first = None
         path = None
         if own and own in meta and meta[own][0] == "DISubprogram":
@@ -580,6 +619,8 @@ def read_module(text, unit):
             "memory": "other" if other_memory else ("walk" if walked else ("fixed" if at_argument else "none")),
             "follows": follows,
             "needs": sorted(needs),
+            "takes": f"({', '.join(widths)}) gives {gives}",
+            "lands": lands,
             "wants": sorted(wants),
         })
     return records
@@ -636,6 +677,36 @@ def judge(records):
             if any(item["class"] is None or item["class"] == "stopped" for item in record["reached"]):
                 record["causes"] = sorted(set(record["causes"]) | {"stopped-callee"})
     return records
+
+
+def trial(kept, scope):
+    """Prints, for each form the modelled trial asks for, the small functions that have exactly
+    that form: key, symbol, place and lines, widths, where each load and store lands, callees."""
+    def small(record):
+        return 3 <= record["lines"] <= 40 and record["file"] and record["file"].endswith(".c")
+
+    forms = [
+        ("A reads through pointer arguments only", lambda r: r["causes"] == ["ptr-read"] and r["needs"] == [] and r["shape"] == "1"),
+        ("B reads and writes through pointer arguments", lambda r: r["causes"] == ["ptr-read", "ptr-write"] and r["needs"] == [] and r["shape"] == "1"),
+        ("C one loop over a buffer argument", lambda r: r["shape"] == "2" and not r["wants"] and not r["constant"] and set(r["needs"]) <= {"loop-one", "loop-fixed", "walk"}),
+        ("D reads a constant table", lambda r: r["needs"] == ["const-table"] and not r["causes"]),
+        ("E calls a function shape 1 accepts", lambda r: r["needs"] == ["call"] and r["shape"] == "1" and len(r["wants"]) == 1),
+        ("F calls through a function pointer", lambda r: r["needs"] == ["!indirect"] and set(r["causes"]) <= {"indirect", "ptr-read"}),
+        ("G has a BUG or WARN branch", lambda r: r["needs"] == ["trap"] and set(r["causes"]) <= {"trap", "ptr-read", "ptr-write"}),
+    ]
+
+    def rank(record):
+        place = record["file"]
+        return (0 if scope[id(record)] == "modules" else 1 if place.startswith("lib/") else 2, -record["lines"], place, record["name"])
+
+    print("::group::Candidates for the modelled trial (form, key, symbol, place, lines, part, causes, takes, lands, calls)")
+    for title, test in forms:
+        fit = sorted((r for r in kept if small(r) and test(r)), key=rank)
+        print(f"== {title}: {len(fit)} small functions")
+        for record in fit[:25]:
+            print("\t".join([title[0], record["key"][:32], record["name"], f"{record['file']}:{record['line']}", str(record["lines"]), scope[id(record)],
+                             ",".join(record["causes"]), record["takes"], "; ".join(record["lands"]), ",".join(record["wants"])]))
+    print("::endgroup::")
 
 
 def accepted(records, enabled):
@@ -836,7 +907,7 @@ def share(part, whole):
 def main():
     order_path, out_path, register_path = sys.argv[2:5]
     machine = [line.strip() for line in open(order_path) if line.strip()]
-    assert len(machine) == 17, machine
+    assert len(machine) in (0, 17), machine  # none: a configuration without modules
     chosen, assembly = sources(machine)
     jobs = [(source, where, command) for source, (where, _, command) in sorted(chosen.items())]
     print(f"{len(jobs)} C sources to read, {assembly} assembly sources left out, hash {HASH}", flush=True)
@@ -929,14 +1000,15 @@ def main():
             out.write(f"| `{path}` | {entry[1] + entry[3]} | {entry[0]} | {entry[1]} | {entry[2]} | {entry[3]} |\n")
 
         gain(everything, kept, scope, out)
+    trial(kept, scope)
 
     with open(register_path, "w", encoding="utf-8") as register:
         for record in sorted(kept, key=lambda r: (r["key"], r["name"])):
             place = f"{record['file'] or record['unit']}:{record['line'] or 0}"
-            register.write(f"{record['key'][:32]}\t{record['class']}\t{record['shape']}\t{record['name']}\t{place}\t{record['lines']}\t{','.join(record['causes'])}\n")
+            register.write(f"{record['key'][:32]}\t{record['class']}\t{record['shape']}\t{record['name']}\t{place}\t{record['lines']}\t{','.join(record['causes'])}\t\t\n")
     whole = digest(open(register_path, "rb").read())
     with open(out_path, "a", encoding="utf-8") as out:
-        out.write(f"\nThe register (one line a function: key, class, shape, symbol, place, lines, causes) has the {HASH} `{whole}`.\n")
+        out.write(f"\nThe register (one line a function: key, class, shape, symbol, place, lines, causes, projected, modelled; the last two are empty until a unit's row fills them) has the {HASH} `{whole}`.\n")
     print(open(out_path, encoding="utf-8").read())
 
 
