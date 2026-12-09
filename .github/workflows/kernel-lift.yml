@@ -654,7 +654,7 @@ jobs:
             "chksum_final crc32c-cryptoapi 0:16,1:16" \
             "HUF_selectDecoder vmlinux -" \
             "dim_turn vmlinux 0:120" \
-            "hex2bin vmlinux 0:16,1:32" \
+            "hex2bin vmlinux 0:64,1:128" \
             "fscache_hash netfs 1:16" \
             "siphash_2u64 vmlinux 2:16" \
             "zstd_is_error vmlinux -" \
@@ -667,7 +667,7 @@ jobs:
           status=0
           echo "Control: the watch saw $(cat control.count) calls of kobject_init, a built-in function, placed the same way." >> "$GITHUB_STEP_SUMMARY"
           if [ "${LIMIT:-0}" = 1 ]; then exit 0; fi
-          python3 vv/kernel/lift/kernel.py recorded recorded ext4_getfsmap_dev_compare:2 chksum_final:2 HUF_selectDecoder:0 dim_turn:1 hex2bin:2:16 fscache_hash:1:16 siphash_2u64:1 zstd_is_error:0 kobj_attr_show:1 zlib_deflate_workspacesize:0 > recorded.md || status=$?
+          python3 vv/kernel/lift/kernel.py recorded recorded ext4_getfsmap_dev_compare:2 chksum_final:2 HUF_selectDecoder:0 dim_turn:1 hex2bin:2:64 fscache_hash:1:16 siphash_2u64:1 zstd_is_error:0 kobj_attr_show:1 zlib_deflate_workspacesize:0 > recorded.md || status=$?
           cat recorded.md >> "$GITHUB_STEP_SUMMARY"; cat recorded.md
           cat recorded/symbols.tsv
           cp recorded.md recorded/

@@ -61,6 +61,15 @@ for target in "$@"; do
     echo "$where" > initrd/m/watched
     cp "$script" run.script
   fi
+  # For the recording only (the lockstep units keep the exercise as it is): one read of a kobject
+  # attribute under /sys/kernel, just before the exercise's last step.
+  python3 - run.script <<'PY'
+import sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+at = next(i for i, line in enumerate(lines) if "EXERCISED-" in line and line.startswith("send"))
+lines[at:at] = ['send cat /sys/kernel/uevent_seqnum; echo ATTRIBUTE-""$?', "expect ATTRIBUTE-0"]
+open(sys.argv[1], "w", encoding="utf-8").write(chr(10).join(lines) + chr(10))
+PY
   find initrd -exec touch -h -d @0 {} +
   sudo chown -R 0:0 initrd
   (cd initrd && find . | LC_ALL=C sort | sudo cpio --quiet -o -H newc --reproducible) > initrd.cpio
