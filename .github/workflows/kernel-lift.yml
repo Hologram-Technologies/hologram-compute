@@ -42,7 +42,7 @@ permissions:
 concurrency:
   # The recording job alone is its own group: it is small, and must neither cancel a long run on
   # this branch nor wait for it. A new branch could not read this branch's cached oracle.
-  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'record' && '-record' || '' }}
+  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || '' }}
   cancel-in-progress: true
 
 env:
@@ -195,6 +195,7 @@ jobs:
       tested: ${{ steps.which.outputs.tested }}
       measure: ${{ steps.which.outputs.measure }}
       record: ${{ steps.which.outputs.record }}
+      direct: ${{ steps.which.outputs.direct }}
       shards: ${{ steps.which.outputs.shards }}
     steps:
       - uses: actions/checkout@v6
@@ -214,10 +215,13 @@ jobs:
           record=false
           case " ${ASKED:-} " in *" record "*) record=true ;; esac
           echo "record=$record" | tee -a "$GITHUB_OUTPUT"
+          direct=false
+          case " ${ASKED:-} " in *" direct "*) direct=true ;; esac
+          echo "direct=$direct" | tee -a "$GITHUB_OUTPUT"
           measure=false
           case " ${ASKED:-} " in *" measure "*) measure=true ;; esac
           echo "measure=$measure" | tee -a "$GITHUB_OUTPUT"
-          if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps([w for w in os.environ["ASKED"].split() if w not in ("census", "tested", "measure", "record")]))'); fi
+          if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps([w for w in os.environ["ASKED"].split() if w not in ("census", "tested", "measure", "record", "direct")]))'); fi
           echo "survey=$survey" | tee -a "$GITHUB_OUTPUT"
           echo "batches=$all" | tee -a "$GITHUB_OUTPUT"
 
@@ -547,6 +551,50 @@ jobs:
         with:
           path: tested/rows
           key: lift-rows-${{ env.LEXLEAN_TAG }}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/lane.py') }}-${{ inputs.shards }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  # Direct recording: each named function's intermediate code from the kernel's own build, compiled
+  # for the host by the same compiler with what it calls, and called on generated inputs. No kernel
+  # runs. Evidence of its own kind: host differential against the kernel's compiled function.
+  # Intermediate code, objects and drivers stay in the job; what is uploaded is each call's
+  # registers, bytes and answer, the names, and the counts. Input word: direct.
+  direct:
+    name: Kernel functions called directly on the host
+    needs: [base, queue]
+    if: ${{ needs.queue.outputs.direct == 'true' }}
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 60
+    steps:
+      - name: Debian's archive at one instant, and the toolchain
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd tar curl libc6-dev
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/cache/restore@v4
+        with:
+          path: linux
+          key: ${{ needs.base.outputs.tree_key }}
+          fail-on-cache-miss: true
+      - name: Each function alone, called on generated inputs
+        run: |
+          set -eu
+          status=0
+          python3 repo/vv/kernel/lift/direct.py linux direct repo/vv/kernel/lift/direct-ten.txt > direct.md || status=$?
+          cat direct.md | tee -a "$GITHUB_STEP_SUMMARY"
+          cp direct.md direct/recorded/
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: direct
+          path: direct/recorded
 
   # The calls the lockstep workload makes of ten kernel functions, in the kernel as built, for
   # the modelled trial: nothing is replaced and nothing is lifted. What is uploaded is what the

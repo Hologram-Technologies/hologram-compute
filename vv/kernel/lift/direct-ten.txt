@@ -1,0 +1,45 @@
+# The ten functions of the modelled trial, for direct.py. Written from the trial's list of what
+# each call must hold (arguments, windows, the value returned), not from kernel source.
+# NAME SOURCE RETURN ARGUMENT...
+
+# Two records; the device number is the 4 bytes at +8 of each. One call in four has them equal.
+ext4_getfsmap_dev_compare fs/ext4/fsmap.c s32 mem:16 mem:16
+  tune if (c % 4 == 0) memcpy(m1 + 8, m0 + 8, 4);
+
+# The running value at +8 of the first; 4 bytes written at the second.
+chksum_final crypto/crc32c.c s32 mem:16 mem:16
+
+# Decoded size, compressed size. Seven calls in eight are inside the stated bounds (0 < decoded <= 131072).
+HUF_selectDecoder lib/zstd/decompress/huf_decompress.c u32 u64 u64
+  tune if (c % 8 != 0) { a[0] = 1 + a[0] % 131072; a[1] = a[1] % (2 * a[0] + 1); }
+
+# The state byte at +114: seven calls in eight have it in 0..5, so states 2 and 3 are common.
+dim_turn lib/dim/dim.c void mem:120
+  tune if (c % 8 != 0) m0[114] = c % 6;
+
+# Target, source, count. Count 0..32; the source is hex digits, with one other character in one call of five.
+hex2bin lib/hexdump.c s32 mem:32 mem:64 u64
+  tune a[2] = c % 33;
+  tune for (int i = 0; i < 64; i++) m1[i] = "0123456789abcdefABCDEF"[rnd() % 22];
+  tune if (c % 5 == 4 && a[2]) m1[rnd() % (2 * a[2])] = (unsigned char)rnd();
+
+# Salt, data, length in bytes. Whole words up to 64 bytes; one call in sixteen has a length that is not whole words.
+fscache_hash fs/netfs/fscache_main.c u32 u32 mem:64 u32
+  tune a[2] = (c % 17) * 4;
+  tune if (c % 16 == 15) a[2] = 1 + c % 3;
+
+# Two words and the 16-byte key.
+siphash_2u64 lib/siphash.c u64 u64 u64 mem:16
+
+# A code; half the calls lie within 256 of the top of the range, where the answer changes.
+zstd_is_error lib/zstd/zstd_decompress_module.c u32 u64
+  with lib/zstd/decompress/zstd_decompress.c lib/zstd/common/zstd_common.c lib/zstd/common/error_private.c
+  tune if (c % 2) a[0] = 0 - (a[0] % 256);
+
+# Object, attribute, buffer. The pointer at +16 of the attribute is null in one call of three, else the driver's stand-in.
+kobj_attr_show lib/kobject.c u64 mem:64 mem:24 mem:64
+  tune { u64 p = (c % 3 == 0) ? 0 : CALLBACK; memcpy(m1 + 16, &p, 8); }
+
+# Window bits, memory level. Seven calls in eight are near the allowed ranges, on both sides of each edge.
+zlib_deflate_workspacesize lib/zlib_deflate/deflate.c s32 u32 u32
+  tune if (c % 8 != 0) { a[0] = (u64)(uint32_t)(int32_t)((int)(c % 40) - 20); a[1] = (u64)(uint32_t)(int32_t)((int)((c / 40) % 12) - 1); }
