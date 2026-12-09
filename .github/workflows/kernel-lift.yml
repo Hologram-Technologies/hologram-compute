@@ -184,6 +184,7 @@ jobs:
       batches: ${{ steps.which.outputs.batches }}
       survey: ${{ steps.which.outputs.survey }}
       tested: ${{ steps.which.outputs.tested }}
+      measure: ${{ steps.which.outputs.measure }}
     steps:
       - uses: actions/checkout@v6
       - id: which
@@ -197,7 +198,10 @@ jobs:
           tested=false
           case " ${ASKED:-} " in *" tested "*) tested=true ;; esac
           echo "tested=$tested" | tee -a "$GITHUB_OUTPUT"
-          if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps([w for w in os.environ["ASKED"].split() if w not in ("census", "tested")]))'); fi
+          measure=false
+          case " ${ASKED:-} " in *" measure "*) measure=true ;; esac
+          echo "measure=$measure" | tee -a "$GITHUB_OUTPUT"
+          if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps([w for w in os.environ["ASKED"].split() if w not in ("census", "tested", "measure")]))'); fi
           echo "survey=$survey" | tee -a "$GITHUB_OUTPUT"
           echo "batches=$all" | tee -a "$GITHUB_OUTPUT"
 
@@ -501,3 +505,47 @@ jobs:
         with:
           name: tested
           path: report
+
+  # How LexLean's time grows with the roots of one project, on the test's own functions (none is
+  # kernel code). It sets how many functions a project should hold. Input word: measure.
+  measure:
+    name: Time against roots in one project
+    needs: queue
+    if: ${{ needs.queue.outputs.measure == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v6
+      - name: The released LexLean, by name
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/lexlean" && cd "$RUNNER_TEMP/lexlean"
+          gh release download "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          tar -xzf "$LEXLEAN_BINARIES"
+          bin=$(find . -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          chmod +x "$bin"
+          mkdir -p "$HOME/.local/bin" && cp "$bin" "$HOME/.local/bin/lexlean"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Lean, Rust and the compiler
+        run: |
+          set -eu
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          curl -sSfL https://sh.rustup.rs -o rustup-init.sh
+          sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          clang --version | head -1
+      - name: One, four, sixteen and sixty-four roots
+        run: |
+          set -eu
+          clang -O2 -S -emit-llvm -Xclang -discard-value-names vv/kernel/lift/selftest.c -o selftest.ll
+          for name in $(cut -d' ' -f1 vv/kernel/lift/selftest.expect); do echo "selftest.ll $name $name"; done > list.txt
+          python3 vv/kernel/lift/lane.py measure list.txt out > measure.md || status=$?
+          cat measure.md >> "$GITHUB_STEP_SUMMARY"; cat measure.md
+          exit "${status:-0}"

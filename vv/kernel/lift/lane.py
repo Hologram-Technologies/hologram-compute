@@ -445,6 +445,31 @@ def through(rows, lifted, out, size=40, workers=4):
     return rows
 
 
+def measure(entries, out, sizes=(1, 4, 16, 64)):
+    """How LexLean's time grows with the roots of one project: the same lifted functions,
+    repeated under other prefixes, as 1, 4, 16 and 64 roots. Prints a table; decides nothing."""
+    import time
+    out = os.path.abspath(out)
+    parts = []
+    for module, symbol, ident in entries:
+        folder = os.path.join(out, ident)
+        if lift.lift(module, symbol, folder)["lift"] == "lifted":
+            with open(os.path.join(folder, "parts.json"), encoding="utf-8") as handle:
+                parts.append(json.load(handle))
+    print("| Roots in one project | Seconds | Seconds a root | LexLean steps run | Projected |")
+    print("|---|---|---|---|---|")
+    for size in sizes:
+        members = [("lifted_m%d" % at, "m%dx_root" % at, parts[at % len(parts)]["shared"],
+                    renamed(parts[at % len(parts)]["own"], "m%dx_" % at)) for at in range(size)]
+        log, start = [], time.time()
+        got = project_bundle(os.path.join(out, "measure-%d" % size), members, log)
+        spent = time.time() - start
+        done = sum(1 for _, library in got.values() if library)
+        print("| %d | %.0f | %.1f | %d | %d |" % (size, spent, spent / size, len(log), done), flush=True)
+        if done != size:
+            print(NL + "not all projected: " + sorted({status for status, _ in got.values()})[0][:200])
+
+
 def table(paths):
     rows = []
     for path in paths:
@@ -486,6 +511,9 @@ def main(argv):
         with open(argv[2], encoding="utf-8") as handle:
             entries = [tuple(line.split()) for line in handle if line.strip()]
         many(entries, argv[3], int(argv[4]) if len(argv) == 5 else 40, os.cpu_count() or 2)
+    elif len(argv) == 4 and argv[1] == "measure":
+        with open(argv[2], encoding="utf-8") as handle:
+            measure([tuple(line.split()) for line in handle if line.strip()], argv[3])
     elif len(argv) >= 3 and argv[1] == "table":
         table(argv[2:])
     else:
