@@ -173,11 +173,25 @@ jobs:
           chmod +x tree/init
           mkdir -p tree/mnt
           (cd tree && find . | cpio -o -H newc --quiet) > hologram.cpio
-          timeout 400 qemu-system-x86_64 -M microvm,acpi=on -accel tcg -cpu max -m 512 -nographic -no-reboot \
+          # The kernel's early console is asked for as well, so a kernel that stops before its
+          # serial driver starts still says where. That word is ours, not the engine's.
+          line="console=ttyS0 earlyprintk=ttyS0 8250.nr_uarts=1 pci=off panic=-1 rdinit=/init root=/dev/vda rw"
+          timeout 240 qemu-system-x86_64 -M microvm,acpi=on -accel tcg -cpu max -m 512 -nographic -no-reboot \
             -kernel linux/vmlinux -initrd hologram.cpio \
             -drive id=disk,file=disk.img,format=raw,if=none -device virtio-blk-device,drive=disk \
-            -append "console=ttyS0 8250.nr_uarts=1 pci=off panic=-1 rdinit=/init root=/dev/vda rw" > hologram.log 2>&1 || true
-          tail -n 30 hologram.log | cut -c1-200
+            -append "$line" > hologram.log 2>&1 || true
+          tail -n 60 hologram.log | cut -c1-200
+          if ! grep -q "SMALLEST-SHELL-ANSWER" hologram.log; then
+            # To tell the entry from the machine: the same machine and disk, entered by the
+            # compressed image's own boot protocol. It decides nothing; the step still fails.
+            cp disk.img disk2.img
+            timeout 240 qemu-system-x86_64 -M microvm,acpi=on -accel tcg -cpu max -m 512 -nographic -no-reboot \
+              -kernel linux/arch/x86/boot/bzImage -initrd hologram.cpio \
+              -drive id=disk,file=disk2.img,format=raw,if=none -device virtio-blk-device,drive=disk \
+              -append "$line" > other.log 2>&1 || true
+            echo "== the same machine entered by the compressed image, to tell the entry from the machine"
+            tail -n 60 other.log | cut -c1-200
+          fi
           grep -q "SMALLEST-ROOT ext4, Alpine $ALPINE_VERSION" hologram.log
           grep -q "SMALLEST-DISK .* by virtio_blk on virtio" hologram.log
           grep -q "SMALLEST-VSOCK the socket family is registered" hologram.log
@@ -190,7 +204,7 @@ jobs:
           set -eu
           timeout 400 qemu-system-x86_64 -M microvm,acpi=on -accel tcg -cpu max -m 512 -nographic -no-reboot \
             -kernel linux/vmlinux -initrd hologram.cpio \
-            -append "console=ttyS0 8250.nr_uarts=1 pci=off panic=-1 rdinit=/init root=/dev/vda rw" > nodisk.log 2>&1 || true
+            -append "console=ttyS0 earlyprintk=ttyS0 8250.nr_uarts=1 pci=off panic=-1 rdinit=/init root=/dev/vda rw" > nodisk.log 2>&1 || true
           grep "SMALLEST-" nodisk.log | cut -c1-200 || true
           if grep -q "SMALLEST-SHELL-ANSWER" nodisk.log; then echo "the check passed without a disk"; exit 1; fi
           grep -q "SMALLEST-NO-DISK" nodisk.log
