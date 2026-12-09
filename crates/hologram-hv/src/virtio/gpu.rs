@@ -70,7 +70,7 @@ const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
 const RESP_ERR_UNSPEC: u32 = 0x1200;
 const RESP_ERR_INVALID_SCANOUT_ID: u32 = 0x1202;
 const RESP_ERR_INVALID_RESOURCE_ID: u32 = 0x1203;
-const RESP_ERR_INVALID_PARAMETER: u32 = 0x1204;
+const RESP_ERR_INVALID_PARAMETER: u32 = 0x1205;
 const FLAG_FENCE: u32 = 1;
 const EVENT_DISPLAY: u32 = 1;
 
@@ -287,8 +287,10 @@ struct Shared {
     /// Whether the guest's drawing commands are run by the host's GPU renderer.
     gpu: bool,
     /// With the renderer: nanoseconds spent waiting for it to finish what a guest fenced,
-    /// nanoseconds spent reading what it drew back for the screen, and the bytes read back.
-    gpu_work: (u64, u64, u64),
+    /// nanoseconds spent reading what it drew back for the screen, the bytes read back, and
+    /// nanoseconds spent obeying the guest's control commands in all (the read-back among
+    /// them, the fence waits not).
+    gpu_work: (u64, u64, u64, u64),
 }
 
 impl Shared {
@@ -381,10 +383,12 @@ impl Display {
 
     /// With the GPU renderer, since the machine started: nanoseconds spent waiting for it to
     /// finish what the guest fenced, nanoseconds spent reading what it drew back for the screen,
-    /// and the bytes read back. All zero for a guest that draws in software. For measuring.
+    /// the bytes read back, and nanoseconds spent obeying the guest's control commands in all
+    /// (the read-back among them, the fence waits not). All zero for a guest that draws in
+    /// software. For measuring.
     #[must_use]
-    pub fn gpu_work(&self) -> (u64, u64, u64) {
-        self.0 .0.lock().map_or((0, 0, 0), |s| s.gpu_work)
+    pub fn gpu_work(&self) -> (u64, u64, u64, u64) {
+        self.0 .0.lock().map_or((0, 0, 0, 0), |s| s.gpu_work)
     }
 
     /// How many pixels the guest has flushed to the screen since the machine started, and how

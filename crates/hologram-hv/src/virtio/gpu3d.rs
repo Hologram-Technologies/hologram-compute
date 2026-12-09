@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::IoSliceMut;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -49,7 +50,7 @@ const CMD_TRANSFER_FROM_HOST_3D: u32 = 0x0206;
 const CMD_SUBMIT_3D: u32 = 0x0207;
 const RESP_OK_CAPSET_INFO: u32 = 0x1102;
 const RESP_OK_CAPSET: u32 = 0x1103;
-const RESP_ERR_INVALID_CONTEXT_ID: u32 = 0x1205;
+const RESP_ERR_INVALID_CONTEXT_ID: u32 = 0x1204;
 /// The longest a fenced command's answer waits for the renderer before it is given anyway.
 const FENCE_LIMIT: Duration = Duration::from_millis(250);
 
@@ -408,7 +409,14 @@ impl Inner {
         };
         let done = |r: Result<(), rutabaga_gfx::RutabagaError>| match r {
             Ok(()) => (RESP_OK_NODATA, Vec::new()),
-            Err(_) => (RESP_ERR_UNSPEC, Vec::new()),
+            Err(e) => {
+                // Said a few times only: a guest can repeat a refused command without end.
+                static SAID: AtomicU32 = AtomicU32::new(0);
+                if SAID.fetch_add(1, Ordering::Relaxed) < 8 {
+                    eprintln!("hv: the renderer did not obey command {ty:#x}: {e:?}");
+                }
+                (RESP_ERR_UNSPEC, Vec::new())
+            }
         };
         let rutabaga = &mut self.renderer.rutabaga;
         Some(match ty {
@@ -450,8 +458,15 @@ impl Inner {
             CMD_CTX_ATTACH_RESOURCE | CMD_CTX_DETACH_RESOURCE => {
                 let id = u32_at(b, 24)?;
                 let held = self.held.contains_key(&id);
-                if let Some(no) = refused(GpuCommand::ContextResource, held) {
+                // A plain pixel resource is the software device's and the renderer never hears
+                // of it. A guest's driver attaches those to its contexts too; there is nothing
+                // to do for one, and it is no error.
+                let plain = !held && s.resources.contains_key(&id);
+                if let Some(no) = refused(GpuCommand::ContextResource, held || plain) {
                     return Some(no);
+                }
+                if plain {
+                    return Some(ok);
                 }
                 done(if ty == CMD_CTX_ATTACH_RESOURCE {
                     rutabaga.context_attach_resource(ctx, id)
@@ -633,9 +648,11 @@ impl Inner {
                 };
                 let before = s.frames;
                 let n = if q == 0 {
+                    let began = Instant::now();
                     let (ty, data) = self
                         .control(&mut s, mem, &req)
                         .unwrap_or((RESP_ERR_INVALID_PARAMETER, Vec::new()));
+                    s.gpu_work.3 += began.elapsed().as_nanos() as u64;
                     Some((ty, data))
                 } else {
                     let _ = Gpu::cursor(&mut s, mem, &req);
