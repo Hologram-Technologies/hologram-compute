@@ -720,6 +720,9 @@ def recorded(folder, wanted):
     print(NL + "- A function with no calls was watched for the whole exercise and never entered: the workload does not reach it.")
     print("- Each line of a `.calls` file is one call: entry address, rdi, rsi, rdx, bytes the probe read at rsi (may be empty), the value returned in rax; "
           "then, where memory is watched, `e0`, the six argument registers, and for each watched pointer its bytes before`>`after the call.")
+    if any(item.split(":")[0] == "kobj_attr_show" for item in wanted):
+        print("- `kobj_attr_show`: the probe watches one function a run, so the call it makes through the pointer is not recorded as an event of its own. "
+              "It can be checked on the null path and on passing the callee's return through; the forwarded arguments are not checked.")
     if bad:
         sys.exit(1)
 

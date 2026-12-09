@@ -40,7 +40,9 @@ permissions:
   actions: read
 
 concurrency:
-  group: kernel-lift-${{ github.ref }}
+  # The recording job alone is its own group: it is small, and must neither cancel a long run on
+  # this branch nor wait for it. A new branch could not read this branch's cached oracle.
+  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'record' && '-record' || '' }}
   cancel-in-progress: true
 
 env:
