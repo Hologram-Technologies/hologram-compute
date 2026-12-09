@@ -533,5 +533,150 @@ theorem{
   },
   axioms: [Quot.sound, propext]
 }
+
+definition{
+  name: breaksGpuNothingRunsWithoutItsContext,
+  parameters: [kind : Nat, context : Nat, contextKnown : Nat, resourceKnown : Nat, contexts : Nat, resources : Nat],
+  result: Bool,
+  body: ((((Policy::hvGpuAdmit kind context contextKnown resourceKnown contexts resources) =? (Policy::gpuAdmit)) && ((kind =? (Policy::gpuContextUse)) || (kind =? (Policy::gpuContextResource)))) && (not (contextKnown =? 1)))
+}
+
+theorem{
+  name: gpuNothingRunsWithoutItsContext,
+  parameters: [kind : Nat, context : Nat, contextKnown : Nat, resourceKnown : Nat, contexts : Nat, resources : Nat],
+  statement: ((breaksGpuNothingRunsWithoutItsContext kind context contextKnown resourceKnown contexts resources) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::gpuAdmit,
+      Policy::gpuContextMake,
+      Policy::gpuContextResource,
+      Policy::gpuContextUse,
+      Policy::gpuNoCommand,
+      Policy::gpuNoContext,
+      Policy::gpuNoResource,
+      Policy::gpuResourceMake,
+      Policy::gpuResourceUse,
+      Policy::hvGpuAdmit,
+      breaksGpuNothingRunsWithoutItsContext
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksGpuContextsBounded,
+  parameters: [kind : Nat, context : Nat, contextKnown : Nat, resourceKnown : Nat, contexts : Nat, resources : Nat],
+  result: Bool,
+  body: ((((Policy::hvGpuAdmit kind context contextKnown resourceKnown contexts resources) =? (Policy::gpuAdmit)) && (kind =? (Policy::gpuContextMake))) && (not ((0 <? context) && ((contextKnown =? 0) && (contexts <? 256)))))
+}
+
+theorem{
+  name: gpuContextsBounded,
+  parameters: [kind : Nat, context : Nat, contextKnown : Nat, resourceKnown : Nat, contexts : Nat, resources : Nat],
+  statement: ((breaksGpuContextsBounded kind context contextKnown resourceKnown contexts resources) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::gpuAdmit,
+      Policy::gpuContextMake,
+      Policy::gpuContextResource,
+      Policy::gpuContextUse,
+      Policy::gpuNoCommand,
+      Policy::gpuNoContext,
+      Policy::gpuNoResource,
+      Policy::gpuResourceMake,
+      Policy::gpuResourceUse,
+      Policy::hvGpuAdmit,
+      breaksGpuContextsBounded
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksGpuResourcesBounded,
+  parameters: [kind : Nat, context : Nat, contextKnown : Nat, resourceKnown : Nat, contexts : Nat, resources : Nat],
+  result: Bool,
+  body: ((((Policy::hvGpuAdmit kind context contextKnown resourceKnown contexts resources) =? (Policy::gpuAdmit)) && (kind =? (Policy::gpuResourceMake))) && (not ((resourceKnown =? 0) && (resources <? 65536))))
+}
+
+theorem{
+  name: gpuResourcesBounded,
+  parameters: [kind : Nat, context : Nat, contextKnown : Nat, resourceKnown : Nat, contexts : Nat, resources : Nat],
+  statement: ((breaksGpuResourcesBounded kind context contextKnown resourceKnown contexts resources) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::gpuAdmit,
+      Policy::gpuContextMake,
+      Policy::gpuContextResource,
+      Policy::gpuContextUse,
+      Policy::gpuNoCommand,
+      Policy::gpuNoContext,
+      Policy::gpuNoResource,
+      Policy::gpuResourceMake,
+      Policy::gpuResourceUse,
+      Policy::hvGpuAdmit,
+      breaksGpuResourcesBounded
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksGpuNoUseOfUnknownResource,
+  parameters: [kind : Nat, context : Nat, contextKnown : Nat, resourceKnown : Nat, contexts : Nat, resources : Nat],
+  result: Bool,
+  body: ((((Policy::hvGpuAdmit kind context contextKnown resourceKnown contexts resources) =? (Policy::gpuAdmit)) && ((kind =? (Policy::gpuResourceUse)) || (kind =? (Policy::gpuContextResource)))) && (not (resourceKnown =? 1)))
+}
+
+theorem{
+  name: gpuNoUseOfUnknownResource,
+  parameters: [kind : Nat, context : Nat, contextKnown : Nat, resourceKnown : Nat, contexts : Nat, resources : Nat],
+  statement: ((breaksGpuNoUseOfUnknownResource kind context contextKnown resourceKnown contexts resources) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::gpuAdmit,
+      Policy::gpuContextMake,
+      Policy::gpuContextResource,
+      Policy::gpuContextUse,
+      Policy::gpuNoCommand,
+      Policy::gpuNoContext,
+      Policy::gpuNoResource,
+      Policy::gpuResourceMake,
+      Policy::gpuResourceUse,
+      Policy::hvGpuAdmit,
+      breaksGpuNoUseOfUnknownResource
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksGpuUnknownCommandRefused,
+  parameters: [kind : Nat, context : Nat, contextKnown : Nat, resourceKnown : Nat, contexts : Nat, resources : Nat],
+  result: Bool,
+  body: (((Policy::hvGpuAdmit kind context contextKnown resourceKnown contexts resources) =? (Policy::gpuAdmit)) && (4 <? kind))
+}
+
+theorem{
+  name: gpuUnknownCommandRefused,
+  parameters: [kind : Nat, context : Nat, contextKnown : Nat, resourceKnown : Nat, contexts : Nat, resources : Nat],
+  statement: ((breaksGpuUnknownCommandRefused kind context contextKnown resourceKnown contexts resources) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::gpuAdmit,
+      Policy::gpuContextMake,
+      Policy::gpuContextResource,
+      Policy::gpuContextUse,
+      Policy::gpuNoCommand,
+      Policy::gpuNoContext,
+      Policy::gpuNoResource,
+      Policy::gpuResourceMake,
+      Policy::gpuResourceUse,
+      Policy::hvGpuAdmit,
+      breaksGpuUnknownCommandRefused
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
 \end{semanticmodule}
 \end{lexlean}

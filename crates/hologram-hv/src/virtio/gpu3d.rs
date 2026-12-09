@@ -30,6 +30,7 @@ use super::{
     CMD_RESOURCE_UNREF, CMD_SET_SCANOUT, FLAG_FENCE, MAX_CMD, MAX_ENTRIES, MAX_HEIGHT, MAX_WIDTH,
     RESP_ERR_INVALID_PARAMETER, RESP_ERR_INVALID_RESOURCE_ID, RESP_ERR_UNSPEC, RESP_OK_NODATA,
 };
+use crate::policy::{self, GpuCommand, GpuRefusal};
 use crate::virtio::{Device, GuestMem, Queue, F_VERSION_1};
 
 /// `VIRTIO_GPU_F_VIRGL`: the device runs 3D commands.
@@ -47,9 +48,6 @@ const CMD_SUBMIT_3D: u32 = 0x0207;
 const RESP_OK_CAPSET_INFO: u32 = 0x1102;
 const RESP_OK_CAPSET: u32 = 0x1103;
 const RESP_ERR_INVALID_CONTEXT_ID: u32 = 0x1205;
-/// The most resources and contexts a guest may hold on the renderer.
-const MAX_3D: usize = 1 << 16;
-const MAX_CONTEXTS: usize = 256;
 /// The longest a fenced command's answer waits for the renderer before it is given anyway.
 const FENCE_LIMIT: Duration = Duration::from_millis(250);
 
@@ -234,8 +232,25 @@ impl Gpu3d {
         let unspec = (RESP_ERR_UNSPEC, Vec::new());
         let bad_resource = (RESP_ERR_INVALID_RESOURCE_ID, Vec::new());
         let bad_parameter = (RESP_ERR_INVALID_PARAMETER, Vec::new());
-        let bad_context = (RESP_ERR_INVALID_CONTEXT_ID, Vec::new());
         let (ty, ctx) = (u32_at(b, 0)?, u32_at(b, 16)?);
+        // Whether a command is passed on is the model's decision (`hvGpuAdmit`), from what the
+        // device knows: which contexts and resources the guest made, and how many.
+        let (known, contexts, resources) = (
+            self.contexts.contains(&ctx),
+            self.contexts.len(),
+            self.held.len(),
+        );
+        let refused = |command: GpuCommand, resource_known: bool| {
+            let no = policy::gpu_admit(command, ctx, known, resource_known, contexts, resources);
+            no.err().map(|why| {
+                let ty = match why {
+                    GpuRefusal::Context => RESP_ERR_INVALID_CONTEXT_ID,
+                    GpuRefusal::Resource => RESP_ERR_INVALID_RESOURCE_ID,
+                    GpuRefusal::Command => RESP_ERR_UNSPEC,
+                };
+                (ty, Vec::new())
+            })
+        };
         let done = |r: Result<(), rutabaga_gfx::RutabagaError>| match r {
             Ok(()) => (RESP_OK_NODATA, Vec::new()),
             Err(_) => (RESP_ERR_UNSPEC, Vec::new()),
@@ -257,8 +272,8 @@ impl Gpu3d {
                 None => bad_parameter,
             },
             CMD_CTX_CREATE => {
-                if ctx == 0 || self.contexts.len() >= MAX_CONTEXTS || self.contexts.contains(&ctx) {
-                    return Some(bad_context);
+                if let Some(no) = refused(GpuCommand::ContextMake, false) {
+                    return Some(no);
                 }
                 let (n, init) = (u32_at(b, 24)? as usize, u32_at(b, 28)?);
                 let name = b
@@ -271,18 +286,17 @@ impl Gpu3d {
                 ok
             }
             CMD_CTX_DESTROY => {
-                if !self.contexts.remove(&ctx) {
-                    return Some(bad_context);
+                if let Some(no) = refused(GpuCommand::ContextUse, false) {
+                    return Some(no);
                 }
+                self.contexts.remove(&ctx);
                 done(rutabaga.destroy_context(ctx))
             }
             CMD_CTX_ATTACH_RESOURCE | CMD_CTX_DETACH_RESOURCE => {
                 let id = u32_at(b, 24)?;
-                if !self.contexts.contains(&ctx) {
-                    return Some(bad_context);
-                }
-                if !self.held.contains_key(&id) {
-                    return Some(bad_resource);
+                let held = self.held.contains_key(&id);
+                if let Some(no) = refused(GpuCommand::ContextResource, held) {
+                    return Some(no);
                 }
                 done(if ty == CMD_CTX_ATTACH_RESOURCE {
                     rutabaga.context_attach_resource(ctx, id)
@@ -304,12 +318,14 @@ impl Gpu3d {
                     nr_samples: u32_at(b, 60)?,
                     flags: u32_at(b, 64)?,
                 };
-                if id == 0
-                    || self.held.len() >= MAX_3D
-                    || self.held.contains_key(&id)
-                    || s.resources.contains_key(&id)
-                {
+                // Resource 0 is "none" in the protocol; one number names one resource, plain
+                // pixels or 3D.
+                let taken = self.held.contains_key(&id) || s.resources.contains_key(&id);
+                if id == 0 {
                     return Some(bad_resource);
+                }
+                if let Some(no) = refused(GpuCommand::ResourceMake, taken) {
+                    return Some(no);
                 }
                 if rutabaga.resource_create_3d(id, c).is_err() {
                     return Some(unspec);
@@ -339,6 +355,9 @@ impl Gpu3d {
                     stride: u32_at(b, 64)?,
                     layer_stride: u32_at(b, 68)?,
                 };
+                if let Some(no) = refused(GpuCommand::ResourceUse, self.held.contains_key(&id)) {
+                    return Some(no);
+                }
                 let Some(held) = self.held.get(&id) else {
                     return Some(bad_resource);
                 };
@@ -354,8 +373,8 @@ impl Gpu3d {
                 }
             }
             CMD_SUBMIT_3D => {
-                if !self.contexts.contains(&ctx) {
-                    return Some(bad_context);
+                if let Some(no) = refused(GpuCommand::ContextUse, false) {
+                    return Some(no);
                 }
                 let n = u32_at(b, 24)? as usize;
                 let mut commands = b.get(32..32 + n)?.to_vec();
@@ -566,7 +585,7 @@ mod tests {
         let mut g = Gpu3d::new(screen.clone(), r);
         assert_eq!(g.features() & F_VIRGL, F_VIRGL);
         assert_eq!(g.config()[12], offered.len() as u8);
-        let mut say = |g: &mut Gpu3d, b: Vec<u8>| {
+        let say = |g: &mut Gpu3d, b: Vec<u8>| {
             let mut s = screen.0 .0.lock().unwrap();
             g.control(&mut s, &mem, &b).expect("a whole command")
         };
