@@ -291,7 +291,7 @@ jobs:
       - name: The kernel with the models beside the shipped kernel, and the lines for the register
         run: |
           set -eu
-          if [ ! -e runs/original.calls ]; then echo "nothing ran"; exit 0; fi
+          for leg in original model defect; do if [ ! -s "runs/$leg.calls" ]; then echo "$leg: no calls recorded, so nothing is shown"; exit 1; fi; done
           status=0
           python3 vv/kernel/kit/builtin.py verdict work runs > lockstep.md || status=$?
           cat lockstep.md | tee -a "$GITHUB_STEP_SUMMARY"

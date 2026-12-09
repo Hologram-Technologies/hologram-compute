@@ -54,7 +54,7 @@ def ident(symbol):
 def symbols_of(vmlinux):
     """Every function a linked kernel names: name -> (address, size, global or not)."""
     found = {}
-    for line in kernel.sh([os.environ.get("NM", "llvm-nm"), "-S", "--defined-only", vmlinux]).splitlines():
+    for line in subprocess.run([os.environ.get("NM", "llvm-nm"), "-S", "--defined-only", vmlinux], check=True, capture_output=True, text=True).stdout.splitlines():
         words = line.split()
         if len(words) == 4 and words[2] in ("T", "t"):
             found.setdefault(words[3], []).append((int(words[0], 16), int(words[1], 16), words[2] == "T"))
