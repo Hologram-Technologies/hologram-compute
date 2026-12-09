@@ -44,7 +44,9 @@ for target in "$@"; do
       echo "::endgroup::"; continue
     fi
     low=$(echo "$line" | cut -d' ' -f1); size=$(echo "$line" | cut -d' ' -f2)
-    high=$(printf '%x' $((0x$low + 0x$size)))
+    # Not the shell's arithmetic: a kernel address is above what it can hold, and the sum went wrong.
+    high=$(python3 -c "import sys; print('%x' % (int(sys.argv[1], 16) + int(sys.argv[2], 16)))" "$low" "$size")
+    echo "watching $low to $high"
     unit="--unit $low:$high --entry $low"
     echo "$name	$where	$low	$count symbol(s) of this name in vmlinux" >> recorded/symbols.tsv
     grep -v -x -e 'expect UNIT-LOADING' -e 'hold' -e 'send go' -e 'expect UNIT-DESCRIBED' -e 'probe' "$script" > run.script
