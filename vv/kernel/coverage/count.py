@@ -15,7 +15,8 @@ Method, so that any run gives the same number:
      vDSO, the real-mode blob) is counted apart and is not in the total.
   3. A source's size is its count of newline bytes.
   4. The total is vmlinux plus the machine's modules. A ledger row gives a unit's lines: every
-     source of a named module, a whole named file, or a stated number of lines of a file.
+     source of a named module, a whole named file, a stated number of lines of a file, or the
+     definitions of named functions of a file (counted from the file, opening line to closing brace).
   5. The percentage is the lines of the rows whose state is `tested`, over the total.
 """
 import os
@@ -139,7 +140,18 @@ for line in open(ledger_path, encoding="utf-8"):
         source = norm(where)
         assert source in whole, f"{unit}: {where} is not compiled into vmlinux or the machine's modules"
         of = size[source]
-        count = of if amount == "whole" else int(amount)
+        if amount.startswith("functions:"):
+            # the lines of each named function's definition, counted here from the file itself:
+            # from the line that opens it (not indented, names it, is no declaration) to its closing brace
+            text = open(source, encoding="utf-8", errors="replace").read().split("\n")
+            count = 0
+            for wanted in amount[len("functions:"):].split(","):
+                starts = [at for at, row in enumerate(text) if re.match(r"^[A-Za-z_].*\b" + re.escape(wanted) + r"\(", row) and not row.rstrip().endswith(";")]
+                assert len(starts) == 1, f"{unit}: {wanted} is defined {len(starts)} times in {where}"
+                end = next(at for at in range(starts[0], len(text)) if text[at] == "}")
+                count += end - starts[0] + 1
+        else:
+            count = of if amount == "whole" else int(amount)
         assert 0 < count <= of, f"{unit}: {count} lines of a file of {of}"
         shown = f"`{where}`"
     rows.append((unit, shown, count, of, state, evidence))
