@@ -90,16 +90,28 @@ jobs:
               }
           }
           '@ | Set-Content proof/src/main.rs
-      - name: Link it and run it
+      - name: Link it
         if: always()
+        timeout-minutes: 20
         shell: pwsh
         env:
-          GFXSTREAM_PATH: ${{ github.workspace }}\build\host\Release
+          GFXSTREAM_PATH: ${{ github.workspace }}uild\host\Release
         run: |
           cargo build --manifest-path proof/Cargo.toml
           if ($LASTEXITCODE -ne 0) { Write-Output "proof_link failed"; exit 1 }
           Write-Output "proof_link ok"
           Copy-Item build/Release/gfxstream_backend.dll proof/target/debug/
-          & proof/target/debug/proof.exe
-          Write-Output "proof_exit $LASTEXITCODE"
+      # The earlier run sat in one step for 27 minutes and its output was lost when it was
+      # cancelled, so the run has its own short limit and its output goes to files first.
+      - name: Run it
+        if: always()
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath proof/target/debug/proof.exe -NoNewWindow -PassThru `
+            -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          if ($p.WaitForExit(180000)) { Write-Output "proof_exit $($p.ExitCode)" }
+          else { Write-Output "proof_exit none: still running after 180 s, stopped"; $p.Kill() }
+          Write-Output "--- standard output"; Get-Content out.txt -ErrorAction SilentlyContinue
+          Write-Output "--- standard error";  Get-Content err.txt -ErrorAction SilentlyContinue | Select-Object -Last 80
           exit 0
