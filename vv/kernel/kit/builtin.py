@@ -39,7 +39,7 @@ NL = chr(10)
 # Where the lifted objects are linked from: one folder, so that they sit side by side in the
 # kernel and one stretch of addresses holds them all.
 HOME = "lib"
-FORM = "shipped: compared with the function as the kernel's own build made it"
+FORM = "out-of-line: compared with the kernel's own code for the function, kept out of its callers"
 
 
 def queue_of(path):
@@ -155,9 +155,9 @@ def batch(queue, name, tree, work, register):
                     taken.setdefault(source, []).append(symbol)
                 for source, symbols in taken.items():
                     with open(os.path.join(tree, source), "w", encoding="utf-8", newline=NL) as handle:
-                        handle.write(kernel.variant(pristine[source], symbols, "taken"))
+                        handle.write(kernel.variant(pristine[source], symbols, "taken" if chosen else "out-of-line"))
                 added = pristine_makefile.rstrip(NL) + NL
-                for _, symbol in good:
+                for _, symbol in good if chosen else []:
                     name_ = ident(symbol)
                     stale = os.path.join(tree, HOME, name_ + ".o")
                     if os.path.exists(stale):
@@ -199,6 +199,9 @@ def batch(queue, name, tree, work, register):
                     print("functions whose length differs from the shipped kernel's: %d: %s" % (len(moved), " ".join(moved[:40])))
                 return len(warned)
 
+            # The original to compare with: the kernel's own code for each function, kept out
+            # of its callers, so that it is called exactly where the model's is.
+            linked(None, "original")
             warned = linked(objects, "model")
             if flawed:
                 changed = dict(objects)
@@ -215,6 +218,9 @@ def batch(queue, name, tree, work, register):
             handle.write(pristine_makefile)
     entries = built.get("entries", [])
     watches = [f"{at}:{param}:{size}" for at, symbol in enumerate(entries) for param, size in shapes[symbol]["watched"]]
+    # The harness writes which entry a call was, and its numbers, only for an entry with
+    # something watched: one that reads no memory is given a watch of no bytes.
+    watches += [f"{at}:0:0" for at, symbol in enumerate(entries) if not shapes[symbol]["watched"]]
     described = {"name": name, "source": ", ".join(sorted({s for s, _ in functions})), "module": "vmlinux",
                  "entries": entries, "defect": built.get("defect"), "watches": watches,
                  "shapes": {symbol: shapes[symbol] for symbol in entries}, "workload": b["workload"],
@@ -255,7 +261,7 @@ def verdict(work, runs):
     print(f"### {b['name']}: {len(b['entries'])} of {b['asked']} functions built into the kernel, from lifted models" + NL)
     print("The kernel itself (vmlinux) was linked again with each function's lifted object in place of its original. "
           "The modules, the root and the first program are the oracle's own, unchanged." + NL)
-    for leg in ("original", "model", "defect"):
+    for leg in ("shipped", "original", "model", "defect"):
         path = os.path.join(work, leg + ".places.json")
         if os.path.isfile(path):
             with open(path, encoding="utf-8") as handle:
@@ -274,11 +280,61 @@ def verdict(work, runs):
         with open(path, "rb") as handle:
             return handle.read()
 
+    twice = record("baseline-1") is not None and record("baseline-1") == record("baseline-2")
+    print("- The shipped kernel, run twice: " + ("the same record both times." if twice else "NOT the same record."))
     same = record("original") is not None and record("original") == record("model")
-    print("- The whole machine's record (console, block requests, disk, how it stopped), shipped against model: "
-          + ("the same." if same else "not the same. Addresses in the kernel moved; the calls below are compared by value.") + NL)
+    print("- The whole machine's record (console, block requests, disk, how it stopped), original against model: "
+          + ("the same." if same else "not the same. Addresses in the kernel moved; the calls below are compared by value."))
+    print("- The original below is the kernel's own code for each function, compiled from the same source but kept out of "
+          "its callers, so that it is called exactly where the model's is. The shipped kernel folds some calls into their callers." + NL)
     sys.stdout.flush()
     kernel.lockstep(work, runs)
+    print()
+
+    # What this job asserts. Every line of a record is a call that was read, the shipped
+    # kernel's calls are all among the original's, every function's calls agree, and the
+    # planted defect is caught.
+    failures = [] if twice else ["the shipped kernel's two runs differ"]
+    entries, shapes = b["entries"], b["shapes"]
+    read = {}
+    for leg in ("baseline-1", "original", "model"):
+        path = os.path.join(runs, leg + ".calls")
+        found = kernel.calls_of(path, shapes, entries)
+        if found is None:
+            failures.append(f"{leg}: no record of calls")
+            continue
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = sum(1 for line in handle if line.strip())
+        calls = sum(len(c) for c in found.values())
+        print(f"- {leg}: {lines} lines recorded, {calls} read as calls of the batch.")
+        if lines != calls or not calls:
+            failures.append(f"{leg}: {lines} lines recorded but {calls} read as calls")
+        read[leg] = found
+    if "baseline-1" in read and "original" in read:
+        for symbol in entries:
+            known = set(read["original"][symbol])
+            shipped_calls = read["baseline-1"][symbol]
+            absent = sum(1 for call in shipped_calls if call not in known)
+            print(f"- `{symbol}` in the shipped kernel: {len(shipped_calls)} calls recorded (the ones not folded into a caller); "
+                  f"{len(shipped_calls) - absent} are also among the original's {len(read['original'][symbol])}, {absent} are not.")
+            if absent:
+                failures.append(f"{symbol}: {absent} of the shipped kernel's calls are not among the original's")
+    for symbol in entries:
+        with open(os.path.join(work, "rows", "row-" + symbol + ".json"), encoding="utf-8") as handle:
+            row = json.load(handle)
+        if not re.match(r"\d+ calls agree", row.get("lockstep", "")):
+            failures.append(f"{symbol}: {row.get('lockstep')}")
+        if symbol == b.get("defect") and not row.get("defect_in_kernel", "").startswith("caught"):
+            failures.append(f"{symbol}: planted defect {row.get('defect_in_kernel')}")
+    if not b.get("defect"):
+        failures.append("no planted defect was built")
+    print()
+    if failures:
+        for failure in failures:
+            print("- FAILED: " + failure + ".")
+        sys.stdout.flush()
+        sys.exit(1)
+    print(f"- Asserted: every recorded line read as a call; all {len(entries)} functions' calls agree; the planted defect is caught.")
 
 
 def main(argv):

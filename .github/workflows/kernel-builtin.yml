@@ -238,10 +238,10 @@ jobs:
           sudo chown -R 0:0 initrd
           (cd initrd && find . | LC_ALL=C sort | sudo cpio --quiet -o -H newc --reproducible) > initrd.cpio
           initrd=$(b3sum < initrd.cpio | cut -d' ' -f1)
-          for run in baseline-1 baseline-2 model defect; do
+          for run in baseline-1 baseline-2 original model defect; do
             echo "::group::$run"
             case "$run" in
-              baseline-*) kernel=oracle/vmlinux; leg=original ;;
+              baseline-*) kernel=oracle/vmlinux; leg=shipped ;;
               *) leg=$run; kernel="work/unit-out/$run.vmlinux"
                  if [ -e "$kernel.zst" ]; then zstd -q -d "$kernel.zst" -o "$kernel"; fi ;;
             esac
@@ -264,15 +264,12 @@ jobs:
             echo "::endgroup::"
             echo "$run: ended with $status"
           done
-          # The shipped kernel is the original: a global function not folded into its callers
-          # is in it as the kernel's own build made it.
-          for ending in calls trace record status addresses; do [ -e "runs/baseline-1.$ending" ] && cp "runs/baseline-1.$ending" "runs/original.$ending"; done
       - name: Where the runs part, by content address
         if: always()
         run: |
           python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           import os
-          runs = ["baseline-1", "baseline-2", "model", "defect"]
+          runs = ["baseline-1", "baseline-2", "original", "model", "defect"]
           stages, table = [], {run: {} for run in runs}
           for run in runs:
               if os.path.exists(f"runs/{run}.addresses"):
