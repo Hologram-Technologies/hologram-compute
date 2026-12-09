@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""The lane's functions that are built into the kernel itself (vmlinux), not into a module.
+
+    builtin.py names QUEUE                         the batches of a queue, as JSON
+    builtin.py batch QUEUE NAME TREE WORK REGISTER lift each function of a batch from the kept build
+                                                   tree, and link the kernel again with the lifted
+                                                   objects in place of the originals
+    builtin.py places WORK LEG KERNEL              where a leg's kernel has each function: the
+                                                   options the lockstep harness is given
+    builtin.py verdict WORK RUNS                   hold the recorded calls of the model's kernel
+                                                   to those of the shipped kernel
+
+A batch is functions by name, each with the source file that defines it. The kernel is linked
+three ways:
+    shipped    the oracle's own vmlinux, untouched: a global function that is not folded into
+               its callers is in it as the kernel built it
+    model      each function's definition taken out of its source, its declaration left, and
+               the object built from its lifted model linked into vmlinux in its place
+    defect     as model, with one constant of one model changed
+The lane (vv/kernel/lift) is read as a library; nothing of it is copied or changed here.
+
+Everything written under WORK except rows/ and batch.json is derived from kernel source and
+stays in the job."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lift"))
+import kernel  # noqa: E402
+import lane  # noqa: E402
+import lift  # noqa: E402
+
+NL = chr(10)
+# Where the lifted objects are linked from: one folder, so that they sit side by side in the
+# kernel and one stretch of addresses holds them all.
+HOME = "lib"
+FORM = "shipped: compared with the function as the kernel's own build made it"
+
+
+def queue_of(path):
+    with open(path, "rb") as handle:
+        return tomllib.load(handle).get("batch", [])
+
+
+def ident(symbol):
+    return "lifted_" + re.sub(r"\W", "_", symbol)
+
+
+def symbols_of(vmlinux):
+    """Every function a linked kernel names: name -> (address, size, global or not)."""
+    found = {}
+    for line in kernel.sh([os.environ.get("NM", "llvm-nm"), "-S", "--defined-only", vmlinux]).splitlines():
+        words = line.split()
+        if len(words) == 4 and words[2] in ("T", "t"):
+            found.setdefault(words[3], []).append((int(words[0], 16), int(words[1], 16), words[2] == "T"))
+    return found
+
+
+def shape(module_ll, symbol):
+    """What a call of the function is recorded with: its numbers, the memory at each pointer
+    argument by the extent the function reads and writes there, and its result's width."""
+    with open(module_ll, encoding="utf-8", errors="replace") as handle:
+        lifted = lift.Lift(lift.Function(lift.Module(handle.read()), symbol))
+    lifted.check()
+    extent = {}
+    for _, kind, param, offset, width in lifted.inputs:
+        if kind == "load":
+            extent[param] = max(extent.get(param, 0), offset + width // 8)
+    for which, param, offset, width, _ in lifted.outputs:
+        if which == "store":
+            extent[param] = max(extent.get(param, 0), offset + width // 8)
+    watched = sorted(extent.items())
+    return {"scalars": [[n, int(p["type"][1:])] for n, p in enumerate(lifted.f.params) if p["type"] != "ptr"],
+            "watched": [[param, size] for param, size in watched],
+            "result": 0 if lifted.f.result == "void" else int(lifted.f.result[1:])}
+
+
+def batch(queue, name, tree, work, register):
+    entries = [b for b in queue_of(queue) if b["name"] == name]
+    if len(entries) != 1:
+        sys.exit(f"{queue}: {len(entries)} batches are named {name}")
+    b = entries[0]
+    functions = [(f["source"], f["symbol"]) for f in b["functions"]]
+    os.makedirs(os.path.join(work, "rows"), exist_ok=True)
+    os.makedirs(os.path.join(work, "unit-out"), exist_ok=True)
+    shipped = symbols_of(os.path.join(tree, "vmlinux"))
+    known = kernel.known_keys(register)
+    rows, shapes, modules, pristine = {}, {}, {}, {}
+    home_makefile = os.path.join(tree, HOME, "Makefile")
+    with open(home_makefile, encoding="utf-8") as handle:
+        pristine_makefile = handle.read()
+    env = dict(os.environ, KBUILD_BUILD_TIMESTAMP="Thu Jan  1 00:00:00 UTC 1970", KBUILD_BUILD_USER="hologram",
+               KBUILD_BUILD_HOST="oracle", KBUILD_BUILD_VERSION="1")
+    make = "make LLVM=1 LOCALVERSION= -j%d vmlinux" % (os.cpu_count() or 2)
+    built = {}
+    try:
+        # Each source's intermediate code as the kernel's own build made it, and each function
+        # through the lane. The source is not changed for this: what is lifted is the shipped form.
+        for source, symbol in functions:
+            row = {"symbol": symbol, "key": None, "lift": "refused", "causes": {}}
+            path = os.path.join(tree, source)
+            if not os.path.isfile(path):
+                row["causes"] = {"no-such-source": 1}
+            elif source not in pristine:
+                with open(path, encoding="utf-8") as handle:
+                    pristine[source] = handle.read()
+                folder, base = os.path.dirname(source), os.path.splitext(os.path.basename(source))[0]
+                with open(os.path.join(tree, folder, "." + base + ".o.cmd"), encoding="utf-8") as handle:
+                    saved = handle.readline().split(":=", 1)[1].strip()
+                done = subprocess.run(kernel.as_text_command(saved), shell=True, cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                if done.returncode != 0:
+                    print(done.stderr.decode(errors="replace")[-3000:])
+                    raise RuntimeError(source + " did not compile to intermediate code")
+                modules[source] = os.path.join(work, "module-%d.ll" % len(modules))
+                with open(modules[source], "wb") as handle:
+                    handle.write(done.stdout)
+            if source in pristine:
+                _, found = kernel.heads(pristine[source])
+                places = shipped.get(symbol, [])
+                if symbol not in found:
+                    row["causes"] = {"not-in-the-source": 1}
+                elif len(places) != 1 or not places[0][2]:
+                    # A name the kernel has twice, or one kept to its file, or one folded into
+                    # its callers: there is no one shipped function to compare with.
+                    row["causes"] = {"not-one-global-function-in-vmlinux": 1}
+                else:
+                    row = lane.one(modules[source], symbol, os.path.join(work, symbol), known)
+                    row["original_bytes"] = places[0][1]
+            row.update({"source": source, "module": "vmlinux", "form": FORM})
+            rows[symbol] = row
+        good = [(source, symbol) for source, symbol in functions
+                if rows[symbol]["lift"] == "lifted" and rows[symbol].get("checked") == "kernel-checked"
+                and re.fullmatch(r"\d+ compared, 0 differ", rows[symbol].get("differential", ""))]
+        if good:
+            objects = {}
+            for _, symbol in good:
+                out = os.path.join(work, symbol)
+                objects[symbol] = kernel.kernel_object(out, os.path.join(out, "lifted_model.rs"), "model", symbol)
+                rows[symbol]["model_bytes"], rows[symbol]["model_data_bytes"] = kernel.text_bytes(objects[symbol])
+                shapes[symbol] = shape(modules[rows[symbol]["source"]], symbol)
+            flawed = next((s for _, s in good if os.path.isfile(os.path.join(work, s, "defect_model.rs"))), None)
+
+            def linked(chosen, label):
+                taken = {}
+                for source, symbol in good:
+                    taken.setdefault(source, []).append(symbol)
+                for source, symbols in taken.items():
+                    with open(os.path.join(tree, source), "w", encoding="utf-8", newline=NL) as handle:
+                        handle.write(kernel.variant(pristine[source], symbols, "taken"))
+                added = pristine_makefile.rstrip(NL) + NL
+                for _, symbol in good:
+                    name_ = ident(symbol)
+                    stale = os.path.join(tree, HOME, name_ + ".o")
+                    if os.path.exists(stale):
+                        os.remove(stale)
+                    shutil.copy(chosen[symbol], os.path.join(tree, HOME, name_ + ".o_shipped"))
+                    # This release names an object by its sources, read from a command file
+                    # beside it; a shipped object's is written here, as the lane does for a module.
+                    shutil.copy(os.path.join(work, symbol, "boundary.rs"), os.path.join(tree, HOME, name_ + "_entry.rs.txt"))
+                    shutil.copy(os.path.join(work, symbol, "lifted_model.rs"), os.path.join(tree, HOME, name_ + "_model.rs.txt"))
+                    with open(os.path.join(tree, HOME, "." + name_ + ".o.cmd"), "w", encoding="utf-8") as handle:
+                        handle.write(f"source_{HOME}/{name_}.o := {HOME}/{name_}_entry.rs.txt" + NL
+                                     + f"deps_{HOME}/{name_}.o := " + chr(92) + NL
+                                     + f"  {HOME}/{name_}_model.rs.txt " + chr(92) + NL)
+                    added += f"obj-y += {name_}.o" + NL
+                with open(home_makefile, "w", encoding="utf-8", newline=NL) as handle:
+                    handle.write(added)
+                said = kernel.sh(make, cwd=tree, env=env)
+                # What the kernel's own checker of objects says of the objects it did not make.
+                warned = [line for line in said.splitlines() if "lifted_" in line and ("warning" in line.lower() or "objtool" in line)]
+                for line in warned[:20]:
+                    print("the build said: " + line)
+                out = os.path.join(work, "unit-out", label + ".vmlinux")
+                shutil.copy(os.path.join(tree, "vmlinux"), out)
+                kernel.sh(["llvm-strip", "--strip-debug", out])
+                now = symbols_of(out)
+                for _, symbol in good:
+                    places = now.get(symbol, [])
+                    if len(places) != 1:
+                        raise RuntimeError(f"{label}: the linked kernel has {len(places)} functions named {symbol}")
+                    if label == "model":
+                        rows[symbol]["linked_bytes"] = places[0][1]
+                return len(warned)
+
+            warned = linked(objects, "model")
+            if flawed:
+                changed = dict(objects)
+                changed[flawed] = kernel.kernel_object(os.path.join(work, flawed), os.path.join(work, flawed, "defect_model.rs"), "defect", flawed)
+                linked(changed, "defect")
+            built = {"entries": [symbol for _, symbol in good], "defect": flawed, "build_warnings": warned}
+            for _, symbol in good:
+                rows[symbol]["lockstep"] = "built"
+    finally:
+        for source, text in pristine.items():
+            with open(os.path.join(tree, source), "w", encoding="utf-8", newline=NL) as handle:
+                handle.write(text)
+        with open(home_makefile, "w", encoding="utf-8", newline=NL) as handle:
+            handle.write(pristine_makefile)
+    entries = built.get("entries", [])
+    watches = [f"{at}:{param}:{size}" for at, symbol in enumerate(entries) for param, size in shapes[symbol]["watched"]]
+    described = {"name": name, "source": ", ".join(sorted({s for s, _ in functions})), "module": "vmlinux",
+                 "entries": entries, "defect": built.get("defect"), "watches": watches,
+                 "shapes": {symbol: shapes[symbol] for symbol in entries}, "workload": b["workload"],
+                 "build_warnings": built.get("build_warnings", 0), "asked": len(functions)}
+    with open(os.path.join(work, "batch.json"), "w", encoding="utf-8") as handle:
+        json.dump(described, handle, indent=1)
+    for symbol, row in rows.items():
+        with open(os.path.join(work, "rows", "row-" + symbol + ".json"), "w", encoding="utf-8") as handle:
+            json.dump(row, handle, indent=1)
+    print(json.dumps(described))
+
+
+def places(work, leg, vmlinux):
+    """The harness's options for one leg: the stretch of addresses that holds every function of
+    the batch in this kernel, and each function's entry, in the batch's order."""
+    with open(os.path.join(work, "batch.json"), encoding="utf-8") as handle:
+        b = json.load(handle)
+    found = symbols_of(vmlinux)
+    at = []
+    for symbol in b["entries"]:
+        if len(found.get(symbol, [])) != 1:
+            sys.exit(f"{leg}: {len(found.get(symbol, []))} functions named {symbol} in {vmlinux}")
+        at.append(found[symbol][0])
+    lo, hi = min(a for a, _, _ in at), max(a + size for a, size, _ in at)
+    inside = sum(1 for name, where in found.items() for a, _, _ in where if lo <= a < hi)
+    with open(os.path.join(work, leg + ".places.json"), "w", encoding="utf-8") as handle:
+        json.dump({"leg": leg, "span_bytes": hi - lo, "own_bytes": sum(size for _, size, _ in at),
+                   "functions_inside": inside, "entries": len(at)}, handle)
+    print("--unit %x:%x " % (lo, hi) + " ".join("--entry %x" % a for a, _, _ in at))
+
+
+def verdict(work, runs):
+    """The lane's own comparison of recorded calls, with what is particular to vmlinux said
+    before it."""
+    with open(os.path.join(work, "batch.json"), encoding="utf-8") as handle:
+        b = json.load(handle)
+    print(f"### {b['name']}: {len(b['entries'])} of {b['asked']} functions built into the kernel, from lifted models" + NL)
+    print("The kernel itself (vmlinux) was linked again with each function's lifted object in place of its original. "
+          "The modules, the root and the first program are the oracle's own, unchanged." + NL)
+    for leg in ("original", "model", "defect"):
+        path = os.path.join(work, leg + ".places.json")
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as handle:
+                p = json.load(handle)
+            print(f"- The {leg}'s kernel: the batch's functions are {p['own_bytes']} bytes in a stretch of {p['span_bytes']} bytes "
+                  f"that holds {p['functions_inside']} functions in all. The guest's clocks stand still inside that stretch.")
+    print(f"- Lines of the build's output that name a lifted object as a warning: {b['build_warnings']}.")
+
+    def record(leg):
+        path = os.path.join(runs, leg + ".record")
+        if not os.path.isfile(path):
+            return None
+        with open(path, "rb") as handle:
+            return handle.read()
+
+    same = record("original") is not None and record("original") == record("model")
+    print("- The whole machine's record (console, block requests, disk, how it stopped), shipped against model: "
+          + ("the same." if same else "not the same. Addresses in the kernel moved; the calls below are compared by value.") + NL)
+    sys.stdout.flush()
+    kernel.lockstep(work, runs)
+
+
+def main(argv):
+    if len(argv) == 3 and argv[1] == "names":
+        print(json.dumps([b["name"] for b in queue_of(argv[2])]))
+    elif len(argv) == 7 and argv[1] == "batch":
+        batch(*argv[2:7])
+    elif len(argv) == 5 and argv[1] == "places":
+        places(argv[2], argv[3], argv[4])
+    elif len(argv) == 4 and argv[1] == "verdict":
+        verdict(argv[2], argv[3])
+    else:
+        sys.exit("usage: builtin.py names QUEUE | batch QUEUE NAME TREE WORK REGISTER | places WORK LEG KERNEL | verdict WORK RUNS")
+
+
+if __name__ == "__main__":
+    main(sys.argv)

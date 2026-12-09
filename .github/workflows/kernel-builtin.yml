@@ -1,0 +1,307 @@
+name: Kernel built-in swap
+
+# The lane's functions that are built into the kernel itself. A batch of functions goes in by
+# name; each is lifted to a LexLean model by the lane, and the kernel (vmlinux) is linked again
+# with the lifted objects in place of the originals. That kernel is run beside the oracle's own
+# and every recorded call of every function is compared. A planted defect must be caught.
+#
+# Nothing lifted from the kernel's functions, and nothing built from them, leaves these jobs:
+# what is uploaded is names, hashes, counts, causes and verdicts, and what the machine recorded
+# of the calls made while it ran. Built kernels stay in this workflow's cache.
+run-name: "Kernel built-in swap · ${{ inputs.batches || 'all' }} · ${{ github.sha }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      batches:
+        description: "Batches of the queue (vv/kernel/builtin/queue.toml) to run, separated by spaces. Empty: all."
+        default: ""
+  push:
+    branches: ["lane/builtin-swap"]
+    paths:
+      - ".github/workflows/kernel-builtin.yml"
+      - "vv/kernel/kit/builtin.py"
+      - "vv/kernel/builtin/**"
+
+permissions:
+  contents: read
+  # The units workflow this one calls for the oracle asks which units already passed.
+  actions: read
+
+concurrency:
+  group: kernel-builtin-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEBIAN_SNAPSHOT: 20261201T000000Z
+  LEXLEAN_REPOSITORY: UOR-Foundation/LexLean
+  LEXLEAN_TAG: v0.4.6
+  LEXLEAN_BINARIES: lexlean-0.4.6-binaries.tar.gz
+  LEXLEAN_BINARIES_SHA256: 1d95d6c135ff3a992e036cb4fa9919bd556113c52f3c9e2fb1014fa6f1d18c16
+  LEXLEAN_BIN_SHA256: f3792df5f7c302742c4ee5ebb4104d40316afca645eb66da5a14859b9360c862
+  RUST_VERSION: "1.97.1"
+  LEAN_TOOLCHAIN: "leanprover/lean4:v4.32.2"
+
+jobs:
+  queue:
+    name: Which batches
+    runs-on: ubuntu-24.04
+    outputs:
+      batches: ${{ steps.which.outputs.batches }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: which
+        env:
+          ASKED: ${{ inputs.batches }}
+        run: |
+          set -eu
+          # A mistake in the tools or the workload costs a kernel link and a boot: find it here.
+          python3 -m py_compile vv/kernel/kit/builtin.py vv/kernel/lift/kernel.py vv/kernel/lift/lane.py vv/kernel/lift/lift.py
+          sh -n vv/kernel/kit/init
+          all=$(python3 vv/kernel/kit/builtin.py names vv/kernel/builtin/queue.toml)
+          if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps(os.environ["ASKED"].split()))'); fi
+          python3 - "$all" <<'PY'
+          import json, os, sys, tomllib
+          batches = {b["name"]: b for b in tomllib.load(open("vv/kernel/builtin/queue.toml", "rb"))["batch"]}
+          for name in json.loads(sys.argv[1]):
+              b = batches[name]
+              script = f"vv/kernel/builtin/{b['workload']}.script"
+              words = {line.split()[0] for line in open(script) if line.strip() and not line.startswith("#")}
+              assert words <= {"expect", "send", "halt", "stop", "hold", "probe"}, (script, words)
+              names = [f["symbol"] for f in b["functions"]]
+              assert len(names) == len(set(names)), "a function is named twice in " + name
+          PY
+          echo "batches=$all" | tee -a "$GITHUB_OUTPUT"
+
+  base:
+    name: The oracle
+    uses: ./.github/workflows/kernel-units.yml
+    with:
+      units: none
+
+  link:
+    name: Lift and link · ${{ matrix.batch }}
+    needs: [base, queue]
+    if: ${{ needs.queue.outputs.batches != '[]' }}
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        batch: ${{ fromJSON(needs.queue.outputs.batches) }}
+    steps:
+      - name: Debian's archive at one instant, and the toolchain
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd tar curl gh libc6-dev
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/cache/restore@v4
+        with:
+          path: linux
+          key: ${{ needs.base.outputs.tree_key }}
+          fail-on-cache-miss: true
+      - name: LexLean by name, Lean and Rust by version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p /tmp/lexlean && cd /tmp/lexlean
+          gh release download "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          tar -xzf "$LEXLEAN_BINARIES"
+          bin=$(find . -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          install -m 755 "$bin" /usr/local/bin/lexlean
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          curl -sSfL https://sh.rustup.rs -o rustup-init.sh
+          sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Each function through the lane, and the kernel linked with the lifted objects
+        run: |
+          set -eu
+          before=$(b3sum < linux/vmlinux | cut -d' ' -f1)
+          python3 repo/vv/kernel/kit/builtin.py batch repo/vv/kernel/builtin/queue.toml "${{ matrix.batch }}" linux work repo/vv/kernel/lift/register.tsv
+          # Content addresses of what was linked: the kernel before, and each kernel made here.
+          { echo "tree-vmlinux-before $before"; for built in work/unit-out/*.vmlinux; do [ -e "$built" ] && echo "$(basename "$built") $(b3sum < "$built" | cut -d' ' -f1)"; done; } | tee work/linked.addresses
+          # The kernel's release must not have changed: the oracle's modules load only on their own.
+          cat linux/include/config/kernel.release
+          for built in work/unit-out/*.vmlinux; do [ -e "$built" ] && zstd -q -19 -T0 --rm "$built"; done
+          ls -l work/unit-out || true
+          mkdir -p described && cp work/batch.json work/linked.addresses described/ && cp -r work/rows described/rows
+      # Names, hashes, counts, causes and verdicts. No model, no intermediate code, no object.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: described-${{ matrix.batch }}
+          path: described
+      # What was built stays in this workflow's cache: it is not published.
+      - uses: actions/cache/save@v4
+        with:
+          path: work/unit-out
+          key: builtin-${{ matrix.batch }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  legs:
+    name: Lockstep · ${{ matrix.batch }}
+    needs: [base, queue, link]
+    if: ${{ needs.queue.outputs.batches != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        batch: ${{ fromJSON(needs.queue.outputs.batches) }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: described-${{ matrix.batch }}
+          path: work
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: ${{ needs.base.outputs.oracle_key }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: work/unit-out
+          key: builtin-${{ matrix.batch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: builtin-${{ matrix.batch }}-${{ github.run_id }}-
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            root/disk.img.zst
+            root/packages.txt
+          key: ${{ needs.base.outputs.root_key }}
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: harness
+          path: target/release/examples
+      - name: The first program's shell, from Debian's snapshot
+        run: |
+          set -eu
+          docker run --rm -v "$PWD/busybox:/out" -e DEBIAN_SNAPSHOT debian:trixie-slim sh -euc '
+            rm -f /etc/apt/sources.list.d/*
+            echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+            apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update -q
+            cd /tmp && apt-get download -q busybox-static && dpkg-deb -x busybox-static_*.deb x
+            cp x/usr/bin/busybox /out/busybox || cp x/bin/busybox /out/busybox'
+      # The runs one after another in this job. The initrd, the modules and the disk are the
+      # oracle's own in every run: only the kernel differs.
+      - name: The shipped kernel twice, the kernel with the models, the planted defect
+        env:
+          NM: nm
+        run: |
+          set -eu
+          chmod +x target/release/examples/lockstep
+          ln -s out/oracle oracle
+          sudo apt-get install -y -q b3sum zstd > /dev/null
+          value() { python3 -c 'import json,sys; v=json.load(open("work/batch.json"))[sys.argv[1]]; print(" ".join(v) if isinstance(v, list) else v)' "$1"; }
+          workload=$(value workload)
+          watches=$(python3 -c 'import json; print(" ".join("--watch " + w for w in json.load(open("work/batch.json"))["watches"]))')
+          mkdir -p runs
+          if [ -z "$(value entries)" ]; then echo "no function of this batch reached the kernel: nothing to run"; exit 0; fi
+          zstd -q -d root/disk.img.zst -o pristine.img
+          # One initrd for every run.
+          mkdir -p initrd/bin initrd/m
+          cp busybox/busybox initrd/bin/busybox
+          install -m 755 vv/kernel/kit/init initrd/init
+          cp oracle/m/*.ko initrd/m/
+          cp oracle/.config initrd/m/config
+          sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+[.]ko' | sed -e 's/[.]ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
+          # No module is watched: what is watched is in the kernel from its first instruction.
+          echo none > initrd/m/watched
+          : > initrd/m/entries
+          find initrd -exec touch -h -d @0 {} +
+          sudo chown -R 0:0 initrd
+          (cd initrd && find . | LC_ALL=C sort | sudo cpio --quiet -o -H newc --reproducible) > initrd.cpio
+          initrd=$(b3sum < initrd.cpio | cut -d' ' -f1)
+          for run in baseline-1 baseline-2 model defect; do
+            echo "::group::$run"
+            case "$run" in
+              baseline-*) kernel=oracle/vmlinux; leg=original ;;
+              *) leg=$run; kernel="work/unit-out/$run.vmlinux"
+                 if [ -e "$kernel.zst" ]; then zstd -q -d "$kernel.zst" -o "$kernel"; fi ;;
+            esac
+            if [ ! -e "$kernel" ]; then echo "$run: not built"; echo "::endgroup::"; continue; fi
+            where=$(python3 vv/kernel/kit/builtin.py places work "$leg" "$kernel")
+            echo "$where"
+            { echo "kernel $(b3sum < "$kernel" | cut -d' ' -f1)"; echo "initrd $initrd"; echo "workload $(b3sum < "vv/kernel/builtin/$workload.script" | cut -d' ' -f1)"; } > "runs/$run.addresses"
+            cp pristine.img disk.img
+            budget=60000000000; if [ "$run" = defect ]; then budget=20000000000; fi
+            status=0
+            target/release/examples/lockstep --kernel "$kernel" --initrd initrd.cpio --disk disk.img --ram-mib 1024 --cmdline "console=ttyS0 root=/dev/vda rw rdinit=/init nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0 init_on_free=1 systemd.default_device_timeout_sec=600 systemd.default_timeout_start_sec=600" --budget "$budget" $where $watches --script "vv/kernel/builtin/$workload.script" --out "runs/$run" || status=$?
+            echo "$status" > "runs/$run.status"
+            { echo "console $(b3sum < "runs/$run.console" | cut -d' ' -f1)"; echo "calls $(b3sum < "runs/$run.calls" | cut -d' ' -f1)"; echo "record $(b3sum < "runs/$run.record" | cut -d' ' -f1)"; } >> "runs/$run.addresses" || true
+            grep -a -e 'UNIT-' -e 'Linux version' -e 'PARSED-' "runs/$run.console" | head -12 || true
+            tail -c 600 "runs/$run.console" || true
+            wc -l "runs/$run.calls" || true
+            cat "runs/$run.trace" || true
+            # The console and the block list are not needed for the verdict and are not kept.
+            rm -f "runs/$run.console" "runs/$run.blocks" "runs/$run.coverage"
+            echo "::endgroup::"
+            echo "$run: ended with $status"
+          done
+          # The shipped kernel is the original: a global function not folded into its callers
+          # is in it as the kernel's own build made it.
+          for ending in calls trace record status addresses; do [ -e "runs/baseline-1.$ending" ] && cp "runs/baseline-1.$ending" "runs/original.$ending"; done
+      - name: Where the runs part, by content address
+        if: always()
+        run: |
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import os
+          runs = ["baseline-1", "baseline-2", "model", "defect"]
+          stages, table = [], {run: {} for run in runs}
+          for run in runs:
+              if os.path.exists(f"runs/{run}.addresses"):
+                  for line in open(f"runs/{run}.addresses"):
+                      stage, address = line.split()
+                      table[run][stage] = address[:16]
+                      if stage not in stages:
+                          stages.append(stage)
+          print("### Content addresses by stage\n")
+          print("| Stage | " + " | ".join(runs) + " |")
+          print("|---|" + "---|" * len(runs))
+          for stage in stages:
+              print(f"| {stage} | " + " | ".join(f"`{table[run].get(stage, '-')}`" for run in runs) + " |")
+          print()
+          PY
+      - name: The kernel with the models beside the shipped kernel, and the lines for the register
+        run: |
+          set -eu
+          if [ ! -e runs/original.calls ]; then echo "nothing ran"; exit 0; fi
+          status=0
+          python3 vv/kernel/kit/builtin.py verdict work runs > lockstep.md || status=$?
+          cat lockstep.md | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 vv/kernel/lift/lane.py table work/rows/row-*.json | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "--- lines for the register (vv/kernel/lift/register.tsv)"
+          python3 vv/kernel/lift/kernel.py register work/rows/row-*.json | tee register-lines.tsv
+          exit "$status"
+      # Verdicts, names, hashes and counts, and what the machine recorded of the calls it made.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: register-${{ matrix.batch }}
+          if-no-files-found: ignore
+          path: |
+            register-lines.tsv
+            lockstep.md
+            work/rows
+            work/*.places.json
+            runs/*.trace
+            runs/*.record
+            runs/*.status
+            runs/*.addresses

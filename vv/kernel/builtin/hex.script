@@ -1,0 +1,11 @@
+# Boot the distribution on the kernel under test, make the kernel read hexadecimal text, power off.
+# A list of processors written as text is read a digit at a time by the function under test.
+# Some of what is written is refused (no such processor, or not a digit): the digits are read first.
+# A marker is typed as PARSED-""done so that the terminal's echo of the line is not the marker.
+expect login:
+send root
+expect :~#
+send for v in 1 3 5 7 9 b d f A C E 02 46 8a ce 0f F0 g z 1,1 ffffffff 00000001 deadBEEF; do echo $v > /proc/irq/default_smp_affinity; echo $v > /sys/class/net/lo/queues/rx-0/rps_cpus; done 2> /dev/null; echo 1 > /proc/irq/default_smp_affinity; cat /proc/irq/default_smp_affinity; echo PARSED-""done
+expect PARSED-done
+send poweroff
+halt

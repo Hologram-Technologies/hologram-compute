@@ -1,0 +1,11 @@
+# Functions built into the kernel itself (vmlinux), by name, for the lane. A batch is one link of
+# the kernel: every function of the batch comes from its lifted model in that one kernel.
+# Each function is named with the source file that defines it. No line here is kernel code.
+# `workload` names the script beside this file whose commands make the kernel call them.
+
+[[batch]]
+name = "hex-to-bin"
+workload = "hex"
+functions = [
+  { source = "lib/hexdump.c", symbol = "hex_to_bin" },
+]
