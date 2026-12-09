@@ -661,7 +661,8 @@ def register(paths):
 def recorded(folder, wanted):
     """The recording job's count: for each function, the calls the machine says it recorded
     and the lines read here by position. They must be the same number, and the exercise must
-    have run to its end. `wanted` is NAME:WATCHES for each function."""
+    have run to its end. `wanted` is NAME:WATCHES[:LIMIT] for each function; with LIMIT, calls whose
+    third argument (a length) is above it are counted apart: the fixed window does not hold them."""
     places = {}
     with open(os.path.join(folder, "symbols.tsv"), encoding="utf-8") as handle:
         for line in handle:
@@ -673,8 +674,9 @@ def recorded(folder, wanted):
     print("|---|---|---|---|---|---|---|")
     bad = False
     for item in wanted:
-        name, watches = item.split(":")
-        watches = int(watches)
+        fields = item.split(":")
+        name, watches = fields[0], int(fields[1])
+        limit = int(fields[2]) if len(fields) > 2 else None
         where, address, note = (places.get(name) or ["-", "not run", "-"])[:3]
 
         def said(ending):
@@ -695,7 +697,7 @@ def recorded(folder, wanted):
             if len(words) == 2 and words[0] == "unit-calls":
                 counted = int(words[1])
         ended = (said(".status") or "").strip() == "0" and (said(".ended") or "0").strip() not in ("", "0")
-        lines = read = 0
+        lines = read = longer = 0
         for line in calls.split(NL):
             line = line.rstrip(chr(13))
             if not line:
@@ -706,9 +708,13 @@ def recorded(folder, wanted):
             if good and watches:
                 good = words[6] == "e0" and len(words[7].split(",")) == 6 and all(">" in word for word in words[8:])
             read += 1 if good else 0
+            if good and limit is not None and int(words[3], 16) > limit:
+                longer += 1
         whole = counted is not None and counted == lines == read
         bad = bad or not whole or not ended
         full = " The probe holds 65,536 calls at most: there may have been more." if counted == 65536 else ""
+        if limit is not None:
+            full += f" {longer} of the calls have a length above {limit}, which the fixed window does not hold: {read - longer} can be compared."
         print(f"| `{name}` | {where} | `{address}` | {'yes' if ended else 'NO'} | {counted if counted is not None else 'not said'} | {read} of {lines} | "
               f"{note}.{'' if whole else ' COUNTS DIFFER.'}{' The workload does not reach it.' if whole and lines == 0 else ''}{full} |")
     print(NL + "- A function with no calls was watched for the whole exercise and never entered: the workload does not reach it.")
