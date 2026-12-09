@@ -839,6 +839,20 @@ tiles_buffer_bytes {held}",
                 pick(&mut cost, 0.5),
                 pick(&mut cost, 0.95),
             );
+            // With no app the keys went to the desktop, which may have opened a search box for
+            // them (Plasma does): Escape closes it, so its blinking cursor is not left on a
+            // screen that is slept next and keeps every later wake from settling.
+            if a.get("app").is_none() {
+                for down in [true, false] {
+                    m.send_input(Input::Key { code: 1, down });
+                }
+                settle(
+                    m,
+                    &mut canvas,
+                    Duration::from_secs(1),
+                    Duration::from_secs(5),
+                );
+            }
             // The canvas missed those looks: take the screen whole again.
             canvas.apply(&m.look(true));
 
