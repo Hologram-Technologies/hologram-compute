@@ -15,5 +15,6 @@ Each package's `src/lib.rs` is carried here unedited, as one module per root (`s
 | `hv_screen` | whether a screen size is one the machine offers | rust-core |
 | `hv_input` | whether a key, pointer or wheel event is one the machine delivers | rust-core |
 | `hv_forward` | whether a guest port may be forwarded to a host port | rust-core |
+| `hv_gpu` | whether a guest draws with the computer's GPU or in software | rust-core |
 
 Each module's entry point is `run`.

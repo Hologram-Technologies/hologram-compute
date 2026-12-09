@@ -208,6 +208,16 @@ pub fn screen(width: u32, height: u32) -> bool {
     hologram_hv_policy::hv_screen::run(u64::from(width), u64::from(height))
 }
 
+/// `hvGpu`: whether a guest shown in `window` draws with the computer's GPU. It does exactly
+/// when the window is Hologram's own, the computer has a GPU (`gpu`), and the engine's renderer
+/// started (`renderer`); otherwise it draws in software. Proved: a GPU that is present with a
+/// renderer that started is always used (`gpuAlwaysUsed`), and never without all three
+/// (`gpuNeedsAll`).
+#[must_use]
+pub fn gpu(window: Window, gpu: bool, renderer: bool) -> bool {
+    hologram_hv_policy::hv_gpu::run(window.word(), u64::from(gpu), u64::from(renderer)) == 1
+}
+
 /// `hvInput`: whether the machine delivers this event. `kind` is 0 for a key (`a` its evdev
 /// code, `b` up or down), 1 for a pointer position (`a`, `b` in 0..=32767), 2 for a pointer
 /// button, 3 for the wheel (`a`, `b` the sizes of the horizontal and vertical steps).
@@ -409,6 +419,19 @@ mod tests {
                 Err(Refusal::Private),
                 "{p}"
             );
+        }
+    }
+
+    /// The GPU is used exactly when the window is ours, a GPU is present and the renderer started.
+    #[test]
+    fn a_guest_draws_with_the_gpu_only_when_all_three_hold() {
+        for window in [Window::Own, Window::Other] {
+            for present in [false, true] {
+                for renderer in [false, true] {
+                    let want = window == Window::Own && present && renderer;
+                    assert_eq!(gpu(window, present, renderer), want);
+                }
+            }
         }
     }
 }

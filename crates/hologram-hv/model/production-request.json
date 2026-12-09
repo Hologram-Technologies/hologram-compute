@@ -68,6 +68,19 @@
     },
     {
       "package": {
+        "name": "hv_gpu",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Policy.hvGpu",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
         "name": "hv_grant",
         "version": "2.0.0"
       },
