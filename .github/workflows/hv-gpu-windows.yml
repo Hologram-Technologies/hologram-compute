@@ -1,0 +1,43 @@
+# A proof, not a product step: does the renderer that could carry a guest's GPU commands on
+# Windows hosts (gfxstream, reached through rutabaga_gfx as on Linux virglrenderer is) build on a
+# hosted Windows runner at all, and what does it produce? Nothing here is used by hologram-hv yet.
+#
+# gfxstream is taken at the tip of its main branch and the commit is printed: a proof may float,
+# anything that ships must pin. Its README gives CMake with the ClangCL toolset as the Windows way.
+name: hv-gpu-windows
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [hv/gpu-windows-proof]
+    paths: [.github/workflows/hv-gpu-windows.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  gfxstream:
+    name: gfxstream builds on Windows
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Source
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://github.com/google/gfxstream
+          git -C gfxstream rev-parse HEAD
+          Get-ChildItem gfxstream | Select-Object Name
+      - name: Configure
+        shell: pwsh
+        run: cmake -S gfxstream -B build -A x64 -T ClangCL
+      - name: Build the backend
+        shell: pwsh
+        run: cmake --build build --target gfxstream_backend --config Release --parallel
+      - name: What it made
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path build) {
+            Get-ChildItem -Recurse build -Include gfxstream_backend*.dll, gfxstream_backend*.lib, libgfxstream_backend* |
+              Select-Object FullName, Length
+          }
