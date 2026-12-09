@@ -62,11 +62,16 @@ pub fn ram_parts(mem: u64) -> Vec<(u64, u64, u64)> {
 /// when any of them is not RAM (past its end, or in the gap under 4 GiB).
 #[must_use]
 pub fn ram_offset(mem: u64, gpa: u64, n: u64) -> Option<u64> {
+    // Asked on every read and write of guest memory, so nothing is allocated here.
     let end = gpa.checked_add(n)?;
-    ram_parts(mem)
-        .into_iter()
-        .find(|&(at, _, len)| gpa >= at && end <= at + len)
-        .map(|(at, place, _)| gpa - at + place)
+    let low = mem.min(LOW_RAM);
+    if end <= low {
+        Some(gpa)
+    } else if gpa >= HIGH_RAM && end - HIGH_RAM <= mem - low {
+        Some(gpa - HIGH_RAM + low)
+    } else {
+        None
+    }
 }
 
 /// The first virtio-mmio window; each device has [`MMIO_SIZE`] bytes after the one before.
@@ -174,5 +179,32 @@ mod ram_tests {
         assert_eq!(ram_offset(mem, LOW_RAM - 4, 8), None);
         assert_eq!(ram_offset(mem, last + 1, 8), None);
         assert_eq!(ram_offset(mem, u64::MAX, 2), None);
+    }
+
+    #[test]
+    fn a_place_agrees_with_the_parts() {
+        // The same answer as looking the address up in the parts, at and around every edge.
+        for mem in [1u64 << 30, LOW_RAM, LOW_RAM + PAGE, 8 << 30, MAX_RAM] {
+            let parts = ram_parts(mem);
+            let edges = [0, PAGE, LOW_RAM, MMIO_BASE, HIGH_RAM, HIGH_RAM + mem];
+            for edge in edges {
+                for gpa in [
+                    edge.saturating_sub(8),
+                    edge.saturating_sub(4),
+                    edge,
+                    edge + 4,
+                ] {
+                    let by_parts = parts
+                        .iter()
+                        .find(|&&(at, _, len)| gpa >= at && gpa + 8 <= at + len)
+                        .map(|&(at, place, _)| gpa - at + place);
+                    assert_eq!(
+                        ram_offset(mem, gpa, 8),
+                        by_parts,
+                        "mem {mem:#x} gpa {gpa:#x}"
+                    );
+                }
+            }
+        }
     }
 }
