@@ -14,13 +14,13 @@ on:
     inputs:
       batches:
         description: "Batches of the queue (vv/kernel/lift/queue.toml) to run, separated by spaces. Empty: all. The word census: the lifter alone over every compiled C function of the kernel. The word tested: everything that lifts, through LexLean and beside its original."
+        default: ""
       bundle:
         description: "tested: functions a LexLean project."
         default: "40"
       limit:
         description: "tested: take only this many functions (0: all)."
         default: "0"
-        default: ""
   push:
     branches: ["lane/**"]
     paths:
