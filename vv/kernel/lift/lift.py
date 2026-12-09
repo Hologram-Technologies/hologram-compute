@@ -327,7 +327,7 @@ class Helpers:
             highs = "(sum (sum (right x %s) (right y %s)) (right %s %s))" % (A(32), A(32), lows, A(32))
             return define("add64", [x, y], xor("(left %s %s)" % (low(highs), A(32)), low(lows)))
         if re.fullmatch(r"mul\d+", name):
-            return define(name, [x, y], cut(unwrap("(prim checked_mul x y : (Option UInt64))", "x"), int(name[3:])))
+            return define(name, [x, y], cut(unwrap("(prim checked_multiply x y : (Option UInt64))", "x"), int(name[3:])))
         if name == "ashr":
             # x shifted right by `by`; where its sign bit is set the vacated bits are filled.
             return define("ashr", [x, "by : UInt32", "sign : UInt64", "fill : UInt64"],
@@ -1375,8 +1375,19 @@ def mutate(model_path, which):
         for constant in re.finditer(r"\((\d+) : UInt64\)", found.group(2)):
             spots.append((found.start(2) + constant.start(1), found.start(2) + constant.end(1), found.group(1)))
     if not spots:
-        print("no constant to change")
-        return 3
+        # A function with no constant: one of its bit operations becomes another.
+        swaps = {"bit_xor": "bit_or", "bit_and": "bit_or", "bit_or": "bit_and"}
+        for found in re.finditer(r"  name: (b\w+s\d+),\n.*?\n  body: (.*?),\n  axioms", text, re.S):
+            for op in re.finditer(r"prim (bit_xor|bit_and|bit_or) ", found.group(2)):
+                spots.append((found.start(2) + op.start(1), found.start(2) + op.end(1), found.group(1)))
+        if not spots:
+            print("no constant to change")
+            return 3
+        start, end, stage = spots[which % len(spots)]
+        with open(model_path, "w", encoding="utf-8", newline=NL) as handle:
+            handle.write(text[:start] + swaps[text[start:end]] + text[end:])
+        print(f"the planted defect: in {stage}, {text[start:end]} becomes {swaps[text[start:end]]}")
+        return 0
     start, end, stage = spots[which % len(spots)]
     value = int(text[start:end])
     with open(model_path, "w", encoding="utf-8", newline=NL) as handle:

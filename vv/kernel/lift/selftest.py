@@ -63,7 +63,7 @@ class Model:
                 return a[0] < a[1]
             if op == "checked_add":
                 return a[0] + a[1] if a[0] + a[1] <= M64 else None
-            if op == "checked_mul":
+            if op == "checked_multiply":
                 return a[0] * a[1] if a[0] * a[1] <= M64 else None
             # A shift by the width or more has no answer; a shift left drops what leaves the top.
             if op == "shift_right":
