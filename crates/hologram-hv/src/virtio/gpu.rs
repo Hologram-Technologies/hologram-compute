@@ -289,8 +289,9 @@ struct Shared {
     /// With the renderer: nanoseconds spent waiting for it to finish what a guest fenced,
     /// nanoseconds spent reading what it drew back for the screen, the bytes read back, and
     /// nanoseconds spent obeying the guest's control commands in all (the read-back among
-    /// them, the fence waits not).
-    gpu_work: (u64, u64, u64, u64),
+    /// them, the fence waits not). Then, of the guest's frames: nanoseconds from a frame's
+    /// first control command to its flush answered, and the control commands counted.
+    gpu_work: (u64, u64, u64, u64, u64, u64),
 }
 
 impl Shared {
@@ -385,10 +386,12 @@ impl Display {
     /// finish what the guest fenced, nanoseconds spent reading what it drew back for the screen,
     /// the bytes read back, and nanoseconds spent obeying the guest's control commands in all
     /// (the read-back among them, the fence waits not). All zero for a guest that draws in
-    /// software. For measuring.
+    /// software. Then, of the guest's frames: nanoseconds from a frame's first control command
+    /// to its flush answered (the rest of a frame's time the guest spent away from the device),
+    /// and the control commands counted. For measuring.
     #[must_use]
-    pub fn gpu_work(&self) -> (u64, u64, u64, u64) {
-        self.0 .0.lock().map_or((0, 0, 0, 0), |s| s.gpu_work)
+    pub fn gpu_work(&self) -> (u64, u64, u64, u64, u64, u64) {
+        self.0 .0.lock().map_or((0, 0, 0, 0, 0, 0), |s| s.gpu_work)
     }
 
     /// How many pixels the guest has flushed to the screen since the machine started, and how

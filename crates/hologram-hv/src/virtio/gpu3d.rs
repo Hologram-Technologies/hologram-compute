@@ -338,6 +338,8 @@ struct Inner {
     capsets: Vec<Capset>,
     /// How many commands that can change what a resource holds have been obeyed.
     drawn: u64,
+    /// When the frame the guest is drawing sent its first control command.
+    frame_began: Option<Instant>,
 }
 
 impl Inner {
@@ -354,6 +356,7 @@ impl Inner {
             contexts: BTreeSet::new(),
             capsets,
             drawn: 0,
+            frame_began: None,
         }
     }
 
@@ -666,6 +669,10 @@ impl Inner {
                 let before = s.frames;
                 let n = if q == 0 {
                     let began = Instant::now();
+                    if self.frame_began.is_none() {
+                        self.frame_began = Some(began);
+                    }
+                    s.gpu_work.5 += 1;
                     let (ty, data) = self
                         .control(&mut s, mem, &req)
                         .unwrap_or((RESP_ERR_INVALID_PARAMETER, Vec::new()));
@@ -698,6 +705,10 @@ impl Inner {
             let _ = queue.put(mem, c.head, n);
             used = true;
             if shown {
+                // The frame is the guest's again: what it took from its first command to here.
+                if let (Some(began), Ok(mut s)) = (self.frame_began.take(), host.0 .0.lock()) {
+                    s.gpu_work.4 += began.elapsed().as_nanos() as u64;
+                }
                 host.0 .1.notify_all();
             }
         }

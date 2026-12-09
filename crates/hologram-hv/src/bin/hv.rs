@@ -545,14 +545,16 @@ mod screen {
         );
         if d.gpu() {
             // With the renderer: what a frame cost the host, apart from what a look costs.
-            let (wait, back, bytes, obey) = d.gpu_work();
+            let (wait, back, bytes, obey, span, count) = d.gpu_work();
             let n = (frames - first.frames).max(1) as f64;
             println!(
-                "{name}_gpu_fence_wait_ms_per_frame {:.3}\n{name}_gpu_read_back_ms_per_frame {:.3}\n{name}_gpu_read_back_bytes_per_frame {:.0}\n{name}_gpu_commands_ms_per_frame {:.3}",
+                "{name}_gpu_fence_wait_ms_per_frame {:.3}\n{name}_gpu_read_back_ms_per_frame {:.3}\n{name}_gpu_read_back_bytes_per_frame {:.0}\n{name}_gpu_commands_ms_per_frame {:.3}\n{name}_gpu_first_command_to_flush_ms_per_frame {:.3}\n{name}_gpu_commands_per_frame {:.1}",
                 (wait - gpu0.0) as f64 / 1e6 / n,
                 (back - gpu0.1) as f64 / 1e6 / n,
                 (bytes - gpu0.2) as f64 / n,
                 (obey - gpu0.3) as f64 / 1e6 / n,
+                (span - gpu0.4) as f64 / 1e6 / n,
+                (count - gpu0.5) as f64 / n,
             );
         }
     }
