@@ -209,7 +209,9 @@ jobs:
           if grep -q "SMALLEST-SHELL-ANSWER" nodisk.log; then echo "the check passed without a disk"; exit 1; fi
           grep -q "SMALLEST-NO-DISK" nodisk.log
           echo "no disk, no answer, as planted"
+      # Counted even when a boot above failed: the count is of what was built.
       - name: Census
+        if: ${{ !cancelled() }}
         run: |
           set -eu
           : > order
@@ -218,6 +220,7 @@ jobs:
           { echo; echo "## The census on the smallest configuration ($LEG)"; echo; cat census.md; } >> "$GITHUB_STEP_SUMMARY"
           wc -l register.tsv
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: census-smallest-${{ matrix.leg }}
           path: census.md
