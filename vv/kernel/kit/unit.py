@@ -227,8 +227,8 @@ VECTORS = """//! Is every call a lockstep run recorded what the unit's model ans
 //! value it was given (`rdi`), where the bytes were, how many (`rdx`), the
 //! bytes, and what it returned. This program gives each call's value and bytes
 //! to the projected model, the same code the unit is built from, and compares.
-//! It prints how many calls agree and exits 1 if any does not, or if a call's
-//! bytes were not all recorded. A run with no call to judge proves nothing:
+//! It prints how many calls were recorded and how many compared, exits 1 if any
+//! differs, and 3 if a call's bytes were not all recorded (so none is passed over). A run with no call to judge proves nothing:
 //! that exits 2, so it is never taken for agreement or for a defect seen.
 //!
 //! usage: vectors RUN.calls
@@ -297,11 +297,18 @@ fn main() {
         distinct.insert((value, bytes));
     }
     println!(
-        "{path}: {agree} calls agree with the model, {differ} differ, {unrecorded} not recorded whole; {} distinct inputs",
+        "{path}: {} calls recorded, {} compared; {agree} calls agree with the model, {differ} differ, {unrecorded} not recorded whole; {} distinct inputs",
+        text.lines().count(),
+        agree + differ,
         distinct.len()
     );
-    if differ != 0 || unrecorded != 0 {
+    if differ != 0 {
         std::process::exit(1);
+    }
+    // Every recorded call must be compared. One passed over is not agreement, and it is not
+    // a defect seen either: its own exit code.
+    if unrecorded != 0 {
+        std::process::exit(3);
     }
     if agree == 0 {
         println!("{path}: no call was recorded, so nothing was decided");
