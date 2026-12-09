@@ -13,7 +13,7 @@ on:
     branches: [main]
 
 jobs:
-  off:
+  stays-off:
     name: gpu3d is off everywhere but its own test
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -25,7 +25,12 @@ jobs:
         run: cargo metadata --format-version 1 --no-deps | python3 scripts/gpu3d-off.py
       - name: The check itself fails when it should
         run: |
-          # The same question asked of a copy in which the feature is a default: it must say no.
-          cargo metadata --format-version 1 --no-deps \
-            | python3 -c 'import json,sys; m=json.load(sys.stdin); [p["features"].__setitem__("default", ["gpu3d"]) for p in m["packages"] if p["name"]=="hologram-hv"]; json.dump(m, sys.stdout)' \
-            | python3 scripts/gpu3d-off.py && { echo "::error::the check passed a default that turns gpu3d on"; exit 1; } || true
+          # The same question asked of a copy in which the feature is a default: it must say no,
+          # and say where.
+          set +e
+          cargo metadata --format-version 1 --no-deps             | python3 -c 'import json,sys; m=json.load(sys.stdin); [p["features"].__setitem__("default", ["gpu3d"]) for p in m["packages"] if p["name"]=="hologram-hv"]; json.dump(m, sys.stdout)'             | python3 scripts/gpu3d-off.py > planted.txt
+          said=$?
+          set -e
+          sed 's/^::error:://' planted.txt
+          test "$said" -eq 1
+          grep -q "reached from its default features" planted.txt

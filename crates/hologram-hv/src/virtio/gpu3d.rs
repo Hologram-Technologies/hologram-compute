@@ -208,7 +208,7 @@ fn room(taken: u64, asked: u64, limit: u64) -> bool {
 /// What a guest's resources in the renderer are counted as now: the 3D ones it holds and the
 /// plain pixel ones the renderer was also told of. Summed from what is held, so it falls when
 /// a resource is given up.
-fn taken(held: &BTreeMap<u32, Held>, twins: &BTreeSet<u32>, s: &Shared) -> u64 {
+fn taken_now(held: &BTreeMap<u32, Held>, twins: &BTreeSet<u32>, s: &Shared) -> u64 {
     let plain = twins.iter().filter_map(|id| s.resources.get(id));
     held.values().map(|h| h.bytes).sum::<u64>()
         + plain
@@ -572,7 +572,7 @@ impl Inner {
                 let Some(bytes) = counted(&c) else {
                     return Some(bad_parameter);
                 };
-                if !room(taken(&self.held, &self.twins, s), bytes, self.max_held) {
+                if !room(taken_now(&self.held, &self.twins, s), bytes, self.max_held) {
                     return Some((RESP_ERR_OUT_OF_MEMORY, Vec::new()));
                 }
                 if rutabaga.resource_create_3d(id, c).is_err() {
@@ -651,7 +651,7 @@ impl Inner {
                 };
                 // Past what the guest may take, it stays the software device's alone.
                 let fits = counted(&c)
-                    .is_some_and(|n| room(taken(&self.held, &self.twins, s), n, self.max_held));
+                    .is_some_and(|n| room(taken_now(&self.held, &self.twins, s), n, self.max_held));
                 if answer.0 == RESP_OK_NODATA
                     && fits
                     && !self.held.contains_key(&id)
