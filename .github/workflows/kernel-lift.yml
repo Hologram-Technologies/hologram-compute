@@ -558,6 +558,8 @@ jobs:
     if: ${{ needs.queue.outputs.record == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 340
+    env:
+      LIMIT: ${{ inputs.limit }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/cache/restore@v4
@@ -590,6 +592,15 @@ jobs:
           set -eu
           chmod +x target/release/examples/lockstep
           ln -s out/oracle oracle
+          # A control first: a built-in function every boot enters. If the watch sees none of
+          # its calls, a zero for the others would mean nothing, and the job stops here.
+          sh vv/kernel/lift/record.sh ext4-dirhash "kobject_init vmlinux -"
+          seen=$(sed -n 's/^unit-calls //p' recorded/kobject_init.trace)
+          echo "control kobject_init: $seen calls seen"
+          echo "$seen" > control.count
+          [ "${seen:-0}" -gt 0 ]
+          cp recorded/symbols.tsv control.tsv
+          if [ "${LIMIT:-0}" = 1 ]; then exit 0; fi
           sh vv/kernel/lift/record.sh ext4-dirhash \
             "ext4_getfsmap_dev_compare ext4 0:16,1:16" \
             "chksum_final crc32c-cryptoapi 0:16,1:16" \
@@ -601,10 +612,13 @@ jobs:
             "zstd_is_error vmlinux -" \
             "kobj_attr_show vmlinux 1:24" \
             "zlib_deflate_workspacesize vmlinux -"
+          cat control.tsv >> recorded/symbols.tsv
       - name: Calls recorded and lines read, which must be the same number
         run: |
           set -eu
           status=0
+          echo "Control: the watch saw $(cat control.count) calls of kobject_init, a built-in function, placed the same way." >> "$GITHUB_STEP_SUMMARY"
+          if [ "${LIMIT:-0}" = 1 ]; then exit 0; fi
           python3 vv/kernel/lift/kernel.py recorded recorded ext4_getfsmap_dev_compare:2 chksum_final:2 HUF_selectDecoder:0 dim_turn:1 hex2bin:2:16 fscache_hash:1:16 siphash_2u64:1 zstd_is_error:0 kobj_attr_show:1 zlib_deflate_workspacesize:0 > recorded.md || status=$?
           cat recorded.md >> "$GITHUB_STEP_SUMMARY"; cat recorded.md
           cat recorded/symbols.tsv
