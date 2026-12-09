@@ -254,7 +254,7 @@ jobs:
             cp pristine.img disk.img
             budget=60000000000; if [ "$run" = defect ]; then budget=20000000000; fi
             status=0
-            target/release/examples/lockstep --kernel "$kernel" --initrd initrd.cpio --disk disk.img --ram-mib 1024 --cmdline "console=ttyS0 root=/dev/vda rw rdinit=/init nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0 init_on_free=1 systemd.default_device_timeout_sec=600 systemd.default_timeout_start_sec=600" --budget "$budget" $where $watches --script "vv/kernel/builtin/$workload.script" --out "runs/$run" || status=$?
+            target/release/examples/lockstep --kernel "$kernel" --initrd initrd.cpio --disk disk.img --ram-mib 1024 --cmdline "console=ttyS0 root=/dev/vda rw rdinit=/init nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0 init_on_free=1 systemd.default_device_timeout_sec=600 systemd.default_timeout_start_sec=600" --budget "$budget" $where --script "vv/kernel/builtin/$workload.script" --out "runs/$run" || status=$?
             echo "$status" > "runs/$run.status"
             { echo "console $(b3sum < "runs/$run.console" | cut -d' ' -f1)"; echo "calls $(b3sum < "runs/$run.calls" | cut -d' ' -f1)"; echo "record $(b3sum < "runs/$run.record" | cut -d' ' -f1)"; } >> "runs/$run.addresses" || true
             grep -a -e 'UNIT-' -e 'Linux version' -e 'PARSED-' "runs/$run.console" | head -12 || true

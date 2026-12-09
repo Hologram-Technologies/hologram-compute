@@ -61,6 +61,33 @@ def symbols_of(vmlinux):
     return found
 
 
+def times_defined(text, symbol):
+    """How many times a source file writes out a function of this name. A file may hold two
+    bodies under two conditions of the build; the lane's reader of sources sees one of them."""
+    lines, count = text.split(NL), 0
+    for at, line in enumerate(lines):
+        if line != "{":
+            continue
+        head = at - 1
+        while head > 0 and lines[head][:1] in (" ", chr(9)):
+            head -= 1
+        named = re.search(r"(\w+)\s*\(", lines[head])
+        count += 1 if named and named.group(1) == symbol else 0
+    return count
+
+
+def together(text, symbols):
+    """The source with each of these functions kept out of its callers and put in a section of
+    its own name, as a lifted object's function is. The linker gathers such sections in one
+    place, so the batch's originals lie close together, as its models do, and one stretch of
+    addresses holds them. The function's own code is not changed."""
+    lines, found = kernel.heads(text)
+    for symbol in symbols:
+        head = found[symbol][0]
+        lines[head] = 'noinline __section(".text.%s") ' % symbol + kernel.plain(lines[head])
+    return NL.join(lines)
+
+
 def shape(module_ll, symbol):
     """What a call of the function is recorded with: its numbers, the memory at each pointer
     argument by the extent the function reads and writes there, and its result's width."""
@@ -136,6 +163,12 @@ def batch(queue, name, tree, work, register):
                 places = shipped.get(symbol, [])
                 if symbol not in found:
                     row["causes"] = {"not-in-the-source": 1}
+                elif re.search(r"\b__(init|exit|cold|section|noinstr|cpuidle|sched|lockfunc|kprobes)\b|\bnoinstr\b",
+                               " ".join(kernel.heads(pristine[source])[0][found[symbol][0]:found[symbol][1]])):
+                    row["causes"] = {"placed-in-a-section-by-its-source": 1}
+                elif times_defined(pristine[source], symbol) != 1:
+                    # Taking one body out would leave the other, and the kernel would have two.
+                    row["causes"] = {"written-out-more-than-once-in-the-source": 1}
                 elif len(places) != 1 or not places[0][2]:
                     # A name the kernel has twice, or one kept to its file, or one folded into
                     # its callers: there is no one shipped function to compare with.
@@ -169,7 +202,7 @@ def batch(queue, name, tree, work, register):
                     taken.setdefault(source, []).append(symbol)
                 for source, symbols in taken.items():
                     with open(os.path.join(tree, source), "w", encoding="utf-8", newline=NL) as handle:
-                        handle.write(kernel.variant(pristine[source], symbols, "taken" if chosen else "out-of-line"))
+                        handle.write(kernel.variant(pristine[source], symbols, "taken") if chosen else together(pristine[source], symbols))
                 added = pristine_makefile.rstrip(NL) + NL
                 for _, symbol in good if chosen else []:
                     name_ = ident(symbol)
@@ -203,6 +236,10 @@ def batch(queue, name, tree, work, register):
                         raise RuntimeError(f"{label}: the linked kernel has {len(places)} functions named {symbol}")
                     if label == "model":
                         rows[symbol]["linked_bytes"] = places[0][1]
+                at = [now[symbol][0] for _, symbol in good]
+                low, high = min(a for a, _, _ in at), max(a + size for a, size, _ in at)
+                inside = sum(1 for where in now.values() for a, _, _ in where if low <= a < high)
+                print(f"{label}: the batch's {len(at)} functions lie in a stretch of {high - low} bytes that holds {inside} functions in all", flush=True)
                 if label == "model":
                     # The kernel was compiled again for this link. What else changed: every
                     # function whose length is not the shipped kernel's, or that came or went.
@@ -255,7 +292,10 @@ def places(work, leg, vmlinux):
         b = json.load(handle)
     found = symbols_of(vmlinux)
     at = []
-    for symbol in b["entries"]:
+    # In the shipped kernel the batch's functions are scattered over the whole kernel, and the
+    # recorder watches one stretch: there only the first function is watched.
+    watched = b["entries"][:1] if leg == "shipped" else b["entries"]
+    for symbol in watched:
         if len(found.get(symbol, [])) != 1:
             sys.exit(f"{leg}: {len(found.get(symbol, []))} functions named {symbol} in {vmlinux}")
         at.append(found[symbol][0])
@@ -264,7 +304,8 @@ def places(work, leg, vmlinux):
     with open(os.path.join(work, leg + ".places.json"), "w", encoding="utf-8") as handle:
         json.dump({"leg": leg, "span_bytes": hi - lo, "own_bytes": sum(size for _, size, _ in at),
                    "functions_inside": inside, "entries": len(at)}, handle)
-    print("--unit %x:%x " % (lo, hi) + " ".join("--entry %x" % a for a, _, _ in at))
+    watches = [w for w in b["watches"] if int(w.split(":")[0]) < len(at)]
+    print("--unit %x:%x " % (lo, hi) + " ".join("--entry %x" % a for a, _, _ in at) + "".join(" --watch " + w for w in watches))
 
 
 def verdict(work, runs):
@@ -323,9 +364,11 @@ def verdict(work, runs):
         print(f"- {leg}: {lines} lines recorded, {calls} read as calls of the batch.")
         if lines != calls or not calls:
             failures.append(f"{leg}: {lines} lines recorded but {calls} read as calls")
+        if leg != "baseline-1":
+            print("  " + ", ".join(f"`{s}` {len(found[s])}" for s in entries))
         read[leg] = found
     if "baseline-1" in read and "original" in read:
-        for symbol in entries:
+        for symbol in entries[:1]:
             known = set(read["original"][symbol])
             shipped_calls = read["baseline-1"][symbol]
             absent = sum(1 for call in shipped_calls if call not in known)
