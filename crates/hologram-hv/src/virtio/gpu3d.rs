@@ -340,6 +340,8 @@ struct Inner {
     drawn: u64,
     /// When the frame the guest is drawing sent its first control command.
     frame_began: Option<Instant>,
+    /// When the last control command was taken up.
+    last_command: Option<Instant>,
 }
 
 impl Inner {
@@ -357,6 +359,7 @@ impl Inner {
             capsets,
             drawn: 0,
             frame_began: None,
+            last_command: None,
         }
     }
 
@@ -669,9 +672,15 @@ impl Inner {
                 let before = s.frames;
                 let n = if q == 0 {
                     let began = Instant::now();
-                    if self.frame_began.is_none() {
+                    // A command a quarter of a second after the last begins a frame anew: one
+                    // left unflushed before a pause must not lend the pause to the next frame.
+                    let stale = self
+                        .last_command
+                        .is_some_and(|t| began.duration_since(t).as_millis() > 250);
+                    if self.frame_began.is_none() || stale {
                         self.frame_began = Some(began);
                     }
+                    self.last_command = Some(began);
                     s.gpu_work.5 += 1;
                     let (ty, data) = self
                         .control(&mut s, mem, &req)
