@@ -98,6 +98,8 @@ def for_host(text, targets):
     for raw in text.splitlines():
         if raw.startswith("attributes #") or raw.startswith("!") or raw.startswith("source_filename"):
             continue
+        if raw.startswith("@llvm.used") or raw.startswith("@llvm.compiler.used"):
+            continue  # the kernel's list of things to keep whether used or not
         if raw.strip().startswith("#dbg") or "@llvm.dbg." in raw:
             continue
         line = re.sub(r",? ![\w.]+ !\d+", "", raw)
@@ -106,7 +108,17 @@ def for_host(text, targets):
         if line.startswith("define") and any("@" + name + "(" in line for name in targets):
             line = re.sub(r"^define (internal |private |hidden |dso_local |noundef |protected )*", "define ", line)
         lines.append(line)
-    return NL.join(lines) + NL
+    # Everything the named functions do not reach is dropped: the file's other data and code
+    # would otherwise come along and ask for the rest of the kernel.
+    code, out, err = tool(["opt", "-S", "-passes=internalize,globaldce", "-internalize-public-api-list=" + ",".join(targets), "-o", "-", "-"], NL.join(lines) + NL)
+    if code != 0:
+        return None, "not valid once the kernel's attributes were dropped: " + first_error(err)
+    return out, None
+
+
+def first_error(said):
+    lines = [line for line in said.splitlines() if "error" in line]
+    return (lines or said.strip().splitlines() or ["?"])[0][:240]
 
 
 def defined_in(text):
@@ -226,7 +238,11 @@ def one(spec, sources, tree, work, out):
     if problem:
         row["why"] = problem
         return row
-    parts = [for_host(part, [name])]
+    part, problem = for_host(part, [name])
+    if problem:
+        row["why"] = problem
+        return row
+    parts = [part]
     row["included"] = [n for n in defined_in(parts[0]) if n != name]
     row["constants"] = data_in(parts[0])
     row["through_pointer"] = len(re.findall(r"\bcall [^@]*? %\d+\(", parts[0]))
@@ -241,7 +257,7 @@ def one(spec, sources, tree, work, out):
             obj = os.path.join(folder, "part%d.o" % at)
             code, _, err = tool(["clang", "-O2", "-c", "-fno-pic", "-Wno-override-module", path, "-o", obj])
             if code != 0:
-                return None, "did not compile for the host: " + (err.strip().splitlines() or ["?"])[-1][:200]
+                return None, "did not compile for the host: " + first_error(err)
             objects.append(obj)
         whole = os.path.join(folder, "function.o")
         code, _, err = tool(["ld.lld", "-r", "-o", whole] + objects)
@@ -267,7 +283,10 @@ def one(spec, sources, tree, work, out):
         part, problem = taken_out(other, here)
         if problem:
             continue
-        parts.append(for_host(part, here))
+        part, problem = for_host(part, here)
+        if problem:
+            continue
+        parts.append(part)
         row["included"] += ["%s (%s)" % (n, source) for n in defined_in(parts[-1])]
         row["constants"] += data_in(parts[-1])
         whole, problem = compiled()
