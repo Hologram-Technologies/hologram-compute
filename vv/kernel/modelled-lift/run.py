@@ -162,29 +162,34 @@ def both(work, units, roots, calls, first_defect=None):
 
 
 def table(rows, order):
-    out = ["| Function | Lifted | Blocks | Loops | `lexlean check` | Calls | Agree | Differ | No claim | Did not return | Planted defect | Calls that differ with it |",
-           "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    """The comparison's columns are the projected lane's own, so the two tables read together;
+    what is the lifter's alone follows them."""
+    out = ["| Function | Calls | Agree | Differ | Outside the model's claim | Did not return (not judged) | Planted defect: calls that catch it | Verdict | Lifted | Blocks | Loops | `lexlean check` | The planted defect |",
+           "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     failed = []
     for symbol in order:
         row = rows[symbol]
         if not row["lifted"]:
-            out.append(f"| `{symbol}` | refused: {row['cause']} | | | | | | | | | | |")
+            out.append(f"| `{symbol}` | | | | | | | not lifted | refused: {row['cause']} | | | | |")
             failed.append(f"{symbol}: refused: {row['cause']}")
             continue
         counts = row.get("counts")
-        check = "passes" if row.get("check") else "REFUSED"
-        cells = [str(part) for part in counts] if counts else ["no calls file", "", "", "", ""]
         defect = row.get("defect")
-        out.append(f"| `{symbol}` | by machine | {row['blocks']} | {row['loops']} | {check} | {' | '.join(cells)} | "
-                   f"{defect[0] if defect else 'NOT CAUGHT, tried constants ' + str(row.get('tried', []))} | {defect[1] if defect else ''} |")
+        problem = None
         if not row.get("check"):
-            failed.append(f"{symbol}: the lifted module does not pass lexlean check")
+            problem = "the lifted module does not pass lexlean check"
         elif not counts:
-            failed.append(f"{symbol}: no calls were compared")
+            problem = "no calls were compared"
         elif counts[2] > 0 or counts[1] == 0:
-            failed.append(f"{symbol}: {counts[2]} calls differ, {counts[1]} agree")
+            problem = f"{counts[2]} calls differ, {counts[1]} agree"
         elif not defect:
-            failed.append(f"{symbol}: no planted defect was caught")
+            problem = "no call catches a planted defect"
+        if problem:
+            failed.append(f"{symbol}: {problem}")
+        cells = [str(part) for part in counts] if counts else ["no calls file", "", "", "", ""]
+        out.append(f"| `{symbol}` | {' | '.join(cells)} | {defect[1] if defect else 0} | {'FAILS: ' + problem if problem else 'agrees'} | "
+                   f"by machine | {row['blocks']} | {row['loops']} | {'passes' if row.get('check') else 'REFUSED'} | "
+                   f"{defect[0] if defect else 'none caught; tried constants ' + str(row.get('tried', []))} |")
     return NL.join(out), failed
 
 
@@ -252,6 +257,7 @@ def ten():
             if (index, record["name"]) in roots:
                 keys[record["name"]] = record["key"][:32]
     print("### The trial's ten functions, lifted by machine" + NL)
+    print("Source of the calls: made on the host on generated inputs (the direct step). None was recorded in the kernel." + NL)
     print("Each function's intermediate code from this kernel's build, lifted to a formal LexLean definition by `vv/kernel/modelled-lift/lift.py`, held to `lexlean check`, and run by compiled Lean on the calls the direct step recorded of the same function compiled for the host. Nothing is proved; a row with no differing call is \"" + WORDS + "\"." + NL)
     print(made + NL)
     print("What each lifted definition takes for granted:" + NL + (notes_of(rows, order) or "- nothing beyond the form") + NL)
