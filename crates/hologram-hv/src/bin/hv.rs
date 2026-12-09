@@ -560,14 +560,37 @@ mod screen {
     /// Look until nothing has changed for `quiet`, at most `limit`.
     fn settle(m: &Vm, canvas: &mut Canvas, quiet: Duration, limit: Duration) {
         let (t0, mut last) = (Instant::now(), Instant::now());
+        // What changed in the second half of the wait: the looks, and the box around them.
+        let (mut looks, mut edge) = (0u32, None::<(u32, u32, u32, u32)>);
         while last.elapsed() < quiet && t0.elapsed() < limit {
             if m.display().wait(Duration::from_millis(50)) {
                 let f = m.look(false);
                 if !f.rects.is_empty() {
+                    if t0.elapsed() > limit / 2 {
+                        looks += 1;
+                        for r in &f.rects {
+                            let e = edge.unwrap_or((r.x, r.y, r.x + r.w, r.y + r.h));
+                            edge = Some((
+                                e.0.min(r.x),
+                                e.1.min(r.y),
+                                e.2.max(r.x + r.w),
+                                e.3.max(r.y + r.h),
+                            ));
+                        }
+                    }
                     canvas.apply(&f);
                     last = Instant::now();
                 }
             }
+        }
+        // Never quiet: say where the screen kept changing, so the cause can be found.
+        if let (true, Some((x0, y0, x1, y1))) = (last.elapsed() < quiet, edge) {
+            println!(
+                "unsettled_looks {looks}
+unsettled_box {x0},{y0} {}x{}",
+                x1 - x0,
+                y1 - y0
+            );
         }
     }
 
