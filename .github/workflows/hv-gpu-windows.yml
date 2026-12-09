@@ -120,6 +120,14 @@ jobs:
           Get-Content $icd.FullName
           "VK_DRIVER_FILES=$($icd.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "VK_ICD_FILENAMES=$($icd.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # Run 48420544648 still found no driver: the runner's account is an administrator, and
+          # the Vulkan loader ignores those two variables for an elevated process. The loader's
+          # other way to learn of a driver is the registry, so the runner's is told there too.
+          New-Item -Path "HKLM:/SOFTWARE/Khronos/Vulkan/Drivers" -Force | Out-Null
+          New-ItemProperty -Path "HKLM:/SOFTWARE/Khronos/Vulkan/Drivers" -Name $icd.FullName -PropertyType DWord -Value 0 -Force | Out-Null
+          Get-ItemProperty -Path "HKLM:/SOFTWARE/Khronos/Vulkan/Drivers" | Format-List
+          Get-ChildItem C:/Windows/System32/vulkan-1.dll -ErrorAction SilentlyContinue | Select-Object FullName, Length
+          Get-ChildItem -Recurse build -Filter vulkan-1.dll -ErrorAction SilentlyContinue | Select-Object FullName, Length
       # The earlier run sat in one step for 27 minutes and its output was lost when it was
       # cancelled, so the run has its own short limit and its output goes to files first.
       - name: Run it
