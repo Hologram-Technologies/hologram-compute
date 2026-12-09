@@ -295,7 +295,7 @@ def survey_one(job):
         if done.returncode != 0:
             return index, source, None, None, None, done.stderr.decode(errors="replace")[-300:]
         text = done.stdout.decode(errors="replace")
-        facts = [{key: record[key] for key in ("name", "file", "line", "lines", "key")} for record in census.read_module(text, source)]
+        facts = [{key: record[key] for key in ("name", "file", "line", "lines", "key", "form")} for record in census.read_module(text, source)]
         lifted, refused = lift.lift_unit(text, index)
         return index, source, facts, lifted, refused, None
     except Exception as problem:  # the count must name what it could not read
@@ -495,6 +495,20 @@ def survey():
     for note, count in sorted(notes.items(), key=lambda item: (-item[1], item[0])):
         out.append(f"| {note} | {count:,} |")
     out.append(f"| has a loop (fuel is the caller's; no bound is claimed) | {sum(1 for m in lifted_final if by_mark[m]['loops']):,} |")
+    # forms: functions that differ only in constants, offsets and names (the census's rule)
+    out.append("")
+    out.append("| Forms (a function with its constants, offsets and names taken out) | Functions | Distinct forms | In the 100 largest forms | Lines | In the 1,000 largest forms | Lines |" + NL + "|---|---|---|---|---|---|---|")
+    for label, marks in (("Every function", kept_marks), ("Lifts on its own", lifted_alone), ("Lifts with everything it calls", lifted_final),
+                         ("Not lifted", [m for m in kept_marks if status[m][0] != "lifted"])):
+        part = [fact_of[mark] for mark in marks]
+        groups = census.forms_of(part)
+        cells = []
+        for most in (100, 1000):
+            inside = [record for _, records in groups[:most] for record in records]
+            cells += [f"{len(inside):,} ({100 * len(inside) / max(len(part), 1):.1f}%)", f"{sum(r['lines'] for r in inside):,} ({100 * sum(r['lines'] for r in inside) / max(sum(r['lines'] for r in part), 1):.1f}%)"]
+        out.append(f"| {label} | {len(part):,} | {len(groups):,} | " + " | ".join(cells) + " |")
+    out.append("")
+    out.append("The largest forms are counted within each row's own functions, so the rows do not add up.")
     if failing:
         out.append("")
         kinds = {}
