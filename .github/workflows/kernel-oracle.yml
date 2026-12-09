@@ -16,6 +16,9 @@ on:
     paths:
       - ".github/workflows/kernel-oracle.yml"
       - "vv/kernel/**"
+      # counted by the Kernel census workflow, which runs no lockstep leg
+      - "!vv/kernel/census/**"
+      - "!vv/kernel/coverage/**"
 
 permissions:
   contents: read
@@ -940,138 +943,9 @@ jobs:
 
   # How much of what is compiled comes from a model: a count of source lines, from the kept
   # tree's own record of what the build compiled. Counts leave the job; no source does.
-  coverage:
-    name: Lines of the kernel that come from a model
-    needs: [build, configuration]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    container: debian:trixie-slim
-    steps:
-      - name: Debian's archive at one instant
-        run: |
-          set -eu
-          rm -f /etc/apt/sources.list.d/*
-          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
-          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
-          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends llvm python3 git ca-certificates zstd tar
-      - uses: actions/checkout@v6
-        with:
-          path: repo
-      - uses: actions/download-artifact@v4
-        with:
-          name: configuration
-          path: configuration
-      - uses: actions/cache/restore@v4
-        with:
-          path: linux
-          key: tree-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
-          fail-on-cache-miss: true
-      - name: Count
-        run: |
-          set -eu
-          # The machine's modules are the native monitor's own list; one has another file name in this release.
-          sed -n '/pub const MODULES/,/^];/p' repo/crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > order
-          test "$(wc -l < order)" = 17
-          here=$(pwd)
-          (cd linux && python3 "$here/repo/vv/kernel/coverage/count.py" "$here/order" "$here/repo/vv/kernel/coverage/units.tsv" "$here/coverage.md")
-          { echo "torvalds/linux $LINUX_COMMIT, Alpine's virt configuration with this track's options."; echo; cat coverage.md; } >> "$GITHUB_STEP_SUMMARY"
-      - name: "Planted defect: a ledger row for a file that is not compiled"
-        run: |
-          set -eu
-          here=$(pwd)
-          { cat repo/vv/kernel/coverage/units.tsv; printf 'planted\tfs/btrfs/super.c\twhole\ttested\tnone\n'; } > planted.tsv
-          if (cd linux && python3 "$here/repo/vv/kernel/coverage/count.py" "$here/order" "$here/planted.tsv" "$here/planted.md") > planted.log 2>&1; then
-            echo "the count took a row for a file that is not compiled"; exit 1
-          fi
-          tail -n 2 planted.log
-      - uses: actions/upload-artifact@v4
-        with:
-          name: coverage
-          path: coverage.md
-
-  # The reader of the compiler's intermediate code, against a file whose answer is known. It
-  # needs nothing from the kernel, so it runs at once.
-  census-reader:
-    name: The function census's reader, on a known file
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    container: debian:trixie-slim
-    steps:
-      - name: Debian's archive at one instant
-        run: |
-          set -eu
-          rm -f /etc/apt/sources.list.d/*
-          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
-          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
-          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends clang python3 git ca-certificates
-      - uses: actions/checkout@v6
-        with:
-          path: repo
-      - name: Every class, read as expected
-        run: |
-          set -eu
-          cd repo/vv/kernel/census
-          clang -O2 -S -emit-llvm -gline-tables-only -Xclang -discard-value-names -o /tmp/selftest.ll selftest.c
-          python3 census.py selftest selftest.json < /tmp/selftest.ll
-      - name: "Planted defect: a pure function expected to be stopped"
-        run: |
-          set -eu
-          cd repo/vv/kernel/census
-          python3 -c "import json; e = json.load(open('selftest.json')); e['add'] = ['stopped', 'loop']; json.dump(e, open('/tmp/planted.json', 'w'))"
-          if python3 census.py selftest /tmp/planted.json < /tmp/selftest.ll > /tmp/planted.log 2>&1; then
-            echo "the reader agreed with a wrong answer"; exit 1
-          fi
-          grep '^add: expected' /tmp/planted.log
-
-  # One record for every function compiled into vmlinux and the machine's modules: what stops
-  # each from being a model, and how many nothing stops. Every C source is compiled again, by
-  # the command the build saved, to the compiler's intermediate code, which is read and thrown
-  # away. Counts, keys, symbol names and causes leave the job; no source or intermediate code does.
-  census:
-    name: A census of the kernel's functions
-    needs: [build, configuration, census-reader]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    container: debian:trixie-slim
-    steps:
-      - name: Debian's archive at one instant
-        run: |
-          set -eu
-          rm -f /etc/apt/sources.list.d/*
-          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
-          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
-          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends clang llvm python3 git ca-certificates zstd tar
-          # The key is a blake3 hash where Debian has the library, and says so where it has not.
-          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends python3-blake3 || echo "no python3-blake3 in this archive: keys are sha256"
-          clang --version | head -1
-      - uses: actions/checkout@v6
-        with:
-          path: repo
-      - uses: actions/download-artifact@v4
-        with:
-          name: configuration
-          path: configuration
-      - uses: actions/cache/restore@v4
-        with:
-          path: linux
-          key: tree-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
-          fail-on-cache-miss: true
-      - name: Census
-        run: |
-          set -eu
-          sed -n '/pub const MODULES/,/^];/p' repo/crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > order
-          test "$(wc -l < order)" = 17
-          here=$(pwd)
-          (cd linux && python3 "$here/repo/vv/kernel/census/census.py" run "$here/order" "$here/census.md" "$here/register.tsv")
-          { echo "torvalds/linux $LINUX_COMMIT, Alpine's virt configuration with this track's options."; echo; cat census.md; } >> "$GITHUB_STEP_SUMMARY"
-          wc -l register.tsv
-          echo "::group::The functions nothing stops (key, class, symbol, place, lines)"
-          awk -F'\t' '$2 != "stopped"' register.tsv
-          echo "::endgroup::"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: census
-          path: census.md
+  # The census of the kernel's functions and the ledger of lines that come from a model read the
+  # tree this workflow keeps, in a workflow of their own (kernel-census.yml): a change to either
+  # does not run the lockstep legs here.
 
   node:
     name: A Kubernetes node's check of the configuration

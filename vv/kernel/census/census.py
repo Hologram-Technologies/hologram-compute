@@ -114,6 +114,84 @@ LOCK = re.compile(
 MEMORY = re.compile(r"^(__)?(memcpy|memmove|memset|memcmp|bcmp|memchr|strlen|strnlen|strcmp|strncmp)$")
 
 
+# The ten functions of the modelled trial (kernel-modelled-trial.md) and the one the eighth calls,
+# by the first 32 digits of their keys. For these alone the census prints the numbers a model
+# needs: which operations at which widths, the constants they take, what each store stores.
+TRIAL = {
+    "9f26f9b0efde66b375f3b94818c4a1b9", "3ba78fbb3ff6f3b35fb8b9b877e9b7a2", "5e2c56a01a57e7d4232d943bf7e0b61c",
+    "b7f1d745bfc7e859cff27a3c32f05d8c", "cbd2017209d55874333cbc2e82ed336a", "178084648e9cca1ca2241de1134b5d62",
+    "85b499a610e01e213e2cd1acdc441b1e", "27336ca128e1d55cb099e8dcd211bc1d", "2067788026d854b16d6a66cc018ab3b9",
+    "c2d750285148eb9efdd2e17758619741", "9f4126d2a9a63ee7ebb66be583ee2325",
+}
+IMMEDIATE = re.compile(r"(?<![%@!.BSw])-?BSbBSd+BSb(?! x )".replace("BS", chr(92)))
+WIDTH = re.compile(r"BSb(iBSd+|ptr|void)BSb".replace("BS", chr(92)))
+FLAGS = {"nuw", "nsw", "exact", "disjoint", "tail", "musttail", "notail", "volatile", "inbounds", "nneg", "samesign", "noundef"}
+
+
+def facts(body):
+    """Numbers only, from a function's instructions: for each operation and width, how many and
+    with which constants; in order, what each store stores, each comparison and each switch.
+    No instruction is printed."""
+    table = {}
+    ordered = []
+    for raw in body:
+        line = raw.strip()
+        if not line or line.startswith(";") or (LABEL.match(line) and not raw.startswith(" ")):
+            continue
+        line = line.split(", !")[0]
+        line = re.sub(r",? align BSd+".replace("BS", chr(92)), "", line)
+        assigned = ASSIGN.match(line)
+        rest = assigned.group(2) if assigned else line
+        words = [w for w in rest.split(" ") if w not in FLAGS]
+        if not words:
+            continue
+        word = words[0]
+        tail = " ".join(words[1:])
+        if word == "]":
+            continue
+        if WIDTH.fullmatch(word) and "label" in tail:
+            # one case of a switch, on its own line
+            value = tail.split(",")[0].strip()
+            entry = table.setdefault(("switch case", word), [0, []])
+            entry[0] += 1
+            entry[1].append(value)
+            ordered.append(f"case {word} {value}")
+            continue
+        if word == "call":
+            called = re.search(r"@(" + NAME + r")BS(".replace("BS", chr(92)), tail)
+            if not called or not called.group(1).startswith("llvm.") or called.group(1).startswith("llvm.dbg"):
+                continue
+            word = "call " + called.group(1)
+            tail = tail[called.end():]
+            width = ""
+        else:
+            found = WIDTH.search(tail)
+            width = found.group(1) if found else ""
+        if word in ("br", "ret", "phi", "unreachable", "getelementptr"):
+            numbers = IMMEDIATE.findall(tail) if word in ("ret", "getelementptr") else []
+        else:
+            numbers = IMMEDIATE.findall(tail)
+        if word == "icmp":
+            word = "icmp " + (tail.split(" ")[0] if tail else "")
+            found = WIDTH.search(" ".join(tail.split(" ")[1:]))
+            width = found.group(1) if found else ""
+        entry = table.setdefault((word, width), [0, []])
+        entry[0] += 1
+        for value in numbers:
+            if value not in entry[1]:
+                entry[1].append(value)
+        if word == "store":
+            first = tail.split(",")[0].strip().split(" ")
+            ordered.append(f"store {first[0]} " + (first[-1] if INTEGER.match(first[-1]) else "a value"))
+        elif word.startswith("icmp") and numbers:
+            ordered.append(f"{word} {width} against {', '.join(numbers)}")
+        elif word == "switch":
+            ordered.append(f"switch {width}")
+    lines = [f"{word} {width}".strip() + f": {count}" + (f"; constants {', '.join(values)}" if values else "")
+             for (word, width), (count, values) in sorted(table.items())]
+    return lines, ordered
+
+
 def split_top(text):
     """The comma-separated parts of an instruction, commas inside brackets left alone."""
     parts, depth, start, quoted = [], 0, 0, False
@@ -604,7 +682,9 @@ def read_module(text, unit):
             first = int(field(meta[own][1], "line") or 0) or None
             path = file_of(own)
         text = "\n".join([normal(head)] + [normal(row) for row in body])
+        numbers = facts(body) if digest(text.encode())[:32] in TRIAL else None
         records.append({
+            "numbers": numbers,
             "unit": unit,
             "name": name,
             "internal": internal,
@@ -706,6 +786,21 @@ def trial(kept, scope):
         for record in fit[:25]:
             print("\t".join([title[0], record["key"][:32], record["name"], f"{record['file']}:{record['line']}", str(record["lines"]), scope[id(record)],
                              ",".join(record["causes"]), record["takes"], "; ".join(record["lands"]), ",".join(record["wants"])]))
+    print("::endgroup::")
+    print("::group::The trial's functions in numbers (operation and width: how many; constants; then stores, comparisons and switches in order)")
+    met = set()
+    for record in kept:
+        if record.get("numbers") is None or record["key"][:32] in met:
+            continue
+        met.add(record["key"][:32])
+        table, ordered = record["numbers"]
+        print(f"== {record['key'][:32]} {record['name']} {record['takes']}")
+        print("   lands: " + "; ".join(record["lands"]))
+        for line in table:
+            print("   " + line)
+        for line in ordered:
+            print("   in order: " + line)
+    print(f"{len(met)} of {len(TRIAL)} trial keys met")
     print("::endgroup::")
 
 
