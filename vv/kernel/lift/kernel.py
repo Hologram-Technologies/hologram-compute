@@ -326,6 +326,10 @@ def lockstep(work, runs):
         with open(os.path.join(work, "rows", file), encoding="utf-8") as handle:
             row = json.load(handle)
             rows[row["symbol"]] = row
+    if not b.get("entries"):
+        print(f"### {b.get('object', 'batch')}: nothing ran" + chr(10))
+        print("- No function of this batch reached the kernel: each already has a row in the register, or was refused. Ask for the batch again to rerun it.")
+        return
 
     def read(leg, ending):
         path = os.path.join(runs, leg + ending)
@@ -576,7 +580,7 @@ def survey(tree, out, keep=None):
     return rows
 
 
-def tested(tree, out, size, limit):
+def tested(tree, out, size, limit, shard=0, of=1):
     """Step one of the large run: everything that lifts, through LexLean's check and projection
     in bundles, then beside its compiled original on the host, with a planted defect. No kernel
     is run here; lockstep stays "not run" and no line is counted as covered."""
@@ -593,6 +597,12 @@ def tested(tree, out, size, limit):
         r.update({"checked": "not run", "differential": "not run", "defect": "not run", "lockstep": "not run"})
         by_folder.setdefault(r["folder"], dict(r))
     order = list(by_folder)
+    if of > 1:
+        # One runner of several: every body goes to exactly one of them, by its place in the fixed order.
+        order = [folder for at, folder in enumerate(order) if at % of == shard]
+        mine = set(order)
+        taken = [r for r in taken if r["folder"] in mine]
+        by_folder = {folder: by_folder[folder] for folder in order}
     lane.through(by_folder, order, work, size, os.cpu_count() or 2)
     for r in taken:
         first = by_folder[r["folder"]]
@@ -610,7 +620,7 @@ def tested(tree, out, size, limit):
             handle.write(TAB.join(str(r.get(f, "-")) for f in ("key", "symbol", "source", "where", "lift", "checked", "differential", "defect",
                                                                 "lockstep", "definitions", "projected_lines", "unsafe_projected",
                                                                 "entry_lines", "unsafe_entry", "raw_pointers", "body", "model_of")) + NL)
-    print(NL + "### What lifts, checked and run beside its original" + NL)
+    print(NL + "### What lifts, checked and run beside its original" + (f": part {shard + 1} of {of}" if of > 1 else "") + NL)
     print(f"{len(taken)} functions taken ({sum(1 for r in taken if r['where'] == 'vmlinux')} in vmlinux), which are {len(order)} distinct bodies: "
           f"one model a body, and a function that is the same code under another name shares its row. "
           f"**{len(checked)} checked by LexLean** (`kernel-checked`); **{len(agree)} agree with the compiled original** on every input given; "
@@ -661,8 +671,9 @@ def main(argv):
         for name in module.defined():
             row = lift.judge(module, name)
             print(name, row["key"], row["lift"])
-    elif len(argv) in (4, 5, 6) and argv[1] == "tested":
-        tested(argv[2], argv[3], int(argv[4]) if len(argv) > 4 else 40, int(argv[5]) if len(argv) > 5 else 0)
+    elif len(argv) in (4, 5, 6, 8) and argv[1] == "tested":
+        tested(argv[2], argv[3], int(argv[4]) if len(argv) > 4 else 40, int(argv[5]) if len(argv) > 5 else 0,
+               int(argv[6]) if len(argv) > 6 else 0, int(argv[7]) if len(argv) > 7 else 1)
     elif len(argv) == 4 and argv[1] == "survey":
         survey(argv[2], argv[3])
     elif len(argv) == 3 and argv[1] == "names":

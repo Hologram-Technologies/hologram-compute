@@ -485,7 +485,7 @@ def table(paths):
     print("| Function | Address | Lift | LexLean | Side by side | Planted defect | Lockstep | Model words, projected lines | Entry: lines, `unsafe`, raw pointers |")
     print("|---|---|---|---|---|---|---|---|---|")
     for r in sorted(rows, key=lambda r: r["symbol"]):
-        how = "lifted" if r["lift"] == "lifted" else "refused: " + ", ".join(f"{cause} ({count})" for cause, count in r["causes"].items())
+        how = r["lift"] if r["lift"] in ("lifted", "in the register", "empty") else "refused: " + ", ".join(f"{cause} ({count})" for cause, count in r["causes"].items())
         key = "`" + (r.get("key") or "none").split(":")[-1][:16] + "`"
         size = f"{r.get('definitions', '-')}, {r.get('projected_lines', '-')}"
         entry = f"{r.get('entry_lines', '-')}, {r.get('unsafe_entry', '-')}, {r.get('raw_pointers', '-')}"

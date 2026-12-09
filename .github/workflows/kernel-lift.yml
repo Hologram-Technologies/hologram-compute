@@ -15,9 +15,16 @@ on:
       batches:
         description: "Batches of the queue (vv/kernel/lift/queue.toml) to run, separated by spaces. Empty: all. The word census: the lifter alone over every compiled C function of the kernel. The word tested: everything that lifts, through LexLean and beside its original."
         default: ""
+      again:
+        description: "Batches: run functions that already have a row in the register (a rerun)."
+        type: boolean
+        default: false
       bundle:
         description: "tested: functions a LexLean project."
         default: "40"
+      shards:
+        description: "tested: runners to spread the bodies over."
+        default: "1"
       limit:
         description: "tested: take only this many functions (0: all)."
         default: "0"
@@ -185,13 +192,16 @@ jobs:
       survey: ${{ steps.which.outputs.survey }}
       tested: ${{ steps.which.outputs.tested }}
       measure: ${{ steps.which.outputs.measure }}
+      shards: ${{ steps.which.outputs.shards }}
     steps:
       - uses: actions/checkout@v6
       - id: which
         env:
           ASKED: ${{ inputs.batches }}
+          SHARDS: ${{ inputs.shards }}
         run: |
           set -eu
+          echo "shards=$(python3 -c 'import json,os; print(json.dumps(list(range(max(1, min(20, int(os.environ.get("SHARDS") or 1)))))))')" | tee -a "$GITHUB_OUTPUT"
           all=$(python3 vv/kernel/lift/kernel.py names vv/kernel/lift/queue.toml)
           survey=false
           case " ${ASKED:-} " in *" census "*) survey=true ;; esac
@@ -257,7 +267,9 @@ jobs:
       - name: Each function through the lane, and the module three ways
         run: |
           set -eu
-          python3 repo/vv/kernel/lift/kernel.py batch repo/vv/kernel/lift/queue.toml "${{ matrix.batch }}" linux work repo/vv/kernel/lift/register.tsv
+          register=repo/vv/kernel/lift/register.tsv
+          if [ "${{ inputs.again }}" = true ]; then register=/dev/null; fi
+          python3 repo/vv/kernel/lift/kernel.py batch repo/vv/kernel/lift/queue.toml "${{ matrix.batch }}" linux work "$register"
           # The kernel loads a module only if it carries the kernel's own release.
           release=$(cat linux/include/config/kernel.release)
           for built in work/unit-out/*.ko; do
@@ -446,9 +458,13 @@ jobs:
   # original compiled alone, with a planted defect. No kernel runs. Models, intermediate code and
   # objects stay in the job; what is uploaded is addresses, names, verdicts and counts.
   tested:
-    name: What lifts, checked and run beside its original
+    name: What lifts, checked and run beside its original · part ${{ matrix.shard }}
     needs: [base, queue]
     if: ${{ needs.queue.outputs.tested == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.queue.outputs.shards) }}
     runs-on: ubuntu-24.04
     container: debian:trixie-slim
     timeout-minutes: 350
@@ -493,9 +509,11 @@ jobs:
         env:
           BUNDLE: ${{ inputs.bundle }}
           LIMIT: ${{ inputs.limit }}
+          SHARD: ${{ matrix.shard }}
+          OF: ${{ inputs.shards }}
         run: |
           set -eu
-          python3 repo/vv/kernel/lift/kernel.py tested linux tested "${BUNDLE:-40}" "${LIMIT:-0}" > tested.md || status=$?
+          python3 repo/vv/kernel/lift/kernel.py tested linux tested "${BUNDLE:-40}" "${LIMIT:-0}" "$SHARD" "${OF:-1}" > tested.md || status=$?
           cat tested.md | tee -a "$GITHUB_STEP_SUMMARY"
           mkdir -p report && cp tested.md tested/survey.tsv tested/tested.tsv report/ || true
           sha256sum report/*.tsv || true
@@ -503,7 +521,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: tested
+          name: tested-${{ matrix.shard }}
           path: report
 
   # How LexLean's time grows with the roots of one project, on the test's own functions (none is
