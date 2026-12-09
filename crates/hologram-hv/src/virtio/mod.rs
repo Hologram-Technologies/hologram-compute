@@ -7,8 +7,6 @@
 pub mod blk;
 pub mod fs;
 pub mod gpu;
-#[cfg(all(feature = "gpu3d", target_os = "linux", target_arch = "x86_64"))]
-pub mod gpu3d;
 pub mod input;
 pub mod net;
 pub mod serial;
@@ -31,6 +29,15 @@ pub trait GuestMem: Send + Sync {
     ///
     /// [`OutOfRange`] when any byte lies outside RAM.
     fn write(&self, gpa: u64, data: &[u8]) -> Result<(), OutOfRange>;
+    /// The host's own address of guest bytes `[gpa, gpa + len)`, where the memory can give one
+    /// (the bytes are in RAM and lie in one piece on the host). A device that hands guest
+    /// memory to a library needs it; every other device copies with `read` and `write`.
+    fn host(&self, _gpa: u64, _len: usize) -> Option<*mut u8> {
+        None
+    }
+    /// Remember `[gpa, gpa + len)` as written through an address `host` gave, so the pages are
+    /// fresh at the next sleep.
+    fn wrote(&self, _gpa: u64, _len: usize) {}
 }
 
 /// A guest address outside RAM.

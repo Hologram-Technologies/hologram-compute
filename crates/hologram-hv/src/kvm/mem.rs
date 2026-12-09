@@ -172,6 +172,18 @@ impl GuestMem for GuestRam {
         self.mark(gpa, data.len());
         Ok(())
     }
+
+    fn host(&self, gpa: u64, len: usize) -> Option<*mut u8> {
+        self.check(gpa, len).ok()?;
+        // SAFETY: the range is inside the mapping (checked above); the address is only formed.
+        Some(unsafe { self.ptr.add(gpa as usize) })
+    }
+
+    fn wrote(&self, gpa: u64, len: usize) {
+        if self.check(gpa, len).is_ok() {
+            self.mark(gpa, len);
+        }
+    }
 }
 
 impl Drop for GuestRam {

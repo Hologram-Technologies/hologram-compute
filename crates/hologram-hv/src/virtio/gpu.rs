@@ -31,6 +31,10 @@ use std::time::{Duration, Instant};
 use super::{Chain, Device, GuestMem, Queue, F_VERSION_1};
 use crate::kappa::Reader;
 
+#[cfg(all(feature = "gpu3d", target_os = "linux", target_arch = "x86_64"))]
+#[path = "gpu3d.rs"]
+pub mod gpu3d;
+
 /// The side of a compared tile, in pixels.
 pub const TILE: u32 = 64;
 /// The widest screen offered.
@@ -167,11 +171,24 @@ struct Resource {
     height: u32,
     /// Guest pages behind the pixels: `(address, bytes)`, in order.
     backing: Vec<(u64, u32)>,
+    /// The pixels themselves, where the host holds them: a resource the host's renderer drew,
+    /// read back when the guest flushed it. Not carried across a sleep.
+    pixels: Option<Vec<u8>>,
 }
 
 impl Resource {
     /// Copy `out.len()` bytes that start `off` bytes into the backing.
     fn read(&self, mem: &dyn GuestMem, mut off: u64, mut out: &mut [u8]) -> bool {
+        if let Some(p) = &self.pixels {
+            let from = usize::try_from(off).ok().and_then(|o| p.get(o..));
+            return match from.and_then(|p| p.get(..out.len())) {
+                Some(p) => {
+                    out.copy_from_slice(p);
+                    true
+                }
+                None => false,
+            };
+        }
         for &(addr, len) in &self.backing {
             let len = u64::from(len);
             if off >= len {
@@ -597,6 +614,7 @@ impl Gpu {
                         width,
                         height,
                         backing: Vec::new(),
+                        pixels: None,
                     },
                 );
                 ok
@@ -876,6 +894,7 @@ impl Device for Gpu {
                         width,
                         height,
                         backing,
+                        pixels: None,
                     },
                 );
             }

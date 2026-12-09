@@ -4,10 +4,54 @@
 //! host's GPU by a renderer that already exists: virglrenderer, reached through `rutabaga_gfx`
 //! as crosvm and libkrun reach it. It offers the guest *capsets*, one per way of drawing:
 //! [`CAPSET_VIRGL2`] carries OpenGL (what a desktop's compositor uses) and [`CAPSET_VENUS`]
-//! carries Vulkan. This module starts the renderer and says what it offers; the device that
-//! carries a guest's commands to it is built on top.
+//! carries Vulkan. [`Renderer`] starts it and says what it offers; [`Gpu3d`] is the device that
+//! carries a guest's commands to it.
+//!
+//! What the device does today: OpenGL only (no blob resources, so no Vulkan yet). What the
+//! guest's own kernel puts on the screen as plain pixels (the console, the pointer) stays on the
+//! software device's path, untouched. What the guest draws with the GPU is read back from the
+//! renderer when the guest flushes it, and shown through the same looks as before. A fenced
+//! command is answered when the renderer says the work is done, waited for in place. A machine
+//! with this device does not sleep yet: the renderer's state is not saved.
 
-use rutabaga_gfx::{Rutabaga, RutabagaBuilder, RutabagaComponentType, RutabagaFenceHandler};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::IoSliceMut;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use rutabaga_gfx::{
+    ResourceCreate3D, Rutabaga, RutabagaBuilder, RutabagaComponentType, RutabagaFence,
+    RutabagaFenceHandler, RutabagaIovec, Transfer3D,
+};
+
+use super::{
+    rect_at, u32_at, u64_at, Display, Gpu, Rect, Resource, Shared, BPP,
+    CMD_RESOURCE_ATTACH_BACKING, CMD_RESOURCE_DETACH_BACKING, CMD_RESOURCE_FLUSH,
+    CMD_RESOURCE_UNREF, CMD_SET_SCANOUT, FLAG_FENCE, MAX_CMD, MAX_ENTRIES, MAX_HEIGHT, MAX_WIDTH,
+    RESP_ERR_INVALID_PARAMETER, RESP_ERR_INVALID_RESOURCE_ID, RESP_ERR_UNSPEC, RESP_OK_NODATA,
+};
+use crate::virtio::{Device, GuestMem, Queue, F_VERSION_1};
+
+/// `VIRTIO_GPU_F_VIRGL`: the device runs 3D commands.
+const F_VIRGL: u64 = 1 << 0;
+const CMD_GET_CAPSET_INFO: u32 = 0x0108;
+const CMD_GET_CAPSET: u32 = 0x0109;
+const CMD_CTX_CREATE: u32 = 0x0200;
+const CMD_CTX_DESTROY: u32 = 0x0201;
+const CMD_CTX_ATTACH_RESOURCE: u32 = 0x0202;
+const CMD_CTX_DETACH_RESOURCE: u32 = 0x0203;
+const CMD_RESOURCE_CREATE_3D: u32 = 0x0204;
+const CMD_TRANSFER_TO_HOST_3D: u32 = 0x0205;
+const CMD_TRANSFER_FROM_HOST_3D: u32 = 0x0206;
+const CMD_SUBMIT_3D: u32 = 0x0207;
+const RESP_OK_CAPSET_INFO: u32 = 0x1102;
+const RESP_OK_CAPSET: u32 = 0x1103;
+const RESP_ERR_INVALID_CONTEXT_ID: u32 = 0x1205;
+/// The most resources and contexts a guest may hold on the renderer.
+const MAX_3D: usize = 1 << 16;
+const MAX_CONTEXTS: usize = 256;
+/// The longest a fenced command's answer waits for the renderer before it is given anyway.
+const FENCE_LIMIT: Duration = Duration::from_millis(250);
 
 /// The capset that carries OpenGL (virtio 1.2 §5.7.6.9, `VIRTIO_GPU_CAPSET_VIRGL2`).
 pub const CAPSET_VIRGL2: u32 = 2;
@@ -40,6 +84,8 @@ impl std::error::Error for NoRenderer {}
 /// A started renderer.
 pub struct Renderer {
     rutabaga: Rutabaga,
+    /// Fences the renderer has said are done, not yet looked at.
+    done: Arc<Mutex<Vec<u64>>>,
 }
 
 impl Renderer {
@@ -55,9 +101,13 @@ impl Renderer {
     /// then gives the guest the software screen, which needs none of this.
     pub fn start(ids: &[u32]) -> Result<Self, NoRenderer> {
         let mask = ids.iter().fold(0u64, |m, &id| m | (1 << id));
-        // Fences are completed on the device's queue; until the device carries commands there
-        // are none to complete.
-        let fences = RutabagaFenceHandler::new(|_| {});
+        let done = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&done);
+        let fences = RutabagaFenceHandler::new(move |f: RutabagaFence| {
+            if let Ok(mut d) = seen.lock() {
+                d.push(f.fence_id);
+            }
+        });
         let rutabaga = RutabagaBuilder::new(mask, fences)
             .set_default_component(RutabagaComponentType::Rutabaga2D)
             .set_use_egl(true)
@@ -67,7 +117,7 @@ impl Renderer {
             .set_use_external_blob(true)
             .build()
             .map_err(|e| NoRenderer(e.to_string()))?;
-        Ok(Self { rutabaga })
+        Ok(Self { rutabaga, done })
     }
 
     /// What the renderer offers, in the order the guest's driver will ask for it.
@@ -88,16 +138,411 @@ impl Renderer {
         }
         self.rutabaga.get_capset(id, version).ok()
     }
+
+    /// Ask for fence `id` and wait until the renderer says the work before it is done, or
+    /// [`FENCE_LIMIT`] has passed. Returns whether it was done.
+    fn fence(&mut self, flags: u32, id: u64, ctx: u32, ring: u8) -> bool {
+        let fence = RutabagaFence {
+            flags,
+            fence_id: id,
+            ctx_id: ctx,
+            ring_idx: ring,
+        };
+        if self.rutabaga.create_fence(fence).is_err() {
+            return false;
+        }
+        let start = Instant::now();
+        loop {
+            self.rutabaga.event_poll();
+            if let Ok(mut d) = self.done.lock() {
+                if let Some(at) = d.iter().position(|&f| f == id) {
+                    d.swap_remove(at);
+                    return true;
+                }
+            }
+            if start.elapsed() > FENCE_LIMIT {
+                return false;
+            }
+            std::thread::sleep(Duration::from_micros(50));
+        }
+    }
+}
+
+/// What the device remembers of a resource the renderer holds.
+struct Held {
+    format: u32,
+    width: u32,
+    height: u32,
+    /// The guest pages lent to the renderer: `(address, bytes)`.
+    backing: Vec<(u64, u32)>,
+}
+
+/// The 3D screen device: the software device's screen, pointer and looks, with the guest's
+/// drawing commands run by the host's renderer.
+pub struct Gpu3d {
+    two: Gpu,
+    renderer: Renderer,
+    held: BTreeMap<u32, Held>,
+    contexts: BTreeSet<u32>,
+    capsets: Vec<Capset>,
+}
+
+impl Gpu3d {
+    /// The device behind `host`, drawing with `renderer`.
+    #[must_use]
+    pub fn new(host: Display, renderer: Renderer) -> Self {
+        let capsets = renderer.capsets();
+        Self {
+            two: Gpu::new(host),
+            renderer,
+            held: BTreeMap::new(),
+            contexts: BTreeSet::new(),
+            capsets,
+        }
+    }
+
+    /// Read the part `r` of resource `id` back from the renderer into its pixels on the host.
+    fn read_back(&mut self, s: &mut Shared, id: u32, r: Rect) -> Option<()> {
+        let res = s.resources.get_mut(&id)?;
+        let r = r.clip(res.bounds())?;
+        let (w, h) = (r.w as usize, r.h as usize);
+        let mut part = vec![0u8; w * h * BPP];
+        self.renderer.rutabaga.force_ctx_0();
+        self.renderer
+            .rutabaga
+            .transfer_read(
+                0,
+                id,
+                Transfer3D::new_2d(r.x, r.y, r.w, r.h, 0),
+                Some(IoSliceMut::new(&mut part)),
+            )
+            .ok()?;
+        let pixels = res.pixels.as_mut()?;
+        let stride = res.width as usize * BPP;
+        for row in 0..h {
+            let at = (r.y as usize + row) * stride + r.x as usize * BPP;
+            pixels
+                .get_mut(at..at + w * BPP)?
+                .copy_from_slice(&part[row * w * BPP..(row + 1) * w * BPP]);
+        }
+        Some(())
+    }
+
+    /// Obey one control command; the answer's type and any data after its header.
+    fn control(&mut self, s: &mut Shared, mem: &dyn GuestMem, b: &[u8]) -> Option<(u32, Vec<u8>)> {
+        let ok = (RESP_OK_NODATA, Vec::new());
+        let unspec = (RESP_ERR_UNSPEC, Vec::new());
+        let bad_resource = (RESP_ERR_INVALID_RESOURCE_ID, Vec::new());
+        let bad_parameter = (RESP_ERR_INVALID_PARAMETER, Vec::new());
+        let bad_context = (RESP_ERR_INVALID_CONTEXT_ID, Vec::new());
+        let (ty, ctx) = (u32_at(b, 0)?, u32_at(b, 16)?);
+        let done = |r: Result<(), rutabaga_gfx::RutabagaError>| match r {
+            Ok(()) => (RESP_OK_NODATA, Vec::new()),
+            Err(_) => (RESP_ERR_UNSPEC, Vec::new()),
+        };
+        let rutabaga = &mut self.renderer.rutabaga;
+        Some(match ty {
+            CMD_GET_CAPSET_INFO => {
+                let Some(c) = self.capsets.get(u32_at(b, 24)? as usize) else {
+                    return Some(bad_parameter);
+                };
+                let mut d = vec![0u8; 16];
+                d[0..4].copy_from_slice(&c.id.to_le_bytes());
+                d[4..8].copy_from_slice(&c.version.to_le_bytes());
+                d[8..12].copy_from_slice(&c.size.to_le_bytes());
+                (RESP_OK_CAPSET_INFO, d)
+            }
+            CMD_GET_CAPSET => match self.renderer.capset(u32_at(b, 24)?, u32_at(b, 28)?) {
+                Some(d) => (RESP_OK_CAPSET, d),
+                None => bad_parameter,
+            },
+            CMD_CTX_CREATE => {
+                if ctx == 0 || self.contexts.len() >= MAX_CONTEXTS || self.contexts.contains(&ctx) {
+                    return Some(bad_context);
+                }
+                let (n, init) = (u32_at(b, 24)? as usize, u32_at(b, 28)?);
+                let name = b
+                    .get(32..32 + n.min(64))
+                    .and_then(|n| std::str::from_utf8(n).ok());
+                if rutabaga.create_context(ctx, init, name).is_err() {
+                    return Some(unspec);
+                }
+                self.contexts.insert(ctx);
+                ok
+            }
+            CMD_CTX_DESTROY => {
+                if !self.contexts.remove(&ctx) {
+                    return Some(bad_context);
+                }
+                done(rutabaga.destroy_context(ctx))
+            }
+            CMD_CTX_ATTACH_RESOURCE | CMD_CTX_DETACH_RESOURCE => {
+                let id = u32_at(b, 24)?;
+                if !self.contexts.contains(&ctx) {
+                    return Some(bad_context);
+                }
+                if !self.held.contains_key(&id) {
+                    return Some(bad_resource);
+                }
+                done(if ty == CMD_CTX_ATTACH_RESOURCE {
+                    rutabaga.context_attach_resource(ctx, id)
+                } else {
+                    rutabaga.context_detach_resource(ctx, id)
+                })
+            }
+            CMD_RESOURCE_CREATE_3D => {
+                let id = u32_at(b, 24)?;
+                let c = ResourceCreate3D {
+                    target: u32_at(b, 28)?,
+                    format: u32_at(b, 32)?,
+                    bind: u32_at(b, 36)?,
+                    width: u32_at(b, 40)?,
+                    height: u32_at(b, 44)?,
+                    depth: u32_at(b, 48)?,
+                    array_size: u32_at(b, 52)?,
+                    last_level: u32_at(b, 56)?,
+                    nr_samples: u32_at(b, 60)?,
+                    flags: u32_at(b, 64)?,
+                };
+                if id == 0
+                    || self.held.len() >= MAX_3D
+                    || self.held.contains_key(&id)
+                    || s.resources.contains_key(&id)
+                {
+                    return Some(bad_resource);
+                }
+                if rutabaga.resource_create_3d(id, c).is_err() {
+                    return Some(unspec);
+                }
+                self.held.insert(
+                    id,
+                    Held {
+                        format: c.format,
+                        width: c.width,
+                        height: c.height,
+                        backing: Vec::new(),
+                    },
+                );
+                ok
+            }
+            CMD_TRANSFER_TO_HOST_3D | CMD_TRANSFER_FROM_HOST_3D => {
+                let id = u32_at(b, 56)?;
+                let t = Transfer3D {
+                    x: u32_at(b, 24)?,
+                    y: u32_at(b, 28)?,
+                    z: u32_at(b, 32)?,
+                    w: u32_at(b, 36)?,
+                    h: u32_at(b, 40)?,
+                    d: u32_at(b, 44)?,
+                    offset: u64_at(b, 48)?,
+                    level: u32_at(b, 60)?,
+                    stride: u32_at(b, 64)?,
+                    layer_stride: u32_at(b, 68)?,
+                };
+                let Some(held) = self.held.get(&id) else {
+                    return Some(bad_resource);
+                };
+                if ty == CMD_TRANSFER_TO_HOST_3D {
+                    done(rutabaga.transfer_write(ctx, id, t, None))
+                } else {
+                    let r = rutabaga.transfer_read(ctx, id, t, None);
+                    // The renderer wrote into the guest's pages by their host address.
+                    for &(addr, len) in &held.backing {
+                        mem.wrote(addr, len as usize);
+                    }
+                    done(r)
+                }
+            }
+            CMD_SUBMIT_3D => {
+                if !self.contexts.contains(&ctx) {
+                    return Some(bad_context);
+                }
+                let n = u32_at(b, 24)? as usize;
+                let mut commands = b.get(32..32 + n)?.to_vec();
+                done(rutabaga.submit_command(ctx, &mut commands, &[]))
+            }
+            CMD_RESOURCE_ATTACH_BACKING if self.held.contains_key(&u32_at(b, 24)?) => {
+                let (id, n) = (u32_at(b, 24)?, u32_at(b, 28)? as usize);
+                if n > MAX_ENTRIES || b.len() < 32 + 16 * n {
+                    return Some(bad_parameter);
+                }
+                let (mut backing, mut vecs) = (Vec::with_capacity(n), Vec::with_capacity(n));
+                for i in 0..n {
+                    let (addr, len) = (u64_at(b, 32 + 16 * i)?, u32_at(b, 40 + 16 * i)?);
+                    // Only whole pieces of the guest's own RAM are lent.
+                    let Some(base) = mem.host(addr, len as usize) else {
+                        return Some(bad_parameter);
+                    };
+                    backing.push((addr, len));
+                    vecs.push(RutabagaIovec {
+                        base: base.cast(),
+                        len: len as usize,
+                    });
+                }
+                if rutabaga.attach_backing(id, vecs).is_err() {
+                    return Some(unspec);
+                }
+                if let Some(h) = self.held.get_mut(&id) {
+                    h.backing = backing;
+                }
+                ok
+            }
+            CMD_RESOURCE_DETACH_BACKING if self.held.contains_key(&u32_at(b, 24)?) => {
+                let id = u32_at(b, 24)?;
+                if let Some(h) = self.held.get_mut(&id) {
+                    h.backing = Vec::new();
+                }
+                done(rutabaga.detach_backing(id))
+            }
+            CMD_RESOURCE_UNREF if self.held.contains_key(&u32_at(b, 24)?) => {
+                let id = u32_at(b, 24)?;
+                self.held.remove(&id);
+                // If it was the screen, the software device forgets it there too.
+                if s.resources.contains_key(&id) {
+                    Gpu::control(s, mem, b);
+                }
+                done(rutabaga.unref_resource(id))
+            }
+            CMD_SET_SCANOUT if self.held.contains_key(&u32_at(b, 44)?) => {
+                let id = u32_at(b, 44)?;
+                let h = self.held.get(&id)?;
+                let known = matches!(h.format, 1..=4 | 67 | 68 | 121 | 134);
+                if !known || h.width > MAX_WIDTH || h.height > MAX_HEIGHT {
+                    return Some(bad_parameter);
+                }
+                // The software device shows it as any resource, from pixels the host holds.
+                s.resources.entry(id).or_insert_with(|| Resource {
+                    format: h.format,
+                    width: h.width,
+                    height: h.height,
+                    backing: Vec::new(),
+                    pixels: Some(vec![0; h.width as usize * h.height as usize * BPP]),
+                });
+                let whole = s.resources.get(&id)?.bounds();
+                let answer = Gpu::control(s, mem, b)?;
+                if answer.0 == RESP_OK_NODATA {
+                    let _ = self.read_back(s, id, whole);
+                }
+                answer
+            }
+            CMD_RESOURCE_FLUSH if self.held.contains_key(&u32_at(b, 40)?) => {
+                let (r, id) = (rect_at(b, 24)?, u32_at(b, 40)?);
+                let _ = rutabaga.resource_flush(id);
+                if !s.resources.contains_key(&id) {
+                    // Flushed, but not the screen: nothing to show.
+                    return Some(ok);
+                }
+                let _ = self.read_back(s, id, r);
+                Gpu::control(s, mem, b)?
+            }
+            // Everything else is the software device's: the screen's size, plain pixel
+            // resources, the pointer.
+            _ => Gpu::control(s, mem, b)?,
+        })
+    }
+}
+
+impl Device for Gpu3d {
+    fn id(&self) -> u32 {
+        self.two.id()
+    }
+    fn features(&self) -> u64 {
+        F_VERSION_1 | F_VIRGL
+    }
+    fn queues(&self) -> usize {
+        2
+    }
+    fn config(&self) -> Vec<u8> {
+        let mut c = self.two.config();
+        c[12..16].copy_from_slice(&(self.capsets.len() as u32).to_le_bytes());
+        c
+    }
+    fn config_write(&mut self, off: usize, data: &[u8]) {
+        self.two.config_write(off, data);
+    }
+    fn config_changed(&mut self) -> bool {
+        self.two.config_changed()
+    }
+    fn notify(&mut self, q: usize, queues: &mut [Queue], mem: &dyn GuestMem) -> bool {
+        let Some(queue) = queues.get_mut(q) else {
+            return false;
+        };
+        let host = self.two.host.clone();
+        let mut used = false;
+        while let Ok(Some(c)) = queue.pop(mem) {
+            let req = c.read_all(mem, MAX_CMD).unwrap_or_default();
+            // The screen is held only while one command is obeyed, so a look is never kept
+            // waiting by a fence.
+            let (n, shown) = {
+                let Ok(mut s) = host.0 .0.lock() else {
+                    return used;
+                };
+                let before = s.frames;
+                let n = if q == 0 {
+                    let (ty, data) = self
+                        .control(&mut s, mem, &req)
+                        .unwrap_or((RESP_ERR_INVALID_PARAMETER, Vec::new()));
+                    Some((ty, data))
+                } else {
+                    let _ = Gpu::cursor(&mut s, mem, &req);
+                    None
+                };
+                (n, s.frames != before)
+            };
+            let n = match n {
+                Some((ty, data)) => {
+                    if let (Some(flags), Some(fence), Some(ctx)) =
+                        (u32_at(&req, 4), u64_at(&req, 8), u32_at(&req, 16))
+                    {
+                        if flags & FLAG_FENCE != 0 {
+                            let ring = req.get(20).copied().unwrap_or(0);
+                            self.renderer.fence(flags, fence, ctx, ring);
+                        }
+                    }
+                    Gpu::answer(&c, mem, &req, ty, &data)
+                }
+                None => 0,
+            };
+            let _ = queue.put(mem, c.head, n);
+            used = true;
+            if shown {
+                host.0 .1.notify_all();
+            }
+        }
+        used
+    }
+    fn reset(&mut self) {
+        for &ctx in &self.contexts {
+            let _ = self.renderer.rutabaga.destroy_context(ctx);
+        }
+        for &id in self.held.keys() {
+            let _ = self.renderer.rutabaga.unref_resource(id);
+        }
+        self.contexts.clear();
+        self.held.clear();
+        self.two.reset();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::virtio::testmem::VecMem;
+
+    fn cmd(ty: u32, ctx: u32, body: &[u32]) -> Vec<u8> {
+        let mut b = vec![0u8; 24];
+        b[0..4].copy_from_slice(&ty.to_le_bytes());
+        b[16..20].copy_from_slice(&ctx.to_le_bytes());
+        for w in body {
+            b.extend_from_slice(&w.to_le_bytes());
+        }
+        b
+    }
 
     // One renderer a process: virglrenderer keeps its state in the process and cannot start
     // twice, so these run as one test.
     #[test]
-    fn the_renderer_starts_and_offers_opengl_with_a_description_of_the_stated_length() {
+    fn the_renderer_starts_and_a_guests_commands_draw_what_a_look_then_shows() {
         let r = Renderer::start(&[CAPSET_VIRGL2]).expect("a host OpenGL driver, software or not");
         let offered = r.capsets();
         println!("capsets {offered:?}");
@@ -114,5 +559,93 @@ mod tests {
             r.capset(CAPSET_VENUS, 0).is_none(),
             "a capset not asked for is not described"
         );
+
+        // The device, spoken to as a guest's driver speaks to it.
+        let mem = VecMem(Mutex::new(vec![0; 0x10000]));
+        let screen = Display::new(Some((64, 64)));
+        let mut g = Gpu3d::new(screen.clone(), r);
+        assert_eq!(g.features() & F_VIRGL, F_VIRGL);
+        assert_eq!(g.config()[12], offered.len() as u8);
+        let mut say = |g: &mut Gpu3d, b: Vec<u8>| {
+            let mut s = screen.0 .0.lock().unwrap();
+            g.control(&mut s, &mem, &b).expect("a whole command")
+        };
+        let (ty, info) = say(&mut g, cmd(CMD_GET_CAPSET_INFO, 0, &[0]));
+        assert_eq!(ty, RESP_OK_CAPSET_INFO);
+        assert_eq!(u32_at(&info, 0), Some(offered[0].id));
+        let (ty, got) = say(&mut g, cmd(CMD_GET_CAPSET, 0, &[CAPSET_VIRGL2, gl.version]));
+        assert_eq!((ty, got.len()), (RESP_OK_CAPSET, gl.size as usize));
+
+        // A context, and in it a 64 by 64 colour buffer (target 2 is a 2D texture, format 2 is
+        // B8G8R8X8, bind 2 is a render target).
+        let mut create = cmd(CMD_CTX_CREATE, 1, &[4, 0]);
+        create.extend_from_slice(b"test");
+        create.resize(24 + 8 + 64, 0);
+        assert_eq!(say(&mut g, create).0, RESP_OK_NODATA);
+        let res = cmd(
+            CMD_RESOURCE_CREATE_3D,
+            1,
+            &[7, 2, 2, 2, 64, 64, 1, 1, 0, 0, 0, 0],
+        );
+        assert_eq!(say(&mut g, res).0, RESP_OK_NODATA);
+        assert_eq!(
+            say(&mut g, cmd(CMD_CTX_ATTACH_RESOURCE, 1, &[7, 0])).0,
+            RESP_OK_NODATA
+        );
+        assert_eq!(
+            say(&mut g, cmd(CMD_SUBMIT_3D, 2, &[0, 0])).0,
+            RESP_ERR_INVALID_CONTEXT_ID,
+            "a context never made runs nothing"
+        );
+
+        // Three virgl commands: make a surface on the buffer, draw to it, clear it to red.
+        let head = |command: u32, object: u32, len: u32| command | object << 8 | len << 16;
+        let one = 1.0f32.to_bits();
+        let virgl = [
+            head(1, 8, 5), // create object: surface
+            1,             // its handle
+            7,             // the resource
+            2,             // B8G8R8X8
+            0,             // level
+            0,             // first and last layer
+            head(5, 0, 3), // set framebuffer state
+            1,             // one colour buffer
+            0,             // no depth
+            1,             // the surface
+            head(7, 0, 8), // clear
+            4,             // colour buffer 0
+            one,           // red
+            0,
+            0,
+            one, // alpha
+            0,   // depth (a double)
+            0,
+            0, // stencil
+        ];
+        let mut body = vec![(virgl.len() * 4) as u32, 0];
+        body.extend_from_slice(&virgl);
+        assert_eq!(say(&mut g, cmd(CMD_SUBMIT_3D, 1, &body)).0, RESP_OK_NODATA);
+        assert!(
+            g.renderer.fence(FLAG_FENCE, 9, 0, 0),
+            "the work is done in time"
+        );
+
+        // The guest shows the buffer and flushes it; a look returns red.
+        let shown = cmd(CMD_SET_SCANOUT, 0, &[0, 0, 64, 64, 0, 7]);
+        assert_eq!(say(&mut g, shown).0, RESP_OK_NODATA);
+        let flush = cmd(CMD_RESOURCE_FLUSH, 0, &[0, 0, 64, 64, 7, 0]);
+        assert_eq!(say(&mut g, flush).0, RESP_OK_NODATA);
+        let frame = screen.look(&mem, true);
+        assert_eq!((frame.width, frame.height), (64, 64));
+        let px = &frame.pixels[..4];
+        println!("pixel {px:?}");
+        assert_eq!(&px[..3], &[0, 0, 255], "blue 0, green 0, red 255");
+
+        // Unreferenced, it is the screen no more.
+        assert_eq!(
+            say(&mut g, cmd(CMD_RESOURCE_UNREF, 0, &[7, 0])).0,
+            RESP_OK_NODATA
+        );
+        assert!(screen.0 .0.lock().unwrap().scanout.is_none());
     }
 }
