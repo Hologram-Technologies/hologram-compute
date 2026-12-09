@@ -1,9 +1,16 @@
 name: Kernel smallest
 
 # The smallest configuration that is still a kernel, and the function census on it: the measured
-# size of a first whole target. One processor, no preemption, a serial console, an initial RAM
-# disk, a memory file system; no network, no modules, no block devices. The configuration is this
-# repository's own text (vv/kernel-smallest/smallest.config) laid on the kernel's `tinyconfig`.
+# size of a first whole target. One processor, a serial console, an initial RAM disk, a memory
+# file system; no network, no modules, no block devices. Preemption is not off: this kernel's tiny
+# configuration for x86 keeps the lazy kind. The configuration is this repository's own text
+# (vv/kernel-smallest/smallest.config) laid on the kernel's `tinyconfig`. A second leg adds the
+# PVH entry (vv/kernel-smallest/pvh.config), which Hologram's own hypervisor enters a kernel by;
+# both legs are counted so the entry's cost in functions is visible. A third leg is the smallest
+# kernel that hypervisor could boot (vv/kernel-smallest/hologram-smallest.config): PVH, ACPI,
+# virtio over MMIO, a virtio disk with an ext4 root, vsock; it is booted on QEMU's microvm machine
+# with the lockstep rig's Alpine root on a virtio-mmio disk. All legs boot under QEMU here, not
+# under Hologram's hypervisor.
 # Nothing of the kernel is committed and nothing built is published: the source is fetched by
 # commit, built, booted and counted here, and only counts, keys, symbol names and causes leave.
 run-name: "Kernel smallest · ${{ github.ref_name }} · ${{ github.sha }}"
@@ -28,13 +35,29 @@ env:
   # The same commit of torvalds/linux and the same instant of Debian's archive as the oracle's.
   LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
   DEBIAN_SNAPSHOT: 20261201T000000Z
+  # The lockstep rig's Alpine root, by the same names as the oracle's workflow keeps it under.
+  ALPINE_VERSION: "3.25.0"
+  ALPINE_MINIROOTFS_SHA256: 2ca566adec81d9e0002c2a50366c3a139236bfc9b5763165fd02809613bab568
 
 jobs:
   smallest:
-    name: The smallest kernel, built, booted to a shell and counted
+    name: The smallest kernel, built, booted to a shell and counted (${{ matrix.leg }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     container: debian:trixie-slim
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: plain
+            texts: smallest.config
+          - leg: pvh
+            texts: smallest.config pvh.config
+          - leg: hologram
+            texts: hologram-smallest.config
+    env:
+      TEXTS: ${{ matrix.texts }}
+      LEG: ${{ matrix.leg }}
     steps:
       - name: Debian's archive at one instant
         run: |
@@ -44,7 +67,7 @@ jobs:
           apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
           DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
-            python3 perl xz-utils busybox-static qemu-system-x86
+            python3 perl xz-utils zstd gzip tar busybox-static qemu-system-x86
           clang --version | head -1
       - uses: actions/checkout@v6
         with:
@@ -63,7 +86,9 @@ jobs:
           cd linux
           make LLVM=1 ARCH=x86_64 tinyconfig
           cp .config ../tiny.config
-          ./scripts/kconfig/merge_config.sh -m .config ../repo/vv/kernel-smallest/smallest.config
+          : > ../ours.config
+          for text in $TEXTS; do cat "../repo/vv/kernel-smallest/$text" >> ../ours.config; done
+          ./scripts/kconfig/merge_config.sh -m .config ../ours.config
           make LLVM=1 ARCH=x86_64 olddefconfig
           # Every line of our text must hold in the configuration the kernel settled on.
           missed=0
@@ -72,25 +97,30 @@ jobs:
               CONFIG_*=*) grep -qxF "$line" .config || { echo "not taken: $line"; missed=1; } ;;
               "# CONFIG_"*" is not set") name=${line#\# }; name=${name% is not set}; if grep -q "^$name=" .config; then echo "still set: $name"; missed=1; fi ;;
             esac
-          done < ../repo/vv/kernel-smallest/smallest.config
+          done < ../ours.config
           test "$missed" = 0
           echo "options set: tinyconfig $(grep -c '^CONFIG_' ../tiny.config), smallest $(grep -c '^CONFIG_' .config)"
-          grep -E "^(# )?CONFIG_(SMP|MODULES|BLOCK|NET|64BIT|PREEMPT[A-Z_]*)[= ]" .config || true
+          grep -E "^(# )?CONFIG_(SMP|MODULES|BLOCK|NET|INET|PCI|64BIT|PVH|HYPERVISOR_GUEST|KVM_GUEST|ACPI|X86_LOCAL_APIC|X86_IO_APIC|VIRTIO_MMIO|VIRTIO_BLK|EXT4_FS|JBD2|FS_MBCACHE|CRC16|CRC32|CRYPTO_CRC32C|VSOCKETS|VIRTIO_VSOCKETS|DEVTMPFS|KERNEL_[A-Z0-9]+|PREEMPT[A-Z_]*)[= ]" .config || true
       - name: Build
         run: |
           set -eu
           cd linux
           make LLVM=1 ARCH=x86_64 LOCALVERSION= -j"$(nproc)" vmlinux bzImage
           ls -l vmlinux arch/x86/boot/bzImage | awk '{print $5, $9}'
+      - name: Lines compiled
+        run: |
+          set -eu
+          here=$(pwd)
+          (cd linux && python3 "$here/repo/vv/kernel-smallest/lines.py") | tee lines.txt
+          { echo "## Lines compiled ($LEG)"; echo; cat lines.txt; } >> "$GITHUB_STEP_SUMMARY"
       - name: Boot to a shell
         run: |
           set -eu
-          mkdir -p root/bin root/proc root/sys root/dev
-          cp /bin/busybox root/bin/busybox 2>/dev/null || cp /usr/bin/busybox root/bin/busybox
-          file root/bin/busybox 2>/dev/null || true
-          cp repo/vv/kernel-smallest/init root/init
-          chmod +x root/init root/bin/busybox
-          (cd root && find . | cpio -o -H newc --quiet) > initrd.cpio
+          mkdir -p tree/bin tree/proc tree/sys tree/dev
+          cp /bin/busybox tree/bin/busybox 2>/dev/null || cp /usr/bin/busybox tree/bin/busybox
+          cp repo/vv/kernel-smallest/init tree/init
+          chmod +x tree/init tree/bin/busybox
+          (cd tree && find . | cpio -o -H newc --quiet) > initrd.cpio
           timeout 300 qemu-system-x86_64 -accel tcg -cpu max -m 256 -nographic -no-reboot \
             -kernel linux/arch/x86/boot/bzImage -initrd initrd.cpio \
             -append "console=ttyS0 panic=-1 rdinit=/init" > console.log 2>&1 || true
@@ -98,25 +128,82 @@ jobs:
           grep -q "SMALLEST-SHELL-ANSWER 42" console.log
           grep "SMALLEST-" console.log | cut -c1-200
           { echo "## It boots to a shell"; echo; echo '```'; grep "SMALLEST-" console.log | cut -c1-200; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Boot to a shell by the PVH entry
+        if: matrix.leg == 'pvh'
+        run: |
+          set -eu
+          # QEMU enters an uncompressed kernel that carries the PVH note by that entry, not by the
+          # boot protocol the compressed image uses. The note must be there, and the shell must answer.
+          llvm-readelf -n linux/vmlinux | grep -q "Xen" || { echo "vmlinux carries no PVH note"; exit 1; }
+          timeout 300 qemu-system-x86_64 -accel tcg -cpu max -m 256 -nographic -no-reboot \
+            -kernel linux/vmlinux -initrd initrd.cpio \
+            -append "console=ttyS0 panic=-1 rdinit=/init" > pvh.log 2>&1 || true
+          tail -n 25 pvh.log | cut -c1-200
+          grep -q "SMALLEST-SHELL-ANSWER 42" pvh.log
+          { echo "## It boots to a shell by the PVH entry (QEMU)"; echo; echo '```'; grep "SMALLEST-" pvh.log | cut -c1-200; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: "Planted defect: an init that does not reach the shell"
         run: |
           set -eu
-          sed 's/^exec .*$/exec \/bin\/busybox false/' repo/vv/kernel-smallest/init > root/init
-          (cd root && find . | cpio -o -H newc --quiet) > planted.cpio
+          sed 's/^exec .*$/exec \/bin\/busybox false/' repo/vv/kernel-smallest/init > tree/init
+          (cd tree && find . | cpio -o -H newc --quiet) > planted.cpio
           timeout 120 qemu-system-x86_64 -accel tcg -cpu max -m 256 -nographic -no-reboot \
             -kernel linux/arch/x86/boot/bzImage -initrd planted.cpio \
             -append "console=ttyS0 panic=-1 rdinit=/init" > planted.log 2>&1 || true
           if grep -q "SMALLEST-SHELL-ANSWER 42" planted.log; then echo "the check passed without a shell"; exit 1; fi
           echo "no shell answer, as planted"
+      - name: The lockstep rig's Alpine root
+        if: matrix.leg == 'hologram'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            root/disk.img.zst
+            root/packages.txt
+          key: alpine-root-${{ env.ALPINE_VERSION }}-${{ env.ALPINE_MINIROOTFS_SHA256 }}-${{ hashFiles('repo/vv/kernel/alpine/root.sh') }}
+          fail-on-cache-miss: true
+      - name: Boot from a virtio-mmio disk to Alpine's shell, by the PVH entry
+        if: matrix.leg == 'hologram'
+        run: |
+          set -eu
+          # QEMU's microvm machine: no PCI, virtio over MMIO announced through ACPI, and an
+          # uncompressed kernel entered by its PVH note. The command line is the engine's as the
+          # note reads it, with our first program named. It is QEMU, not Hologram's hypervisor.
+          llvm-readelf -n linux/vmlinux | grep -q "Xen" || { echo "vmlinux carries no PVH note"; exit 1; }
+          zstd -q -d root/disk.img.zst -o disk.img
+          cp repo/vv/kernel-smallest/init-hologram tree/init
+          chmod +x tree/init
+          mkdir -p tree/mnt
+          (cd tree && find . | cpio -o -H newc --quiet) > hologram.cpio
+          timeout 400 qemu-system-x86_64 -M microvm,acpi=on -accel tcg -cpu max -m 512 -nographic -no-reboot \
+            -kernel linux/vmlinux -initrd hologram.cpio \
+            -drive id=disk,file=disk.img,format=raw,if=none -device virtio-blk-device,drive=disk \
+            -append "console=ttyS0 8250.nr_uarts=1 pci=off panic=-1 rdinit=/init root=/dev/vda rw" > hologram.log 2>&1 || true
+          tail -n 30 hologram.log | cut -c1-200
+          grep -q "SMALLEST-ROOT ext4, Alpine $ALPINE_VERSION" hologram.log
+          grep -q "SMALLEST-DISK .* by virtio_blk on virtio" hologram.log
+          grep -q "SMALLEST-VSOCK the socket family is registered" hologram.log
+          grep -q "SMALLEST-SHELL-ANSWER 42 from /bin/busybox on the disk" hologram.log
+          grep -a "virtio-mmio\|ACPI: \|Booting paravirtualized\|PVH" hologram.log | head -12 | cut -c1-200 || true
+          { echo "## It boots from a virtio-mmio disk to Alpine's shell (QEMU microvm, PVH entry)"; echo; echo '```'; grep "SMALLEST-" hologram.log | cut -c1-200; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: "Planted defect: no disk"
+        if: matrix.leg == 'hologram'
+        run: |
+          set -eu
+          timeout 400 qemu-system-x86_64 -M microvm,acpi=on -accel tcg -cpu max -m 512 -nographic -no-reboot \
+            -kernel linux/vmlinux -initrd hologram.cpio \
+            -append "console=ttyS0 8250.nr_uarts=1 pci=off panic=-1 rdinit=/init root=/dev/vda rw" > nodisk.log 2>&1 || true
+          grep "SMALLEST-" nodisk.log | cut -c1-200 || true
+          if grep -q "SMALLEST-SHELL-ANSWER" nodisk.log; then echo "the check passed without a disk"; exit 1; fi
+          grep -q "SMALLEST-NO-DISK" nodisk.log
+          echo "no disk, no answer, as planted"
       - name: Census
         run: |
           set -eu
           : > order
           here=$(pwd)
           (cd linux && python3 "$here/repo/vv/kernel/census/census.py" run "$here/order" "$here/census.md" "$here/register.tsv")
-          { echo; echo "## The census on the smallest configuration"; echo; cat census.md; } >> "$GITHUB_STEP_SUMMARY"
+          { echo; echo "## The census on the smallest configuration ($LEG)"; echo; cat census.md; } >> "$GITHUB_STEP_SUMMARY"
           wc -l register.tsv
       - uses: actions/upload-artifact@v4
         with:
-          name: census-smallest
+          name: census-smallest-${{ matrix.leg }}
           path: census.md
