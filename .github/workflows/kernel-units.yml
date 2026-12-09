@@ -29,6 +29,8 @@ on:
 
 permissions:
   contents: read
+  # To ask whether a unit's inputs already passed: the list of this repository's caches.
+  actions: read
 
 concurrency:
   group: kernel-units-${{ github.ref }}
@@ -56,12 +58,14 @@ jobs:
     outputs:
       units: ${{ steps.which.outputs.units }}
       parts: ${{ steps.parts.outputs.parts }}
+      keys: ${{ steps.which.outputs.keys }}
     steps:
       - uses: actions/checkout@v6
       - id: which
         env:
           ASKED: ${{ inputs.units }}
           BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           all=$(python3 vv/kernel/kit/unit.py list vv/kernel/units)
@@ -79,8 +83,10 @@ jobs:
             fi
           fi
           for unit in $chosen; do echo "$all" | grep -q -x "$unit" || { echo "no such unit: $unit"; exit 1; }; done
-          units=$(printf '%s\n' $chosen | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
-          echo "units=$units" | tee -a "$GITHUB_OUTPUT"
+          # A unit is run only if something it is made from changed since it last passed.
+          forced=0; if [ -n "${ASKED:-}" ]; then forced=1; fi
+          python3 vv/kernel/kit/passed.py vv/kernel/units "$GITHUB_REPOSITORY_OWNER" "$forced" $chosen | tee -a "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_OUTPUT"
       # A unit that is part of a kernel module has its description under vv/kernel/parts and
       # its own row below. Every such unit runs on every run.
       - id: parts
@@ -375,6 +381,7 @@ jobs:
   unit:
     name: ${{ matrix.unit }}
     needs: [discover, oracle, root, harness]
+    if: ${{ needs.discover.outputs.units != '[]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -382,6 +389,7 @@ jobs:
     uses: ./.github/workflows/kernel-unit.yml
     with:
       unit: ${{ matrix.unit }}
+      result_key: ${{ fromJSON(needs.discover.outputs.keys)[matrix.unit] }}
       oracle_key: ${{ needs.oracle.outputs.oracle_key }}
       tree_key: ${{ needs.oracle.outputs.tree_key }}
       root_key: ${{ needs.root.outputs.root_key }}
