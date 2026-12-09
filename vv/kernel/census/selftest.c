@@ -12,7 +12,14 @@ KEEP int calls_pure(int a) { return add(a, 3) + 1; }
 KEEP int calls_closure(int a) { return calls_pure(a) ^ 5; }
 KEEP int reads(const int *p) { return *p; }
 KEEP void writes(int *p, int v) { *p = v; }
-KEEP unsigned loops(unsigned n) { unsigned x = 1; while (n--) x = x * 7 + (x >> 3); return x; }
+KEEP unsigned loops(unsigned n)
+{
+	unsigned x = 1;
+#pragma clang loop unroll(disable)
+	while (n--)
+		x = x * 7 + (x >> 3);
+	return x;
+}
 KEEP int global_read(void) { return state; }
 KEEP void global_write(int v) { state = v; }
 KEEP int indirect(int (*f)(int), int a) { return f(a) + 1; }
