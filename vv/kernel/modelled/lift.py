@@ -454,32 +454,14 @@ def clean(name):
     return re.sub(r"\W", "_", name)
 
 
-class Names:
-    """Definition names, one per function, the same name never given twice in a module."""
-
-    def __init__(self):
-        self.taken = {}
-        self.used = set()
-
-    def of(self, mark, symbol):
-        if mark not in self.taken:
-            base = "k_" + clean(symbol)
-            name, count = base, 1
-            while name in self.used:
-                count += 1
-                name = f"{base}_x{count}"
-            self.used.add(name)
-            self.taken[mark] = name
-        return self.taken[mark]
-
-
 class Space:
-    """Addresses the lifter makes up: constant data and stack memory, never the same twice."""
+    """Addresses the lifter makes up: constant data and stack memory, never the same twice.
+    Each unit (one source's text) has its own stretch, so units can be lifted apart."""
 
-    def __init__(self):
+    def __init__(self, unit=0):
         self.data = {}
-        self.next_data = DATA_BASE
-        self.next_stack = STACK_BASE
+        self.next_data = DATA_BASE + (unit << 26)
+        self.next_stack = STACK_BASE + (unit << 26)
 
     def constant(self, mark, size):
         if mark not in self.data:
@@ -494,23 +476,23 @@ class Space:
 
 
 class Function:
-    def __init__(self, module, symbol, name, space, lifted, unit="", defect=None):
+    def __init__(self, module, symbol, name, space, unit=0, defect=None):
         self.module = module
         self.layout = module.layout
         self.symbol = symbol
         self.name = name
         self.space = space
-        self.lifted = lifted  # symbol -> {"name", "arguments", "returns"} for functions lifted earlier
         self.unit = unit
         self.notes = set()
         self.data = []  # (address, bytes)
         self.seen_data = {}
         self.count = 0
-        self.callees = set()
+        self.calls = []  # (symbol, number of arguments) of every function called by name
         self.defect = defect  # None, or which constant (counted from 0) to raise by one
         self.constants = 0
         self.planted = None
         head, body = module.functions[symbol]
+        self.internal = bool(re.match(r"define (internal|private)\b", head))
         self.read_head(head)
         self.read_body(body)
 
@@ -1060,19 +1042,15 @@ class Function:
             if symbol.startswith("llvm."):
                 return self.intrinsic(target, symbol, arguments, width)
             terms = [self.term(value, kind) for kind, value in arguments]
-            self.callees.add(symbol)
-            if NO_RETURN.match(symbol) and symbol not in self.lifted:
+            if NO_RETURN.match(symbol) and symbol not in self.module.functions:
                 self.trap = True
                 self.notes.add("a call of a function that does not return, taken as a trap")
                 return ""
-            if symbol not in self.lifted:
-                raise Refuse("calls a function that is not lifted")
-            made = self.lifted[symbol]
-            if len(terms) != made["arguments"]:
-                raise Refuse("a call whose arguments do not match the function")
+            # which definition this is, is settled when the units are put together
+            self.calls.append((symbol, len(terms)))
             ran, memory = self.fresh("ran"), self.fresh("m")
             result = target or self.fresh("u")
-            text = (f"(match ({made['name']} {self.memory} callbacks {self.fuel}{''.join(' ' + term for term in terms)}) | Option.none => {NONE} "
+            text = (f"(match (@@{symbol}@@ {self.memory} callbacks {self.fuel}{''.join(' ' + term for term in terms)}) | Option.none => {NONE} "
                     f"| Option.some {ran} => (match {ran} | Ran.trapped => {TRAPPED} | Ran.returned {memory} {result} => ")
             self.memory = memory
             return text
@@ -1252,7 +1230,9 @@ class Function:
             "blocks": len(self.reach),
             "loops": loops,
             "notes": sorted(self.notes),
-            "callees": sorted(self.callees),
+            "unit": self.unit,
+            "internal": self.internal,
+            "calls": sorted(set(self.calls)),
             "defect": self.planted,
             "text": NL.join(definitions),
         }
@@ -1265,72 +1245,118 @@ class Function:
         return body + ")" * opened
 
 
-def lift_function(module, symbol, names, space, lifted, unit="", defect=None):
-    """A lifted function's record, or raise Refuse."""
-    try:
-        return Function(module, symbol, names.of((unit, symbol), symbol), space, lifted, unit, defect).lift()
-    except (ValueError, IndexError, KeyError, StopIteration, TypeError, AttributeError):
-        raise Refuse("a line the reader does not understand")
+def lift_unit(text, unit=0, defect=None):
+    """Every function of one unit's text, each on its own. Returns (records, refusals by symbol).
 
-
-def lift_module(text, wanted=None, unit="", defect=None):
-    """Every wanted function of a module, callees first. Returns (lifted records, refusals)."""
+    A call by name is left as `@@symbol@@` in a record's text: `assemble` settles which
+    definition it is, once every unit is read. defect: None, a number (which constant to raise by
+    one in every function) or a map from symbol to number."""
     module = Module(text)
-    names, space = Names(), Space()
-    lifted, refused, order = {}, {}, []
-    state = {}
-
-    def pick(symbol):
-        """defect: None, a number for every function, or a map from symbol to number."""
-        if isinstance(defect, dict):
-            return defect.get(symbol, 0)
-        return defect
-
-    def visit(symbol, trail):
-        if symbol in lifted or symbol in refused:
-            return
-        if symbol in trail:
-            refused[symbol] = "calls itself, directly or through another"
-            return
-        for _ in range(64):
+    space = Space(unit)
+    lifted, refused = [], {}
+    for symbol in module.order:
+        pick = defect.get(symbol, 0) if isinstance(defect, dict) else defect
+        try:
             try:
-                made = lift_function(module, symbol, names, space, lifted, unit, pick(symbol))
-            except Refuse as cause:
-                reason = str(cause)
-                if reason == "calls a function that is not lifted":
-                    # lift what it calls in this module first, then try again
-                    pending = [callee for callee in state.setdefault(symbol, calls_of(module, symbol))
-                               if callee in module.functions and callee not in lifted and callee not in refused and callee != symbol]
-                    if pending:
-                        for callee in pending:
-                            visit(callee, trail | {symbol})
-                        if symbol in refused:
-                            return
-                        continue
-                refused[symbol] = reason
-                return
-            lifted[symbol] = made
-            order.append(symbol)
-            return
-        refused[symbol] = "calls a function that is not lifted"
+                lifted.append(Function(module, symbol, f"k_{clean(symbol)}_u{unit}", space, unit, pick).lift())
+            except (ValueError, IndexError, KeyError, StopIteration, TypeError, AttributeError):
+                raise Refuse("a line the reader does not understand")
+        except Refuse as cause:
+            refused[symbol] = str(cause)
+    return lifted, refused
 
-    for symbol in (wanted if wanted is not None else module.order):
-        if symbol not in module.functions:
+
+CALL = re.compile(r"@@([^@]+)@@")
+HELD = "calls a function that is not lifted"
+CYCLE = "calls itself, directly or through another"
+
+
+def assemble(records, roots=None):
+    """Put units together: settle each call by name, drop what calls something not lifted.
+
+    Returns (final records in an order where every callee comes first, refusals by (unit, symbol),
+    for each callee name the number of functions it alone holds back). roots: (unit, symbol)
+    marks; given, only those and what they call are kept."""
+    by_mark = {(record["unit"], record["symbol"]): record for record in records}
+    exported = {}
+    for record in records:
+        if not record["internal"]:
+            exported.setdefault(record["symbol"], record["unit"])
+
+    def settle(record, symbol):
+        if (record["unit"], symbol) in by_mark:
+            return (record["unit"], symbol)
+        if symbol in exported:
+            return (exported[symbol], symbol)
+        return None
+
+    refused, holds = {}, {}
+    state = {}  # mark -> "open", True (kept) or False
+    order = []
+
+    def visit(mark):
+        stack = [(mark, None)]
+        while stack:
+            current, pending = stack[-1]
+            record = by_mark[current]
+            if pending is None:
+                state[current] = "open"
+                pending = [settle(record, symbol) for symbol, _ in record["calls"]]
+                missing = [symbol for (symbol, _), found in zip(record["calls"], pending) if found is None]
+                wrong = [symbol for (symbol, count), found in zip(record["calls"], pending) if found is not None and by_mark[found]["arguments"] != count]
+                if missing or wrong:
+                    state[current] = False
+                    refused[current] = HELD if missing else "a call whose arguments do not match the function"
+                    if len(set(missing)) == 1 and not wrong:
+                        holds[missing[0]] = holds.get(missing[0], 0) + 1
+                    stack.pop()
+                    continue
+                stack[-1] = (current, pending)
+            moved = False
+            while pending:
+                after = pending[-1]
+                if after not in state:
+                    stack.append((after, None))
+                    moved = True
+                    break
+                if state[after] == "open":
+                    state[current] = False
+                    refused[current] = CYCLE
+                    break
+                if state[after] is False:
+                    state[current] = False
+                    refused[current] = HELD
+                    break
+                pending.pop()
+            if moved:
+                continue
+            if state[current] == "open":
+                state[current] = True
+                order.append(current)
+            stack.pop()
+
+    for mark in (roots if roots is not None else sorted(by_mark)):
+        if mark in by_mark and mark not in state:
+            visit(mark)
+    final = []
+    for mark in order:
+        record = dict(by_mark[mark])
+        record["text"] = CALL.sub(lambda found: by_mark[settle(record, found.group(1))]["name"], record["text"])
+        final.append(record)
+    return final, refused, holds
+
+
+def lift_module(text, wanted=None, defect=None):
+    """One unit on its own: (final records, refusals by symbol)."""
+    lifted, refused = lift_unit(text, 0, defect)
+    roots = None if wanted is None else [(0, symbol) for symbol in wanted]
+    final, more, _ = assemble(lifted, roots)
+    for (_, symbol), cause in more.items():
+        refused[symbol] = cause
+    for symbol in wanted or []:
+        if symbol not in refused and not any(record["symbol"] == symbol for record in final):
             refused[symbol] = "not defined in this text"
-            continue
-        visit(symbol, frozenset())
-    return [lifted[symbol] for symbol in order], refused
-
-
-def calls_of(module, symbol):
-    head, body = module.functions[symbol]
-    found = []
-    for line in body:
-        for callee in re.findall(r'call [^@(]*@("[^"]+"|[-\w.$]+)\(', line):
-            callee = callee.strip('"')
-            if callee not in found:
-                found.append(callee)
-    return found
+    return final, refused
 
 
 def main():

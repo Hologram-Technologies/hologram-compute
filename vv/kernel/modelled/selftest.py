@@ -126,6 +126,7 @@ SPECS = {
 }
 # Which constant to raise where the first changes nothing a call can show.
 DEFECTS = {"t_branch": 1, "t_unhex": 1, "t_show": 1}
+DEFECTS_ALL = dict({name: 0 for name in ("t_inner", "t_fill4")}, **DEFECTS)
 BITS = {"u64": 64, "u32": 32, "s32": 32, "s8": 8, "s16": 16, "u16": 16, "void": 0}
 NATIVE = {"u64": ctypes.c_uint64, "u32": ctypes.c_uint32, "s32": ctypes.c_int32, "s8": ctypes.c_int8, "s16": ctypes.c_int16,
           "u16": ctypes.c_uint16, "void": None}
@@ -253,6 +254,8 @@ def main():
     source = os.path.join(HERE, "selftest.c")
     flags = ["-O2", "-fwrapv", "-fno-strict-aliasing", "-fno-stack-protector", "-fno-vectorize", "-fno-slp-vectorize", "-mno-sse"]
     text = run(["clang"] + flags + ["-S", "-emit-llvm", "-Xclang", "-discard-value-names", "-o", "-", source])
+    with open(os.path.join(work, "selftest.ll"), "w", encoding="utf-8", newline=NL) as out:
+        out.write(text)
     run(["clang", "-O2", "-fwrapv", "-fno-strict-aliasing", "-shared", "-fPIC", "-o", os.path.join(work, "selftest.so"), source])
     library = ctypes.CDLL(os.path.join(work, "selftest.so"))
     calls_out = os.path.join(work, "selftest.calls.d")
@@ -260,7 +263,7 @@ def main():
 
     failed = []
     for planted in (False, True):
-        lifted, refused = lift.lift_module(text, list(SPECS), defect=DEFECTS if planted else None)
+        lifted, refused = lift.lift_module(text, list(SPECS), DEFECTS_ALL if planted else None)
         if not planted:
             for name, cause in sorted(refused.items()):
                 print(f"REFUSED {name}: {cause}")
