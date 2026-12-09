@@ -101,6 +101,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Output "proof_link failed"; exit 1 }
           Write-Output "proof_link ok"
           Copy-Item build/Release/gfxstream_backend.dll proof/target/debug/
+      # A hosted runner has no Vulkan driver, and the renderer will not start without one. Mesa's
+      # software driver (lavapipe) is taken from the mesa-dist-win project's newest release, its
+      # name and hash printed: a proof may float, anything that ships must pin. It is used only
+      # on this runner, to learn whether the renderer starts once any Vulkan driver exists.
+      - name: A software Vulkan driver for the runner
+        if: always()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo pal1000/mesa-dist-win --pattern "*release-msvc.7z" --dir mesa
+          Get-ChildItem mesa | ForEach-Object { "$($_.Name) $($_.Length) $((Get-FileHash $_.FullName -Algorithm SHA256).Hash)" }
+          7z x (Get-ChildItem mesa/*.7z | Select-Object -First 1).FullName -omesa/out -y | Select-Object -Last 3
+          $icd = Get-ChildItem -Recurse mesa/out -Filter lvp_icd.x86_64.json | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
+          if (-not $icd) { Write-Output "no lavapipe driver in the archive"; Get-ChildItem -Recurse mesa/out -Filter *icd*.json | Select-Object FullName; exit 1 }
+          Write-Output "driver $($icd.FullName)"
+          Get-Content $icd.FullName
+          "VK_DRIVER_FILES=$($icd.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VK_ICD_FILENAMES=$($icd.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       # The earlier run sat in one step for 27 minutes and its output was lost when it was
       # cancelled, so the run has its own short limit and its output goes to files first.
       - name: Run it
