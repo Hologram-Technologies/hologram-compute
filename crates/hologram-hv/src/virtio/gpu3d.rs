@@ -190,6 +190,9 @@ impl Gpu3d {
     #[must_use]
     pub fn new(host: Display, renderer: Renderer) -> Self {
         let capsets = renderer.capsets();
+        if let Ok(mut s) = host.0 .0.lock() {
+            s.gpu = true;
+        }
         Self {
             two: Gpu::new(host),
             renderer,

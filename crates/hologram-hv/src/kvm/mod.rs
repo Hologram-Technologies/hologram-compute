@@ -46,7 +46,7 @@ use crate::virtio::input::{Input, InputDevice, InputHost, Kind};
 use crate::virtio::net::{Forwards, Net, PolicyEgress};
 use crate::virtio::serial::Serial;
 use crate::virtio::vsock::{Stream, Vsock, VsockHost};
-use crate::virtio::{GuestMem, Transport};
+use crate::virtio::{Device, GuestMem, Transport};
 use mem::{GuestRam, Pager};
 
 const BACKEND: &[u8] = b"kvm-x86_64";
@@ -347,7 +347,7 @@ impl KvmMachine {
                 forwards.clone(),
             )))),
             Mutex::new(Transport::new(Box::new(Vsock::new(vsock.clone())))),
-            Mutex::new(Transport::new(Box::new(Gpu::new(display.clone())))),
+            Mutex::new(Transport::new(Self::screen_device(&cfg, &display))),
             Mutex::new(Transport::new(Box::new(InputDevice::new(
                 Kind::Keyboard,
                 keys.clone(),
@@ -1036,6 +1036,35 @@ impl KvmMachine {
         r
     }
 
+    /// The screen device: the 3D one where `hvGpu` says the guest draws with the GPU (the
+    /// caller's two facts, and the renderer having started), the software one otherwise.
+    #[cfg(feature = "gpu3d")]
+    fn screen_device(cfg: &Config, display: &Display) -> Box<dyn Device> {
+        use crate::policy::{self, Window};
+        use crate::virtio::gpu::gpu3d::{Gpu3d, Renderer, CAPSET_VIRGL2};
+        // `Config::gpu` is the caller's word for both of its facts.
+        let window = Window::Own;
+        let renderer = cfg.gpu.then(|| Renderer::start(&[CAPSET_VIRGL2]));
+        let started = matches!(renderer, Some(Ok(_)));
+        match renderer {
+            Some(Ok(r)) if policy::gpu(window, cfg.gpu, started) => {
+                Box::new(Gpu3d::new(display.clone(), r))
+            }
+            other => {
+                if let Some(Err(e)) = other {
+                    eprintln!("hv: {e}; the guest draws in software");
+                }
+                Box::new(Gpu::new(display.clone()))
+            }
+        }
+    }
+
+    /// The screen device: the software one.
+    #[cfg(not(feature = "gpu3d"))]
+    fn screen_device(_cfg: &Config, display: &Display) -> Box<dyn Device> {
+        Box::new(Gpu::new(display.clone()))
+    }
+
     /// Replace the workspace with one saved in the emulator's encoding (written while asleep).
     pub fn adopt_workspace(&self, saved: &[u8]) {
         if let (Some(fs), Ok(mut w)) = (
@@ -1054,6 +1083,12 @@ impl KvmMachine {
 
 impl KvmMachine {
     fn sleep_inner(&mut self) -> Result<(Snapshot, Stats), MachineError> {
+        if self.display.gpu() {
+            // The renderer's state is not saved yet; a sleep would wake to a broken screen.
+            return Err(MachineError::Host(
+                "a machine that draws with the GPU does not sleep yet".into(),
+            ));
+        }
         let written_before = self.store.bytes_written();
         let mut stats = self.read_stats();
         self.agent = None;

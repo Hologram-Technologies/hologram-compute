@@ -88,6 +88,8 @@ fn main() {
             let (w, h) = v.split_once('x').expect("--screen WxH");
             (w.parse().expect("--screen"), h.parse().expect("--screen"))
         }),
+        #[cfg(feature = "gpu3d")]
+        gpu: a.contains_key("gpu"),
     };
     let fail = |e: hologram_hv::MachineError| -> ! {
         eprintln!("hv: {e}");

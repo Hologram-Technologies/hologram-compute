@@ -284,6 +284,8 @@ struct Shared {
     /// flushed touches, and the band of pixels being compared.
     marked: Vec<bool>,
     band: Vec<u8>,
+    /// Whether the guest's drawing commands are run by the host's GPU renderer.
+    gpu: bool,
 }
 
 impl Shared {
@@ -325,6 +327,13 @@ impl Display {
             s.size = size.map(|(w, h)| (w.min(MAX_WIDTH), h.min(MAX_HEIGHT)));
         }
         d
+    }
+
+    /// Whether the guest's drawing commands are run by the host's GPU renderer (false: the
+    /// guest draws in software and sends pixels).
+    #[must_use]
+    pub fn gpu(&self) -> bool {
+        self.0 .0.lock().is_ok_and(|s| s.gpu)
     }
 
     /// The size offered to the guest.
