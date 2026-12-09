@@ -957,5 +957,298 @@ mod tests {
             RESP_OK_NODATA
         );
         assert!(screen.0 .0.lock().unwrap().scanout.is_none());
+        // A storm: commands no driver would send, by the thousand, from fixed seeds so a
+        // failure can be run again. What is asked of the device and the renderer is only
+        // that they neither stop the process nor stop answering; what each command answers
+        // is not judged. Sizes are kept small: nothing here bounds what a resource may ask
+        // of the host's memory, and a runner that ran out would say nothing.
+        let say_each = std::env::var_os("HV_GPU_STORM_SAY").is_some();
+        let mut answers = BTreeMap::<u32, u32>::new();
+        let mut short = 0u32;
+        for seed in [
+            0x9E37_79B9_7F4A_7C15u64,
+            1,
+            0xDEAD_BEEF,
+            0x0123_4567_89AB_CDEF,
+        ] {
+            let mut x = seed;
+            let mut next = move || {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x
+            };
+            for i in 0..5000u32 {
+                let b = storm(&mut next);
+                if say_each || i % 1000 == 0 {
+                    eprintln!("storm seed {seed:#x} command {i}: {b:02x?}");
+                }
+                let answer = g
+                    .on(|d| {
+                        let mut s = screen.0 .0.lock().unwrap();
+                        d.control(&mut s, &mem, &b)
+                    })
+                    .expect("the thread lives");
+                match answer {
+                    Some((ty, _)) => *answers.entry(ty).or_default() += 1,
+                    None => short += 1,
+                }
+                if i % 200 == 199 {
+                    g.on(|d| d.renderer.fence(FLAG_FENCE, u64::from(i), 0, 0))
+                        .expect("the thread lives");
+                    let _ = screen.look(&mem, true);
+                }
+                if i % 1700 == 1699 {
+                    g.reset();
+                }
+            }
+        }
+        println!("storm answers {answers:x?}, cut short {short}");
+        assert!(
+            answers.get(&RESP_OK_NODATA).copied().unwrap_or(0) > 100,
+            "the storm reached the device: some commands were obeyed"
+        );
+
+        // After it, reset as a guest's driver resets, the device draws as before.
+        g.reset();
+        let mut create = cmd(CMD_CTX_CREATE, 3, &[4, 0]);
+        create.extend_from_slice(b"test");
+        create.resize(24 + 8 + 64, 0);
+        assert_eq!(say(&mut g, create).0, RESP_OK_NODATA);
+        let res = cmd(
+            CMD_RESOURCE_CREATE_3D,
+            3,
+            &[21, 2, 2, 2, 64, 64, 1, 1, 0, 0, 0, 0],
+        );
+        assert_eq!(say(&mut g, res).0, RESP_OK_NODATA);
+        assert_eq!(
+            say(&mut g, cmd(CMD_CTX_ATTACH_RESOURCE, 3, &[21, 0])).0,
+            RESP_OK_NODATA
+        );
+        let green = [
+            head(1, 8, 5),
+            1,
+            21,
+            2,
+            0,
+            0,
+            head(5, 0, 3),
+            1,
+            0,
+            1,
+            head(7, 0, 8),
+            4,
+            0,
+            one, // green
+            0,
+            one,
+            0,
+            0,
+            0,
+        ];
+        let mut body = vec![(green.len() * 4) as u32, 0];
+        body.extend_from_slice(&green);
+        assert_eq!(say(&mut g, cmd(CMD_SUBMIT_3D, 3, &body)).0, RESP_OK_NODATA);
+        assert!(g
+            .on(|d| d.renderer.fence(FLAG_FENCE, 10, 0, 0))
+            .expect("the thread"));
+        let shown = cmd(CMD_SET_SCANOUT, 0, &[0, 0, 64, 64, 0, 21]);
+        assert_eq!(say(&mut g, shown).0, RESP_OK_NODATA);
+        let flush = cmd(CMD_RESOURCE_FLUSH, 0, &[0, 0, 64, 64, 21, 0]);
+        assert_eq!(say(&mut g, flush).0, RESP_OK_NODATA);
+        let frame = screen.look(&mem, true);
+        let px = &frame.pixels[..4];
+        println!("pixel after the storm {px:?}");
+        assert_eq!(&px[..3], &[0, 255, 0], "blue 0, green 255, red 0");
+    }
+
+    /// One command of the storm: a known type more often than not, with numbers that are
+    /// mostly small (so they name things that exist) and sometimes anything at all.
+    fn storm(next: &mut impl FnMut() -> u64) -> Vec<u8> {
+        let mut r = |n: u64| (next() % n) as u32;
+        // A number that names something, or now and then any number.
+        let id = |r: &mut dyn FnMut(u64) -> u32| match r(20) {
+            0 => r(u64::from(u32::MAX)),
+            1 => 0,
+            _ => 1 + r(12),
+        };
+        // A size: small, now and then nothing, large, or anything.
+        let size = |r: &mut dyn FnMut(u64) -> u32| match r(100) {
+            0 => r(u64::from(u32::MAX)),
+            1 | 2 => 1 + r(4096),
+            3..=6 => 0,
+            _ => 1 + r(256),
+        };
+        let any = |r: &mut dyn FnMut(u64) -> u32| match r(4) {
+            0 => r(u64::from(u32::MAX)),
+            _ => r(16),
+        };
+        let format = |r: &mut dyn FnMut(u64) -> u32| match r(4) {
+            0 => r(400),
+            _ => [1, 2, 3, 4, 67, 68, 121, 134][r(8) as usize],
+        };
+        let ctx = match r(10) {
+            0 => r(u64::from(u32::MAX)),
+            _ => r(5),
+        };
+        let kind = r(22);
+        let (ty, mut body): (u32, Vec<u32>) = match kind {
+            0 => (CMD_CTX_CREATE, vec![r(80), [0, 0, 2, 4][r(4) as usize]]),
+            1 => (CMD_CTX_DESTROY, vec![]),
+            2 => (CMD_CTX_ATTACH_RESOURCE, vec![id(&mut r), 0]),
+            3 => (CMD_CTX_DETACH_RESOURCE, vec![id(&mut r), 0]),
+            4 | 5 => (
+                CMD_RESOURCE_CREATE_3D,
+                vec![
+                    id(&mut r),
+                    r(10),
+                    format(&mut r),
+                    1 << r(20),
+                    size(&mut r),
+                    size(&mut r),
+                    1 + r(3) * r(2),
+                    1 + r(3) * r(2),
+                    r(4),
+                    r(5),
+                    r(4),
+                    0,
+                ],
+            ),
+            6 | 7 => {
+                let ty = if kind == 6 {
+                    CMD_TRANSFER_TO_HOST_3D
+                } else {
+                    CMD_TRANSFER_FROM_HOST_3D
+                };
+                let at = [any(&mut r), any(&mut r), any(&mut r)];
+                let by = [size(&mut r), size(&mut r), r(3)];
+                (
+                    ty,
+                    vec![
+                        at[0],
+                        at[1],
+                        at[2],
+                        by[0],
+                        by[1],
+                        by[2],
+                        any(&mut r),
+                        r(2) * any(&mut r),
+                        id(&mut r),
+                        r(4),
+                        any(&mut r),
+                        any(&mut r),
+                    ],
+                )
+            }
+            8..=11 => {
+                // Drawing commands for the renderer's own reader: a head of command, object
+                // and length, then words; the length is right more often than not.
+                let mut words = Vec::new();
+                for _ in 0..1 + r(6) {
+                    let len = r(12);
+                    words.push(r(64) | r(16) << 8 | len << 16);
+                    let said = if r(8) == 0 { r(20) } else { len };
+                    for _ in 0..said {
+                        words.push(match r(3) {
+                            0 => id(&mut r),
+                            1 => any(&mut r),
+                            _ => 1.0f32.to_bits(),
+                        });
+                    }
+                }
+                let n = if r(10) == 0 {
+                    any(&mut r)
+                } else {
+                    (words.len() * 4) as u32
+                };
+                let mut body = vec![n, 0];
+                body.extend_from_slice(&words);
+                (CMD_SUBMIT_3D, body)
+            }
+            12 => (
+                CMD_RESOURCE_CREATE_2D,
+                vec![id(&mut r), format(&mut r), size(&mut r), size(&mut r)],
+            ),
+            13 => (CMD_RESOURCE_UNREF, vec![id(&mut r), 0]),
+            14 => (
+                CMD_SET_SCANOUT,
+                vec![
+                    any(&mut r),
+                    any(&mut r),
+                    size(&mut r),
+                    size(&mut r),
+                    r(2),
+                    id(&mut r),
+                ],
+            ),
+            15 => (
+                CMD_RESOURCE_FLUSH,
+                vec![
+                    any(&mut r),
+                    any(&mut r),
+                    size(&mut r),
+                    size(&mut r),
+                    id(&mut r),
+                    0,
+                ],
+            ),
+            16 => (
+                CMD_TRANSFER_TO_HOST_2D,
+                vec![
+                    any(&mut r),
+                    any(&mut r),
+                    size(&mut r),
+                    size(&mut r),
+                    any(&mut r),
+                    0,
+                    id(&mut r),
+                    0,
+                ],
+            ),
+            17 => {
+                // Pieces of the test's memory, in it or not.
+                let n = r(4);
+                let mut body = vec![id(&mut r), if r(10) == 0 { any(&mut r) } else { n }];
+                for _ in 0..n {
+                    body.extend_from_slice(&[r(0x12000), r(2) * r(2), r(0x4000), 0]);
+                }
+                (CMD_RESOURCE_ATTACH_BACKING, body)
+            }
+            18 => (CMD_RESOURCE_DETACH_BACKING, vec![id(&mut r), 0]),
+            19 => (
+                [CMD_GET_CAPSET_INFO, CMD_GET_CAPSET, 0x0100][r(3) as usize],
+                vec![any(&mut r), any(&mut r)],
+            ),
+            20 => (
+                [0x0300, 0x0301][r(2) as usize],
+                vec![
+                    any(&mut r),
+                    any(&mut r),
+                    0,
+                    0,
+                    id(&mut r),
+                    any(&mut r),
+                    any(&mut r),
+                    0,
+                ],
+            ),
+            _ => {
+                let n = r(24);
+                (r(0x400), (0..n).map(|_| any(&mut r)).collect())
+            }
+        };
+        if ty == CMD_CTX_CREATE {
+            // The context's name: bytes, text or not.
+            for _ in 0..16 {
+                body.push(if r(2) == 0 { 0x7473_6574 } else { any(&mut r) });
+            }
+        }
+        let mut b = cmd(ty, ctx, &body);
+        if r(20) == 0 {
+            // Cut short, as a driver gone wrong would.
+            let keep = r(b.len() as u64 + 1) as usize;
+            b.truncate(keep);
+        }
+        b
     }
 }
