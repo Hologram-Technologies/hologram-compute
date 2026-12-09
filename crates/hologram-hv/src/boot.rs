@@ -310,18 +310,23 @@ pub fn initrd(agent: &[u8], modules: &[(String, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
-/// The E820 map: conventional memory below the EBDA, high memory to the end of RAM.
+/// The E820 map: conventional memory below the EBDA, high memory to the end of the RAM below
+/// the device window, and the RAM past that from 4 GiB when the machine has more.
 #[must_use]
 pub fn e820(mem_bytes: u64) -> Vec<(u64, u64, u32)> {
-    vec![
+    let mut map = vec![
         (0, layout::EBDA_START, 1),
         (
             layout::EBDA_START,
             layout::HIMEM_START - layout::EBDA_START,
             2,
         ),
-        (layout::HIMEM_START, mem_bytes - layout::HIMEM_START, 1),
-    ]
+    ];
+    for (at, _, len) in layout::ram_parts(mem_bytes) {
+        let from = at.max(layout::HIMEM_START);
+        map.push((from, at + len - from, 1));
+    }
+    map
 }
 
 /// `hvm_start_info` (version 1) with one module (the initrd), the command line, the RSDP and
@@ -628,5 +633,27 @@ mod tests {
         assert!(a.starts_with(b"070701"));
         assert!(a.windows(10).any(|w| w == b"TRAILER!!!"));
         assert_eq!(a.len() % 4, 0);
+    }
+
+    #[test]
+    fn the_memory_map_names_ram_past_the_device_window_from_four_gib() {
+        let small = e820(2 << 30);
+        assert_eq!(small.len(), 3);
+        assert_eq!(
+            small[2],
+            (layout::HIMEM_START, (2 << 30) - layout::HIMEM_START, 1)
+        );
+        let large = e820(8 << 30);
+        assert_eq!(
+            large[2],
+            (
+                layout::HIMEM_START,
+                layout::LOW_RAM - layout::HIMEM_START,
+                1
+            )
+        );
+        assert_eq!(large[3], (layout::HIGH_RAM, (8 << 30) - layout::LOW_RAM, 1));
+        let ram: u64 = large.iter().filter(|e| e.2 == 1).map(|e| e.1).sum();
+        assert_eq!(ram, (8 << 30) - (layout::HIMEM_START - layout::EBDA_START));
     }
 }

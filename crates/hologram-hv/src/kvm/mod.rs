@@ -538,7 +538,8 @@ impl KvmMachine {
             ram.write(paddr, &elf[off..off + n])
                 .map_err(|_| MachineError::Boot("kernel segment outside RAM".into()))?;
         }
-        let initrd_at = (mem - initrd.len() as u64) & !(PAGE - 1);
+        // Under the device window, where the kernel's early code reaches it.
+        let initrd_at = (mem.min(layout::LOW_RAM) - initrd.len() as u64) & !(PAGE - 1);
         if initrd_at < kernel.end {
             return Err(MachineError::Boot(
                 "the initrd does not fit above the kernel".into(),
@@ -910,20 +911,24 @@ fn rss_trace(at: &str) {
 
 #[allow(unsafe_code)]
 fn set_memory(vm: &VmFd, ram: &GuestRam, dirty_log: bool) -> Result<(), MachineError> {
-    let region = kvm_userspace_memory_region {
-        slot: 0,
-        flags: if dirty_log {
-            KVM_MEM_LOG_DIRTY_PAGES
-        } else {
-            0
-        },
-        guest_phys_addr: 0,
-        memory_size: ram.len(),
-        userspace_addr: ram.host_addr(),
-    };
-    // SAFETY: the mapping outlives the VM (both are owned by the machine, the mapping dropped
-    // after the VM fd), and it is never unmapped while the slot exists.
-    unsafe { vm.set_user_memory_region(region) }.map_err(host("memory slot"))
+    // One slot for each part of RAM (`layout::ram_parts`), numbered in their order.
+    for (slot, (gpa, place, len)) in layout::ram_parts(ram.len()).into_iter().enumerate() {
+        let region = kvm_userspace_memory_region {
+            slot: slot as u32,
+            flags: if dirty_log {
+                KVM_MEM_LOG_DIRTY_PAGES
+            } else {
+                0
+            },
+            guest_phys_addr: gpa,
+            memory_size: len,
+            userspace_addr: ram.host_addr() + place,
+        };
+        // SAFETY: the mapping outlives the VM (both are owned by the machine, the mapping
+        // dropped after the VM fd), and it is never unmapped while the slot exists.
+        unsafe { vm.set_user_memory_region(region) }.map_err(host("memory slot"))?;
+    }
+    Ok(())
 }
 
 /// The screen device's work, when the guest's processors do not wait for it: each time the
@@ -1205,10 +1210,17 @@ impl KvmMachine {
         let ram = self.bus.ram.clone();
         let host_dirty = ram.take_host_dirty();
         let dirty = if self.dirty_log {
-            let mut d = self
-                .vm
-                .get_dirty_log(0, ram.len() as usize)
-                .map_err(host("dirty log"))?;
+            // Each slot's log, laid end to end: a part of RAM begins on a whole word of the
+            // bitmap (`LOW_RAM` is a multiple of 64 pages), so page numbers stay places in RAM.
+            let mut d = Vec::with_capacity((ram.len() / PAGE).div_ceil(64) as usize);
+            for (slot, (_, place, len)) in layout::ram_parts(ram.len()).into_iter().enumerate() {
+                d.resize((place / PAGE / 64) as usize, 0);
+                d.extend(
+                    self.vm
+                        .get_dirty_log(slot as u32, len as usize)
+                        .map_err(host("dirty log"))?,
+                );
+            }
             for (w, h) in d.iter_mut().zip(host_dirty) {
                 *w |= h;
             }
