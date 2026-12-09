@@ -295,6 +295,7 @@ def main():
         project = os.path.join(HERE, "project")
         target = os.path.join(project, "src", "Lifted.lex.tex")
         import shutil
+        os.makedirs(os.path.dirname(target), exist_ok=True)
         shutil.copyfile(os.path.join(work, "Lifted.lex.tex"), target)
         print(run([lexlean, "check"], cwd=project).strip())
     if failed:
