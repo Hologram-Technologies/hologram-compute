@@ -31,7 +31,8 @@ SPECS, one function a block:
 RETURN is void, u32, s32 or u64. An ARGUMENT is u32, u64 (a number) or mem:SIZE (a pointer to SIZE
 bytes, filled; the bytes are recorded before and after). In `tune`: `c` is the case number,
 `a[i]` argument i as the register holds it, `m0`, `m1`... the bytes of pointer argument 0, 1...,
-`rnd()` the next number of the stated sequence, `CALLBACK` the address of a function of the
+`rnd()` the next number of the stated sequence, `bcase` whether this case was given boundary values,
+`edge()` a value at or beside one of the code's boundaries, `CALLBACK` the address of a function of the
 driver that records its three arguments and returns `cb_ret`.
 """
 import json
@@ -159,6 +160,35 @@ def signature(text, name):
     return (returns, taken) if len(taken) <= 6 else None
 
 
+def boundaries(text):
+    """The numbers a function's own code compares against or cuts at: the constant of every
+    comparison, every case of a switch, and the edges that a shift, a mask, a division or a
+    remainder by a constant draws. Each with the width, in bytes, of the value it meets.
+    Inputs are generated at, just below and just above each."""
+    found = {}
+
+    def add(value, bits):
+        value &= (1 << 64) - 1 if bits > 32 else (1 << 32) - 1 if value < 0 or bits == 32 else (1 << 64) - 1
+        found.setdefault(value, max(1, min(8, bits // 8)))
+
+    number = r"(-?\d+)"
+    for line in text.splitlines():
+        line = line.strip()
+        for bits, value in re.findall(r"\bicmp \w+ i(\d+) [^,]+, " + number + r"\b", line):
+            add(int(value), int(bits))
+        for bits, value in re.findall(r"\bicmp \w+ i(\d+) " + number + r",", line):
+            add(int(value), int(bits))
+        if line.startswith("switch ") or re.match(r"^i\d+ -?\d+, label", line):
+            for bits, value in re.findall(r"\bi(\d+) " + number + r", label", line):
+                add(int(value), int(bits))
+        for bits, value in re.findall(r"\b(?:shl|lshr|ashr)(?: \w+)* i(\d+) [^,]+, (\d+)$", line):
+            if int(value) < 63:
+                add(1 << int(value), int(bits))
+        for bits, value in re.findall(r"\b(?:and|udiv|sdiv|urem|srem)(?: \w+)* i(\d+) [^,]+, " + number + r"$", line):
+            add(int(value), int(bits))
+    return sorted(found.items())[:96]
+
+
 def defined_in(text):
     return re.findall(r"^define [^@]*@\"?([\w.$]+)\"?\(", text, re.M)
 
@@ -199,19 +229,33 @@ static void trapped(int s) { why = s; siglongjmp(out, 1); }
 static u64 cb_ret, cb_args[3]; static int cb_calls;
 static u64 callback(u64 x, u64 y, u64 z) { cb_args[0] = x; cb_args[1] = y; cb_args[2] = z; cb_calls++; return cb_ret; }
 #define CALLBACK ((u64)(uintptr_t)callback)
+/* The numbers the function's own code compares against or cuts at, and the width each meets. */
+static const u64 B[] = {@BOUNDS@ 0};
+static const int BW[] = {@WIDTHS@ 1};
+#define NB @NB@
+static u64 edge(void) { u64 b = B[rnd() % (NB ? NB : 1)]; return b + rnd() % 3 - 1; }
+static int close_to(u64 v) { for (int i = 0; i < NB; i++) if (v - B[i] + 1 <= 2) return 1; return 0; }
 static void hexed(FILE *f, const unsigned char *m, int n) { for (int i = 0; i < n; i++) fprintf(f, "%02x", m[i]); }
 int main(int argc, char **argv) {
   FILE *f = fopen(argv[1], "w");
   u64 (*fn)(u64, u64, u64, u64, u64, u64) = (u64 (*)(u64, u64, u64, u64, u64, u64))direct_target;
   struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = trapped; sa.sa_flags = SA_NODEFER;
   sigaction(SIGILL, &sa, 0); sigaction(SIGFPE, &sa, 0); sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); sigaction(SIGTRAP, &sa, 0);
-  long written = 0, traps = 0, through = 0;
+  long written = 0, traps = 0, through = 0, near = 0;
 @WINDOWS@
   for (u64 c = 0; c < @CASES@; c++) {
     u64 a[6] = {0, 0, 0, 0, 0, 0}; u64 ret = 0;
     cb_ret = pick(c); cb_calls = 0;
 @SETUP@
+    /* One case in four, after the corner cases: values at, just below and just above a boundary. */
+    int bcase = NB && c > 65 && c % 4 == 3;
+    if (bcase) {
+@BOUND@
+    }
     { @TUNE@ }
+    { int is = 0;
+@NEAR@
+      near += is; }
 @BEFORE@
     why = 0;
     if (!sigsetjmp(out, 1)) ret = fn(a[0], a[1], a[2], a[3], a[4], a[5]);
@@ -224,14 +268,15 @@ int main(int argc, char **argv) {
     fprintf(f, "\n"); written++;
   }
   fclose(f);
-  printf("calls written: %ld; did not return: %ld; through the pointer: %ld\n", written, traps, through);
+  printf("calls written: %ld; did not return: %ld; through the pointer: %ld; near a boundary: %ld\n", written, traps, through, near);
   return 0;
 }
 '''
 
 
-def driver(spec):
-    windows, setup, before, after = [], [], [], []
+def driver(spec, bounds=()):
+    windows, setup, before, after, bound, near = [], [], [], [], [], []
+    numbers = []
     for at, kind in enumerate(spec["arguments"]):
         if kind.startswith("mem:"):
             size = int(kind[4:])
@@ -239,12 +284,24 @@ def driver(spec):
             setup.append("    fill(m%d, %d, c); a[%d] = (u64)(uintptr_t)m%d;" % (at, size, at, at))
             before.append("    memcpy(b%d, m%d, %d);" % (at, at, size))
             after.append("    fprintf(f, \" \"); hexed(f, b%d, %d); fprintf(f, \">\"); hexed(f, m%d, %d);" % (at, size, at, size))
+            # A boundary value written somewhere in the window, at the width the code meets it.
+            bound.append("      if (rnd() %% 2) { int k = rnd() %% (NB ? NB : 1); int w = BW[k] > %d ? %d : BW[k]; u64 v = B[k] + rnd() %% 3 - 1; memcpy(m%d + rnd() %% (%d - w + 1), &v, w); }" % (size, size, at, size))
         elif kind in ("u32", "u64"):
-            setup.append("    a[%d] = pick(c)%s;" % (at, " & 0xffffffffull" if kind == "u32" else ""))
+            cut = " & 0xffffffffull" if kind == "u32" else ""
+            setup.append("    a[%d] = pick(c)%s;" % (at, cut))
+            bound.append("      if (rnd() %% 4) a[%d] = edge()%s;" % (at, cut))
+            # Two numbers are often compared with each other: one in eight is put beside its neighbour.
+            if numbers:
+                bound.append("      if (rnd() %% 8 == 0) a[%d] = (a[%d] + rnd() %% 3 - 1)%s;" % (at, numbers[-1], cut))
+            numbers.append(at)
+            near.append("      is |= close_to(a[%d]);" % at)
         else:
             raise SystemExit("argument not understood: " + kind)
     mask = {"void": "0", "u32": "0xffffffff", "s32": "0xffffffff", "u64": "0xffffffffffffffff"}[spec["returns"]]
     return (DRIVER.replace("@WINDOWS@", NL.join(windows)).replace("@SETUP@", NL.join(setup)).replace("@TUNE@", " ".join(spec["tune"]))
+            .replace("@BOUND@", NL.join(bound)).replace("@NEAR@", NL.join(near))
+            .replace("@BOUNDS@", "".join("%dull," % value for value, _ in bounds)).replace("@WIDTHS@", "".join("%d," % width for _, width in bounds))
+            .replace("@NB@", str(len(bounds)))
             .replace("@BEFORE@", NL.join(before)).replace("@AFTER@", NL.join(after)).replace("@MASK@", mask).replace("@CASES@", str(CASES)))
 
 
@@ -352,18 +409,20 @@ def one(spec, sources, tree, work, out):
         row["why"] = "could not be named for the driver: " + err.strip()[:160]
         return row
     with open(os.path.join(folder, "driver.c"), "w", encoding="utf-8") as handle:
-        handle.write(driver(spec))
+        bounds = boundaries(NL.join(parts))
+        row["boundaries"] = len(bounds)
+        handle.write(driver(spec, bounds))
     code, _, err = tool(["clang", "-O1", "-no-pie", "-fno-pic", "-w", "driver.c", "function.o", "-o", "driver"], cwd=folder)
     if code != 0:
         row["why"] = "the driver did not build: " + (err.strip().splitlines() or ["?"])[-1][:200]
         return row
     calls = os.path.join(out, name + ".calls")
     code, said, err = tool(["timeout", "300", os.path.join(folder, "driver"), calls])
-    found = re.search(r"calls written: (\d+); did not return: (\d+); through the pointer: (\d+)", said)
+    found = re.search(r"calls written: (\d+); did not return: (\d+); through the pointer: (\d+); near a boundary: (\d+)", said)
     if code != 0 or not found:
         row["why"] = "the driver stopped (%d): %s" % (code, (err or said).strip()[:160])
         return row
-    row["written"], row["traps"], row["through"] = (int(found.group(i)) for i in (1, 2, 3))
+    row["written"], row["traps"], row["through"], row["near"] = (int(found.group(i)) for i in (1, 2, 3, 4))
     # Read back by position: every line must have the fields its specification gives it.
     windows = sum(1 for kind in spec["arguments"] if kind.startswith("mem:"))
     read = 0
@@ -398,17 +457,17 @@ def main(argv):
     print("### Host differential against the kernel's compiled function: the calls written" + NL)
     print("The kernel's intermediate code for each function, compiled for the host by the same compiler and called %d times on "
           "generated inputs. Not the kernel's machine code; nothing here ran in a kernel. This is not lockstep and not a recording in the kernel." % CASES + NL)
-    print("| Function | From | In | Called as | Included with it | Constant data included | Left outside | Calls written | Lines read by position | Did not return | Through the pointer | Verdict |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    print("| Function | From | In | Called as | Included with it | Constant data included | Left outside | Calls written | Lines read by position | Did not return | Through the pointer | Boundaries in its code | Calls with a number within one of a boundary | Verdict |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     bad = False
     for row in rows:
         verdict = "written" if row["ran"] else "NOT RUN: " + row["why"]
         if row["ran"] and row.get("through_pointer"):
             verdict += "; calls through a pointer: the callee is the driver's stand-in, not kernel code"
-        print("| `%s` | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+        print("| `%s` | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
             row["symbol"], row["source"], row.get("where", "-"), row.get("shape", "-") + ("" if row.get("given", True) else ", read from the function's first line"), ", ".join("`%s`" % n for n in row["included"]) or "nothing",
             ", ".join("`%s`" % n for n in row["constants"]) or "none", ", ".join("`%s`" % n for n in row["left"]) or "nothing",
-            row.get("written", "-"), row.get("read", "-"), row.get("traps", "-"), row.get("through", "-"), verdict))
+            row.get("written", "-"), row.get("read", "-"), row.get("traps", "-"), row.get("through", "-"), row.get("boundaries", "-"), row.get("near", "-"), verdict))
         bad = bad or (not row["ran"] and not row["left"])
     print(NL + FORMAT)
     print(NL + "A function with something left outside calls the kernel proper or reads data that is not constant: it is not run here and waits for a recording in the kernel.")
