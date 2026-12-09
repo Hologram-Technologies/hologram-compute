@@ -266,6 +266,11 @@ pub trait Device: Send {
     }
     /// The dual of [`Device::save`].
     fn restore(&mut self, _state: &[u8]) {}
+    /// Shared memory region `id` of the device, as (guest address, length): memory the device
+    /// lends the driver beside the queues (virtio 1.2 §2.10). None when it has no such region.
+    fn shm(&self, _id: u8) -> Option<(u64, u64)> {
+        None
+    }
 }
 
 /// The virtio-mmio register file around one device.
@@ -279,6 +284,9 @@ pub struct Transport {
     drv_feat_sel: u32,
     drv_features: u64,
     queue_sel: u32,
+    /// The shared memory region the driver is asking about (`SHMSel`). Only read while the
+    /// driver sets the device up, so a sleep does not keep it.
+    shm_sel: u32,
     isr: u32,
     config_gen: u32,
 }
@@ -299,6 +307,7 @@ impl Transport {
             drv_feat_sel: 0,
             drv_features: 0,
             queue_sel: 0,
+            shm_sel: 0,
             isr: 0,
             config_gen: 0,
         }
@@ -342,10 +351,21 @@ impl Transport {
             0x044 => u32::from(self.q().is_some_and(|q| q.ready)),
             0x060 => self.isr,
             0x070 => self.status,
-            // No device has a shared memory region: every one reads as absent (length and
-            // base all ones, virtio 1.2 §4.2.2.1), which is what a driver checks before it
-            // claims the region.
-            0x0b0..=0x0bf => u32::MAX,
+            // The selected shared memory region: length then base, each low then high. One the
+            // device does not have reads as absent (length and base all ones, virtio 1.2
+            // §4.2.2.1), which is what a driver checks before it claims the region.
+            0x0b0 | 0x0b4 | 0x0b8 | 0x0bc => {
+                let region = u8::try_from(self.shm_sel)
+                    .ok()
+                    .and_then(|id| self.dev.shm(id));
+                match (region, off) {
+                    (Some((_, len)), 0x0b0) => len as u32,
+                    (Some((_, len)), 0x0b4) => (len >> 32) as u32,
+                    (Some((base, _)), 0x0b8) => base as u32,
+                    (Some((base, _)), _) => (base >> 32) as u32,
+                    (None, _) => u32::MAX,
+                }
+            }
             0x0fc => self.config_gen,
             _ => 0,
         };
@@ -377,6 +397,7 @@ impl Transport {
             }
             0x024 => self.drv_feat_sel = v,
             0x030 => self.queue_sel = v,
+            0x0ac => self.shm_sel = v,
             0x038 => {
                 if let Some(q) = self.q() {
                     q.size = (v as u16).min(QUEUE_MAX);
@@ -620,5 +641,50 @@ mod tests {
         m.write(0x2002, &1u16.to_le_bytes()).unwrap();
         assert!(q.pop(&m).is_err());
         assert!(q.pop(&m).unwrap().is_none(), "the bad head was consumed");
+    }
+
+    /// A device with one shared memory region, number 1, and nothing else.
+    struct Lender;
+    impl Device for Lender {
+        fn id(&self) -> u32 {
+            16
+        }
+        fn features(&self) -> u64 {
+            F_VERSION_1
+        }
+        fn queues(&self) -> usize {
+            0
+        }
+        fn config(&self) -> Vec<u8> {
+            Vec::new()
+        }
+        fn notify(&mut self, _: usize, _: &mut [Queue], _: &dyn GuestMem) -> bool {
+            false
+        }
+        fn shm(&self, id: u8) -> Option<(u64, u64)> {
+            (id == 1).then_some((0x10_0000_0000, 0x2_0000_0000))
+        }
+    }
+
+    #[test]
+    fn a_shared_memory_region_is_read_by_its_number_and_any_other_is_absent() {
+        let mut t = Transport::new(Box::new(Lender));
+        let mut reg = |t: &mut Transport, off: u64| {
+            let mut b = [0u8; 4];
+            t.read(off, &mut b);
+            u32::from_le_bytes(b)
+        };
+        // Region 0, selected at reset, is not one the device has.
+        for off in [0x0b0, 0x0b4, 0x0b8, 0x0bc] {
+            assert_eq!(reg(&mut t, off), u32::MAX);
+        }
+        t.write(0x0ac, &1u32.to_le_bytes());
+        assert_eq!(
+            [0x0b0, 0x0b4, 0x0b8, 0x0bc].map(|off| reg(&mut t, off)),
+            [0, 2, 0, 0x10]
+        );
+        // A number past a byte is no region, not region 1 again.
+        t.write(0x0ac, &0x101u32.to_le_bytes());
+        assert_eq!(reg(&mut t, 0x0b0), u32::MAX);
     }
 }
