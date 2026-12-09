@@ -223,6 +223,98 @@ def normal(line):
     return re.sub(r"@\.str(\.\d+)*", "@.str", line)
 
 
+HINTS = re.compile(
+    r"\b(?:noundef|nonnull|signext|zeroext|nocapture|readonly|writeonly|readnone|noalias|returned|immarg|dso_local|"
+    r"local_unnamed_addr|unnamed_addr|tail|musttail|notail|nneg|nuw|nsw|exact|disjoint|inbounds|samesign|fastcc|coldcc|"
+    r"hidden|internal|private|noreturn|nounwind|cold|inreg|nofree|nocallback|volatile|"
+    r"(?:dereferenceable|dereferenceable_or_null|align|range|captures|memory|initializes|sret|byval|elementtype|nofpclass)"
+    r"\((?:[^()]|\([^()]*\))*\)|align \d+)(?=[\s,)]|$)")
+PIECE = re.compile(r'"(?:[^"\\]|\\.)*"|%(?:struct|union|class)\.[\w.]+|@llvm\.[\w.]+|[%@](?:"[^"]*"|[\w.$-]+)|\b[A-Za-z_][\w.]*\b|-?\b\d+\b')
+
+
+def form_of(head, body):
+    """A function with what makes it this function taken out: values and blocks renamed in
+    the order met, every whole number, named type, global and called function replaced by a
+    numbered place (the same thing gets the same place), strings by one word, and the
+    compiler's hints dropped. Widths and operations stay. Two functions with one form differ
+    only in constants, offsets and the names they reach. Returns (text, operations, blocks)."""
+    places = {"%": {}, "@": {}, "T": {}, "K": {}}
+
+    def place(kind, word):
+        table = places[kind]
+        if word not in table:
+            table[word] = f"{kind}{len(table)}"
+        return table[word]
+
+    def piece(found):
+        word = found.group(0)
+        if word[0] == '"':
+            return '"S"'
+        if word.startswith(("%struct.", "%union.", "%class.")):
+            return place("T", word)
+        if word.startswith("@llvm."):
+            return re.sub(r"\.(?:p0|i\d+)\b", lambda part: part.group(0), word)
+        if word[0] == "%":
+            return place("%", word)
+        if word[0] == "@":
+            return place("@", word)
+        if word.lstrip("-").isdigit():
+            return place("K", word)
+        return word
+
+    def one(line):
+        line = normal(line)
+        line = re.sub(r";.*$", "", line) if '"' not in line else line
+        line = HINTS.sub("", line)
+        label = re.match(r"^(\S+):\s*$", line)
+        if label:
+            return place("%", "%" + label.group(1).strip('"')) + ":"
+        line = PIECE.sub(piece, line)
+        return re.sub(r"\s+", " ", line).strip()
+
+    found = DEFINE.match(head)
+    opened = head[found.end():]
+    depth, close = 1, 0
+    for close, char in enumerate(opened):
+        depth += (char == "(") - (char == ")")
+        if depth == 0:
+            break
+    given = []
+    for part in split_top(opened[:close]):
+        part = part.strip()
+        if not part:
+            continue
+        name = re.search(r"(%(?:\"[^\"]*\"|[\w.$-]+))\s*$", part)
+        if name:
+            place("%", name.group(1))
+        given.append(one(part.split(" ")[0]) if part != "..." else "...")
+    gives = found.group(1).strip().split(" ")[-1] if found.group(1).strip() else "void"
+    rows = [one(gives) + " (" + ", ".join(given) + ")"]
+    operations = {}
+    count = 0
+    for raw in body:
+        line = raw.strip()
+        if not line or line.startswith(";") or line.startswith("#dbg_") or "@llvm.dbg." in line:
+            continue
+        row = one(raw)
+        if not row:
+            continue
+        rows.append(row)
+        if row.endswith(":") and " " not in row:
+            continue
+        words = line.split(" = ", 1)[-1].split()
+        word = words[0] if words else "?"
+        while word in ("tail", "musttail", "notail") and len(words) > 1:
+            words = words[1:]
+            word = words[0]
+        if word == "call":
+            named = re.search(r"@llvm\.([a-z_]+(?:\.[a-z_]+)*)", line)
+            word = "call " + named.group(1) if named else ("call asm" if " asm " in line else "call")
+        operations[word] = operations.get(word, 0) + 1
+        count += 1
+    return "\n".join(rows), operations, 1 + sum(1 for row in rows[1:] if row.endswith(":") and " " not in row)
+
+
 def read_module(text, unit):
     """Every function defined in one source's intermediate code, as records."""
     lines = text.split("\n")
@@ -683,7 +775,11 @@ def read_module(text, unit):
             path = file_of(own)
         text = "\n".join([normal(head)] + [normal(row) for row in body])
         numbers = facts(body) if digest(text.encode())[:32] in TRIAL else None
+        formed, operations, pieces = form_of(head, body)
         records.append({
+            "form": digest(formed.encode()),
+            "operations": operations,
+            "pieces": pieces,
             "numbers": numbers,
             "unit": unit,
             "name": name,
@@ -1097,6 +1193,10 @@ def main():
         gain(everything, kept, scope, out)
     trial(kept, scope)
 
+    if len(sys.argv) > 5:
+        by_file_table(kept, sys.argv[5], out_path)
+    forms_table(kept, out_path)
+
     with open(register_path, "w", encoding="utf-8") as register:
         for record in sorted(kept, key=lambda r: (r["key"], r["name"])):
             place = f"{record['file'] or record['unit']}:{record['line'] or 0}"
@@ -1105,6 +1205,118 @@ def main():
     with open(out_path, "a", encoding="utf-8") as out:
         out.write(f"\nThe register (one line a function: key, class, shape, symbol, place, lines, causes, projected, modelled; the last two are empty until a unit's row fills them) has the {HASH} `{whole}`.\n")
     print(open(out_path, encoding="utf-8").read())
+
+
+def forms_of(records):
+    """Functions grouped by form, largest group first: [(form, records)]."""
+    groups = {}
+    for record in records:
+        groups.setdefault(record["form"], []).append(record)
+    return sorted(groups.items(), key=lambda item: (-len(item[1]), item[0]))
+
+
+def forms_cover(groups, total, total_lines):
+    """How much the largest groups hold: rows for a table."""
+    rows = []
+    for most in (1, 10, 100, 1000, 5000):
+        part = [record for _, records in groups[:most] for record in records]
+        rows.append(f"| The {number(min(most, len(groups)))} largest | {number(len(part))} | {share(len(part), total)} | "
+                    f"{number(sum(r['lines'] for r in part))} | {share(sum(r['lines'] for r in part), total_lines)} |")
+        if most >= len(groups):
+            break
+    return rows
+
+
+def forms_table(kept, summary_path):
+    """How many distinct forms the functions have once constants, offsets and names are taken
+    out, and how much the largest hold. Counts and keys; a form is described by how many
+    operations of each kind it has, never by its text."""
+    groups = forms_of(kept)
+    total, total_lines = len(kept), sum(r["lines"] for r in kept)
+    alone = [records[0] for _, records in groups if len(records) == 1]
+    shared = [record for _, records in groups if len(records) > 1 for record in records]
+    with open(summary_path, "a", encoding="utf-8") as out:
+        out.write("\n### Forms: functions that differ only in constants, offsets and names\n\n")
+        out.write("A function's form is its intermediate code with values and blocks renamed in order, and every whole number, named type, global and called function replaced by a numbered place; widths and operations stay, the compiler's hints go. "
+                  f"The {number(total)} functions have **{number(len(groups))} distinct forms**. {number(len(shared))} functions ({share(len(shared), total)}, {number(sum(r['lines'] for r in shared))} lines) share a form with another; "
+                  f"{number(len(alone))} ({share(len(alone), total)}, {number(sum(r['lines'] for r in alone))} lines) have a form of their own.\n\n")
+        out.write("| Forms, by how many functions have them | Functions | Share | Lines | Share |\n|---|---|---|---|---|\n")
+        for row in forms_cover(groups, total, total_lines):
+            out.write(row + "\n")
+        sizes = [len(records) for _, records in groups]
+        out.write("\n| A form shared by | Forms | Functions |\n|---|---|---|\n")
+        for title, low, high in (("1,000 or more", 1000, 10 ** 9), ("100 to 999", 100, 999), ("10 to 99", 10, 99), ("2 to 9", 2, 9), ("one function", 1, 1)):
+            part = [size for size in sizes if low <= size <= high]
+            out.write(f"| {title} | {number(len(part))} | {number(sum(part))} |\n")
+        out.write("\n| The 25 largest forms (key) | Functions | Lines | Blocks | Pure | Shape 1 | Operations in one of them | Three of them |\n|---|---|---|---|---|---|---|---|\n")
+        for key, records in groups[:25]:
+            first = records[0]
+            operations = ", ".join(f"{word} {count}" for word, count in sorted(first["operations"].items(), key=lambda item: (-item[1], item[0])))
+            names = ", ".join(f"`{r['name']}`" for r in sorted(records, key=lambda r: r["name"])[:3])
+            out.write(f"| `{key[:16]}` | {number(len(records))} | {number(sum(r['lines'] for r in records))} | {first['pieces']} | "
+                      f"{sum(1 for r in records if r['class'] != 'stopped')} | {sum(1 for r in records if r['shape'] in ('1', '1c'))} | {operations} | {names} |\n")
+
+
+def by_file_table(kept, path, summary_path):
+    """The work queue ranked by file: every file that defines a function of this kernel, with
+    its functions, their body lines, how many are shape 1, and the cause that stops most of them.
+    The whole table goes to `path`; its head and the files that are wholly shape 1 or wholly
+    pure go to the census's own text."""
+    titles = dict(CAUSES)
+    files = {}
+    for record in kept:
+        files.setdefault(record["file"] or record["unit"], []).append(record)
+    rows = []
+    for name, records in files.items():
+        causes = {}
+        for record in records:
+            if record["class"] == "stopped":
+                for key in record["causes"]:
+                    causes[key] = causes.get(key, 0) + 1
+        top = min(causes.items(), key=lambda item: (-item[1], item[0])) if causes else None
+        rows.append({
+            "file": name, "functions": len(records), "lines": sum(r["lines"] for r in records),
+            "pure": sum(1 for r in records if r["class"] == "pure"),
+            "closure": sum(1 for r in records if r["class"] == "closure"),
+            "stopped": sum(1 for r in records if r["class"] == "stopped"),
+            "one": sum(1 for r in records if r["shape"] in ("1", "1c")),
+            "one_lines": sum(r["lines"] for r in records if r["shape"] in ("1", "1c")),
+            "two": sum(1 for r in records if r["shape"] == "2"),
+            "top": f"{titles.get(top[0], top[0])} ({top[1]})" if top else "",
+        })
+    rows.sort(key=lambda row: (-row["lines"], row["file"]))
+    head = ("| File | Functions | Body lines | Pure | Pure by closure | Stopped | Shape 1 | Shape 1 lines | Shape 2 | What stops most of its functions (how many) |\n"
+            "|---|---|---|---|---|---|---|---|---|---|\n")
+
+    def line(row):
+        return (f"| `{row['file']}` | {row['functions']} | {row['lines']} | {row['pure']} | {row['closure']} | {row['stopped']} | "
+                f"{row['one']} | {row['one_lines']} | {row['two']} | {row['top']} |\n")
+
+    with open(path, "w", encoding="utf-8") as out:
+        out.write(f"Every file that defines a function compiled into this kernel, {number(len(rows))} of them, by body lines. A function a header defines is counted once, in the header. Shape 1 counts both of its rows (with and without a constant table).\n\n")
+        out.write(head)
+        for row in rows:
+            out.write(line(row))
+    whole_one = [row for row in rows if row["one"] == row["functions"]]
+    whole_pure = [row for row in rows if row["stopped"] == 0]
+    strict = [row for row in whole_pure if row["pure"] == row["functions"]]
+    both = [row for row in whole_one if row["stopped"] == 0]
+
+    def total(part):
+        return f"{number(len(part))} files, {number(sum(r['functions'] for r in part))} functions, {number(sum(r['lines'] for r in part))} lines"
+
+    def names(part):
+        said = ", ".join(f"`{row['file']}` ({row['functions']}, {row['lines']})" for row in part[:60])
+        return said + (f", and {len(part) - 60} more in the whole table" if len(part) > 60 else "")
+
+    with open(summary_path, "a", encoding="utf-8") as out:
+        out.write(f"\n### The work queue by file\n\n{number(len(rows))} files define a function of this kernel. The first 40 by body lines (the whole table is `files.md` beside this text):\n\n")
+        out.write(head)
+        for row in rows[:40]:
+            out.write(line(row))
+        out.write(f"\nWholly shape 1 (every function the file defines fits shape 1, with or without a constant table): {total(whole_one)}. By lines, each with its functions and lines: {names(whole_one)}.\n")
+        out.write(f"\nWholly pure or pure by closure (no function stopped): {total(whole_pure)}; of those, every function pure with no call: {total(strict)}. By lines: {names(whole_pure)}.\n")
+        out.write(f"\nBoth at once: {total(both)}.\n")
 
 
 def selftest():
