@@ -469,6 +469,8 @@ jobs:
     if: ${{ needs.queue.outputs.tested == 'true' }}
     strategy:
       fail-fast: false
+      # The runners are shared with the other kernel work: four at a time, however many parts.
+      max-parallel: 4
       matrix:
         shard: ${{ fromJSON(needs.queue.outputs.shards) }}
     runs-on: ubuntu-24.04
