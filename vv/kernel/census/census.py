@@ -27,7 +27,12 @@ Method, so that any run gives the same register:
      every load and store is reached from a pointer argument (any offset) or reads a constant
      table, and at least one is; no other cause; it calls only shape 1 functions. `1c` is shape 1
      but for reads of a constant table; `2+` is shape 2 but for the number of loops.
-  7. A function defined in a header and emitted by many sources is one record: the same file,
+  7. What to teach the lifter next is asked of the same records. Each function has a list of
+     needs beyond shape 1 without calls (see EXTENSIONS), and some it can never meet here (marked
+     `!`). An extension is tried by counting the functions whose needs it then covers, calls
+     closed to a fixed point; the best is added and the question repeated. A callee is ranked by
+     the callers it alone holds back once every extension is on.
+  8. A function defined in a header and emitted by many sources is one record: the same file,
      line and name.
 """
 import hashlib
@@ -70,6 +75,23 @@ CAUSES = [
     ("stopped-callee", "calls a function that is itself stopped"),
 ]
 OWN = [key for key, _ in CAUSES if key not in ("outside", "stopped-callee")]
+
+# What the lifter could learn, as (key, what it is, the needs it covers). The last two are not
+# in the track's list; shape 2 cannot be counted without them.
+EXTENSIONS = [
+    ("calls", "calls to functions already accepted", {"call"}),
+    ("trap", "a BUG or WARN trap as a refusal branch", {"trap"}),
+    ("table", "loads from a constant table (an index that is not constant)", {"const-table"}),
+    ("fixed-loop", "one loop with a fixed bound", {"loop-fixed"}),
+    ("stack", "memory on its own stack that does not escape", {"stack"}),
+    ("deref2", "reads through a pointer loaded from an argument", {"deref2"}),
+    ("constant", "reads of constant global data (at a constant offset)", {"const-data"}),
+    ("static-key", "a static key taken as its default", {"jump-label"}),
+    ("any-loop", "one loop of any bound (added here)", {"loop-fixed", "loop-one"}),
+    ("walk", "an offset from an argument that is not constant (added here)", {"walk"}),
+]
+REFUSAL = re.compile(r"^(__warn_printk|panic|__stack_chk_fail|__fortify_panic|fortify_panic|__ubsan_handle_\w+|refcount_warn_saturate|__list_(add|del)_valid_or_report|__bad_\w+|__copy_overflow)$")
+INTEGER = re.compile(r"^-?\d+$")
 
 NAME = r'"[^"]+"|[-\w.$]+'
 DEFINE = re.compile(r"^define (.*?)@(" + NAME + r")\(")
@@ -200,6 +222,11 @@ def read_module(text, unit):
                 pointers.add(given.group(1))
         other_memory = False
         position = 0
+        needs = set()
+        wants = set()
+        plain = []  # (how, operand text): loads and stores written as such
+        steps = []  # (word, rest, name given)
+        compares, sums, counters, branch = {}, {}, {}, {}
         last = 0
         own = DBG.search(head)
         own = own.group(1) if own else None
@@ -226,6 +253,22 @@ def read_module(text, unit):
             rest = assigned.group(2) if assigned else line
             rest = re.sub(r"^(tail |musttail |notail )", "", rest)
             word = rest.split(" ", 1)[0]
+            steps.append((word, rest, assigned.group(1) if assigned else None))
+            if word == "icmp" and assigned:
+                parts = split_top(rest)
+                if len(parts) > 1:
+                    compares[assigned.group(1)] = (parts[0].split(" ")[-1], parts[1].strip())
+            elif word in ("add", "sub") and assigned:
+                parts = split_top(rest)
+                if len(parts) > 1:
+                    sums[assigned.group(1)] = (parts[0].split(" ")[-1], parts[1].strip())
+            elif word == "phi" and assigned and not rest.startswith("phi ptr"):
+                counters[assigned.group(1)] = [item.strip() for item in re.findall(r"\[ ([^,\]]+),", rest)]
+            elif word == "br":
+                held = re.match(r"br i1 (%(?:" + NAME + r")),", rest)
+                branch[block] = held.group(1) if held else None
+            elif word in ("switch", "indirectbr", "callbr", "invoke"):
+                branch[block] = None
             if word == "alloca":
                 defined[assigned.group(1)] = ("alloca", None)
             elif word == "getelementptr":
@@ -242,6 +285,9 @@ def read_module(text, unit):
                 if " atomic " in parts[0] + " ":
                     causes.add("atomic")
                 touched.append(("ptr-read" if word == "load" else "ptr-write", parts[1] if len(parts) > 1 else "", block, position))
+                plain.append(("ptr-read" if word == "load" else "ptr-write", parts[1] if len(parts) > 1 else ""))
+                if word == "load" and assigned and rest.startswith("load ptr"):
+                    defined[assigned.group(1)] = ("loaded", [parts[1] if len(parts) > 1 else ""])
             elif word in ("atomicrmw", "cmpxchg"):
                 causes.add("atomic")
             elif word in ("call", "invoke", "callbr"):
@@ -270,6 +316,9 @@ def read_module(text, unit):
                 target = target[1:].strip('"')
                 inside = rest[callee.end():]
                 if target.startswith("llvm."):
+                    moved = re.match(r"llvm\.(memcpy|memmove|memset)", target)
+                    if moved:
+                        wants.add(moved.group(1))
                     if re.match(r"llvm\.(memcpy|memmove)", target):
                         parts = split_top(inside)
                         touched.append(("ptr-write", parts[0], block, position))
@@ -279,6 +328,10 @@ def read_module(text, unit):
                         touched.append(("ptr-write", split_top(inside)[0], block, position))
                         other_memory = True
                     continue
+                if REFUSAL.match(target):
+                    needs.add("trap")
+                else:
+                    wants.add(target)
                 if LOCK.search(target):
                     causes.add("lock")
                 elif MEMORY.match(target):
@@ -310,6 +363,8 @@ def read_module(text, unit):
                 return "pointer", None
             if how[0] == "alloca":
                 return "stack", None
+            if how[0] == "loaded":
+                return "pointer", None
             kinds = {root(part, seen + (name,))[0] for part in how[1]} - {"again"}
             if not kinds:
                 return "again", None
@@ -413,6 +468,97 @@ def read_module(text, unit):
                     follows = True
                     break
 
+        # what the function would need of the lifter, beyond shape 1 without calls
+        def trace(operand, seen=()):
+            """Where a pointer comes from, and whether an offset on the way was not constant."""
+            if "addrspace(256)" in operand or "addrspace(257)" in operand:
+                return "percpu", False
+            named = GLOBAL_REF.search(operand)
+            if named:
+                return ("constant" if named.group(1).strip('"') in constant else "global"), False
+            local = LOCAL_REF.search(operand)
+            if not local:
+                return "pointer", False
+            name = "%" + local.group(1)
+            if name in pointers:
+                return "argument", False
+            if name in seen:
+                return "again", False
+            how = defined.get(name)
+            if how is None or len(seen) > 64:
+                return "pointer", False
+            if how[0] == "alloca":
+                return "stack", False
+            if how[0] == "loaded":
+                return ("argument-2" if trace(how[1][0], seen + (name,))[0] == "argument" else "pointer"), False
+            got = [item for item in (trace(part, seen + (name,)) for part in how[1]) if item[0] != "again"]
+            if not got:
+                return "again", False
+            kinds = {kind for kind, _ in got}
+            if len(kinds) != 1:
+                return "pointer", False
+            return kinds.pop(), how[0] == "walk" or any(walked_here for _, walked_here in got)
+
+        for how, operand in plain:
+            kind, offset = trace(operand)
+            if kind == "argument":
+                if offset:
+                    needs.add("walk")
+            elif kind == "argument-2" and how == "ptr-read":
+                needs.add("deref2")
+            elif kind == "constant" and how == "ptr-read":
+                needs.add("const-table" if offset else "const-data")
+            elif kind == "stack":
+                pass  # judged below, by whether the memory escapes
+            else:
+                needs.add("!" + ("pointer" if kind in ("again", "argument-2", "constant") else kind))
+        if any(how[0] == "alloca" for how in defined.values()):
+            own_stack = {name for name in defined if trace("ptr " + name)[0] == "stack"}
+            escapes = False
+            for word, rest, given in steps:
+                used = {"%" + name for name in LOCAL_REF.findall(rest)} & own_stack
+                if not used or word in ("getelementptr", "phi", "select", "load", "icmp"):
+                    continue
+                if word == "store":
+                    value = split_top(rest)[0]
+                    if not ({"%" + name for name in LOCAL_REF.findall(value)} & own_stack):
+                        continue
+                elif word == "call" and re.search(r"@llvm\.(lifetime|memcpy|memmove|memset)", rest):
+                    continue
+                escapes = True
+                break
+            needs.add("!stack-escapes" if escapes else "stack")
+        for cause in ("indirect", "atomic", "asm", "percpu"):
+            if cause in causes:
+                needs.add("!" + cause)
+        for cause in ("trap", "jump-label"):
+            if cause in causes:
+                needs.add(cause)
+        if follows:
+            needs.add("!store-then-load")
+        if loops == "many":
+            needs.add("!loops")
+        elif loops == "one":
+            ring = rings[0]
+            leaving = [n for n in ring if blocks.get(n, set()) - ring]
+            bound = False
+            if len(leaving) == 1 and branch.get(leaving[0]) in compares:
+                left, right = compares[branch[leaving[0]]]
+                count = left if INTEGER.match(right) else (right if INTEGER.match(left) else None)
+                if count is not None and (INTEGER.match(left) or INTEGER.match(right)):
+                    if count in sums:
+                        count = next((item for item in sums[count] if item in counters), count)
+                    arrive = counters.get(count, [])
+                    if len(arrive) == 2:
+                        fixed_start = [item for item in arrive if INTEGER.match(item)]
+                        stepped = [item for item in arrive if item in sums]
+                        if len(fixed_start) == 1 and len(stepped) == 1:
+                            one, other = sums[stepped[0]]
+                            bound = (one == count and bool(INTEGER.match(other))) or (other == count and bool(INTEGER.match(one)))
+            needs.add("loop-fixed" if bound else "loop-one")
+        if wants:
+            needs.add("call")
+
         first = None
         path = None
         if own and own in meta and meta[own][0] == "DISubprogram":
@@ -433,6 +579,8 @@ def read_module(text, unit):
             "loops": loops,
             "memory": "other" if other_memory else ("walk" if walked else ("fixed" if at_argument else "none")),
             "follows": follows,
+            "needs": sorted(needs),
+            "wants": sorted(wants),
         })
     return records
 
@@ -450,6 +598,7 @@ def judge(records):
         record["reached"] = [item for item in found if item is not None]
         record["outside"] = [name for name, item in zip(record["callees"], found) if item is None]
         record["class"] = "pure" if not record["causes"] and not record["callees"] else None
+        record["wanted"] = [(name, local.get((record["unit"], name)) or shared.get(name)) for name in record["wants"]]
     changed = True
     while changed:
         changed = False
@@ -487,6 +636,110 @@ def judge(records):
             if any(item["class"] is None or item["class"] == "stopped" for item in record["reached"]):
                 record["causes"] = sorted(set(record["causes"]) | {"stopped-callee"})
     return records
+
+
+def accepted(records, enabled):
+    """The records the lifter would take with these needs covered: ids, calls closed to a fixed point."""
+    able = [r for r in records if set(r["needs"]) <= enabled | {"call"}]
+    taken = {id(r) for r in able if not r["wants"]}
+    if "call" in enabled:
+        waiting = [r for r in able if r["wants"] and all(item is not None for _, item in r["wanted"])]
+        changed = True
+        while changed:
+            changed = False
+            still = []
+            for record in waiting:
+                if all(id(item) in taken for _, item in record["wanted"]):
+                    taken.add(id(record))
+                    changed = True
+                else:
+                    still.append(record)
+            waiting = still
+    return taken
+
+
+def gain(records, kept, scope, out):
+    def measure(taken):
+        got = [r for r in kept if id(r) in taken]
+        inside = [r for r in got if scope[id(r)] == "modules"]
+        return (len(got), sum(r["lines"] for r in got), len(inside), sum(r["lines"] for r in inside),
+                len(got) - len(inside), sum(r["lines"] for r in got) - sum(r["lines"] for r in inside))
+
+    def row(title, numbers, before=None):
+        cells = [f"{value:,}" for value in numbers]
+        more = f"+{numbers[0] - before[0]:,} | +{numbers[1] - before[1]:,}" if before else " | "
+        out.write(f"| {title} | {more} | " + " | ".join(cells) + " |\n")
+
+    start = measure(accepted(records, set()))
+    out.write("\n| Each extension alone, from shape 1 without calls | Functions gained | Lines gained | Functions | Lines | In the 17 modules | Lines | Built in | Lines |\n|---|---|---|---|---|---|---|---|---|\n")
+    row("(none: shape 1 without calls)", start)
+    for key, title, tokens in EXTENSIONS:
+        row(title, measure(accepted(records, set(tokens))), start)
+
+    out.write("\n| Greedy: the best extension added at each step | Functions gained | Lines gained | Functions | Lines | In the 17 modules | Lines | Built in | Lines |\n|---|---|---|---|---|---|---|---|---|\n")
+    row("0. shape 1 without calls", start)
+    enabled, left, now = set(), list(EXTENSIONS), start
+    step = 0
+    while left:
+        tried = [(measure(accepted(records, enabled | tokens)), key, title, tokens) for key, title, tokens in left]
+        best = max(tried, key=lambda item: (item[0][0], item[0][1]))
+        step += 1
+        row(f"{step}. + {best[2]}", best[0], now)
+        enabled |= best[3]
+        now = best[0]
+        left = [item for item in left if item[0] != best[1]]
+    final = accepted(records, enabled)
+    never = [r for r in kept if any(token.startswith("!") for token in r["needs"])]
+    out.write(f"\nWith every extension on: {now[0]:,} functions, {now[1]:,} lines. {len(never):,} functions ({sum(r['lines'] for r in never):,} lines) have a need no extension here covers; the rest are held back only by a function they call.\n")
+    counts = {}
+    for record in never:
+        for token in record["needs"]:
+            if token.startswith("!"):
+                counts[token] = counts.get(token, 0) + 1
+    names = {"!pointer": "a pointer that is not an argument's (loaded twice, or written through once loaded)", "!global": "a global variable that is not constant", "!percpu": "per-CPU state", "!stack-escapes": "stack memory whose address leaves the function", "!indirect": "a call through a function pointer", "!atomic": "an atomic operation", "!asm": "other inline assembly", "!store-then-load": "a load after a store, with no loop", "!loops": "more than one loop, or a nested one"}
+    out.write("\n| A need no extension here covers | Functions |\n|---|---|\n")
+    for token, count in sorted(counts.items(), key=lambda item: -item[1]):
+        out.write(f"| {names.get(token, token)} | {count:,} |\n")
+
+    # the callees that hold the most callers back
+    callers, alone = {}, {}
+
+    def label(name, item):
+        if item is None:
+            return f"`{name}` (not in the census)"
+        return f"`{name}` ({item['file'] or item['unit']})"
+
+    for record in kept:
+        for name, item in record["wanted"]:
+            mark = label(name, item)
+            entry = callers.setdefault(mark, [0, item])
+            entry[0] += 1
+        if id(record) in final or any(token.startswith("!") for token in record["needs"]):
+            continue
+        blocking = [(name, item) for name, item in record["wanted"] if item is None or id(item) not in final]
+        if len(blocking) == 1:
+            mark = label(*blocking[0])
+            entry = alone.setdefault(mark, [0, 0])
+            entry[0] += 1
+            entry[1] += record["lines"]
+
+    def state(item):
+        if item is None:
+            return "assembly, a compiler routine, or not compiled in"
+        if id(item) in final:
+            return "accepted"
+        hard = [token for token in item["needs"] if token.startswith("!")]
+        return ", ".join(token[1:] for token in hard) if hard else "held back by its own callees"
+
+    out.write("\n| Callee (top 30 by callers it alone holds back, every extension on) | Callers freed | Their lines | Functions that call it | What stops the callee itself |\n|---|---|---|---|---|\n")
+    for mark, entry in sorted(alone.items(), key=lambda item: (-item[1][0], item[0]))[:30]:
+        out.write(f"| {mark} | {entry[0]:,} | {entry[1]:,} | {callers[mark][0]:,} | {state(callers[mark][1])} |\n")
+    out.write("\n| Callee (top 30 by functions that call it) | Functions that call it | Callers it alone holds back | What stops the callee itself |\n|---|---|---|---|\n")
+    for mark, entry in sorted(callers.items(), key=lambda item: (-item[1][0], item[0]))[:30]:
+        if id(entry[1]) in final:
+            continue
+        out.write(f"| {mark} | {entry[0]:,} | {alone.get(mark, [0])[0]:,} | {state(entry[1])} |\n")
+    out.write("\nA caller is freed when the named callee is the only thing between it and acceptance; callers freed in turn by those are not counted. `memcpy`, `memmove` and `memset` include the compiler's own forms of them.\n")
 
 
 # ---- the kernel's sources and their saved commands -------------------------------------------
@@ -675,6 +928,8 @@ def main():
         for path, entry in sorted(by_file.items(), key=lambda item: (-(item[1][1] + item[1][3]), item[0]))[:20]:
             out.write(f"| `{path}` | {entry[1] + entry[3]} | {entry[0]} | {entry[1]} | {entry[2]} | {entry[3]} |\n")
 
+        gain(everything, kept, scope, out)
+
     with open(register_path, "w", encoding="utf-8") as register:
         for record in sorted(kept, key=lambda r: (r["key"], r["name"])):
             place = f"{record['file'] or record['unit']}:{record['line'] or 0}"
@@ -697,6 +952,17 @@ def selftest():
     for record in records:
         assert record["line"] and record["lines"] >= 1 and record["file"], record
     assert len({r["key"] for r in records}) == len(records)
+    needs = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "selftest-needs.json"), encoding="utf-8"))
+    have = {r["name"]: r["needs"] for r in records}
+    for name, want in sorted(needs.items()):
+        if have.get(name) != want:
+            wrong[name] = (want, have.get(name))
+            print(f"{name}: expected needs {want}, read {have.get(name)}")
+    by_name = {r["name"]: r for r in records}
+    everything_on = set().union(*(tokens for _, _, tokens in EXTENSIONS))
+    for enabled, inside, outside in ((set(), "field_sum", "calls_pure"), ({"call"}, "calls_closure", "calls_outside"), (everything_on, "over_buffer", "global_read")):
+        taken = accepted(records, enabled)
+        assert id(by_name[inside]) in taken and id(by_name[outside]) not in taken, (sorted(enabled), inside, outside)
     assert not wrong, f"{len(wrong)} functions classed wrongly"
     print(f"{len(expected)} functions classed as expected")
 

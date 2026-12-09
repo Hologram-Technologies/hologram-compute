@@ -34,3 +34,17 @@ KEEP unsigned over_buffer(const unsigned char *bytes, unsigned long n)
 		s = (s >> 3) ^ table[(s ^ *bytes++) & 7];
 	return s;
 }
+
+struct holder { const int *inner; };
+extern const int outside_constant;
+KEEP int deref_twice(const struct holder *h) { return *h->inner; }
+KEEP int reads_constant(void) { return outside_constant; }
+KEEP int traps(int a) { if (a < 0) __asm__ volatile("ud2"); return a; }
+KEEP unsigned fixed_loop(unsigned x)
+{
+#pragma clang loop unroll(disable)
+	for (int i = 0; i < 1000; i++)
+		x = x * 7 + (x >> 3);
+	return x;
+}
+KEEP int at_index(const int *p, unsigned long i) { return p[i]; }

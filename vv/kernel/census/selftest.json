@@ -92,5 +92,29 @@
   "loop",
   "ptr-read",
   "shape 2"
+ ],
+ "deref_twice": [
+  "stopped",
+  "ptr-read",
+  "shape -"
+ ],
+ "reads_constant": [
+  "pure",
+  "shape 1c"
+ ],
+ "traps": [
+  "stopped",
+  "trap",
+  "shape -"
+ ],
+ "fixed_loop": [
+  "stopped",
+  "loop",
+  "shape -"
+ ],
+ "at_index": [
+  "stopped",
+  "ptr-read",
+  "shape -"
  ]
 }
