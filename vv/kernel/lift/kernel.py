@@ -462,7 +462,7 @@ def survey_sources(tree):
             source = named.group(2)
             if os.path.isabs(source):
                 source = os.path.relpath(source, os.path.abspath(tree))
-            if not os.path.exists(os.path.join(tree, source)) or not re.match(r"^\S*clang", saved.group(1)):
+            if not os.path.exists(os.path.join(tree, source)) or not re.match(r"^\S*clang(?![-\w])", saved.group(1)):
                 continue
             found[os.path.normpath(named.group(1))] = (os.path.normpath(source), saved.group(1))
     built_in = set()
@@ -490,6 +490,8 @@ def survey(tree, out):
     import multiprocessing
     jobs = survey_sources(tree)
     seen, rows, sources = set(), [], len(jobs)
+    if not jobs:
+        sys.exit("the survey found no source to read: that is a fault of the survey, not a count")
     with multiprocessing.Pool(os.cpu_count() or 2) as pool:
         for found in pool.imap_unordered(survey_file, jobs, chunksize=4):
             for row in found:
