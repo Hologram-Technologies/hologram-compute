@@ -193,9 +193,11 @@ struct Job {
 
 // SAFETY: `run` points at a `Send` closure on the caller's stack; the caller waits in `call`
 // until the worker has run it, so it is used by one thread at a time and outlives its use.
+#[allow(unsafe_code)]
 unsafe impl Send for Job {}
 
 impl Worker {
+    #[allow(unsafe_code)]
     fn new() -> std::io::Result<Self> {
         let (jobs, taken) = channel::<Job>();
         let thread = std::thread::Builder::new()
@@ -214,6 +216,7 @@ impl Worker {
     }
 
     /// Run `f` on the worker's thread and wait for it. None when the thread is gone.
+    #[allow(unsafe_code)]
     fn call<R: Send>(&self, f: impl FnOnce() -> R + Send) -> Option<R> {
         let (mut f, mut out) = (Some(f), None);
         let mut run = || {
