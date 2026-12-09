@@ -464,5 +464,74 @@ theorem{
   },
   axioms: [Classical.choice, Quot.sound, propext]
 }
+
+definition{
+  name: breaksGpuAlwaysUsed,
+  parameters: [gpu : Nat, renderer : Nat],
+  result: Bool,
+  body: (((gpu =? 1) && (renderer =? 1)) && (not ((Policy::hvGpu (Policy::windowOwn) gpu renderer) =? (Policy::drawGpu))))
+}
+
+theorem{
+  name: gpuAlwaysUsed,
+  parameters: [gpu : Nat, renderer : Nat],
+  statement: ((breaksGpuAlwaysUsed gpu renderer) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::drawGpu,
+      Policy::drawSoftware,
+      Policy::hvGpu,
+      Policy::windowOwn,
+      breaksGpuAlwaysUsed
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksGpuNeedsAll,
+  parameters: [window : Nat, gpu : Nat, renderer : Nat],
+  result: Bool,
+  body: (((Policy::hvGpu window gpu renderer) =? (Policy::drawGpu)) && (not ((window =? (Policy::windowOwn)) && ((gpu =? 1) && (renderer =? 1)))))
+}
+
+theorem{
+  name: gpuNeedsAll,
+  parameters: [window : Nat, gpu : Nat, renderer : Nat],
+  statement: ((breaksGpuNeedsAll window gpu renderer) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::drawGpu,
+      Policy::drawSoftware,
+      Policy::hvGpu,
+      Policy::windowOwn,
+      breaksGpuNeedsAll
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksDrawIsOneOfTwo,
+  parameters: [window : Nat, gpu : Nat, renderer : Nat],
+  result: Bool,
+  body: (not (((Policy::hvGpu window gpu renderer) =? (Policy::drawGpu)) || ((Policy::hvGpu window gpu renderer) =? (Policy::drawSoftware))))
+}
+
+theorem{
+  name: drawIsOneOfTwo,
+  parameters: [window : Nat, gpu : Nat, renderer : Nat],
+  statement: ((breaksDrawIsOneOfTwo window gpu renderer) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::drawGpu,
+      Policy::drawSoftware,
+      Policy::hvGpu,
+      Policy::windowOwn,
+      breaksDrawIsOneOfTwo
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
 \end{semanticmodule}
 \end{lexlean}

@@ -268,5 +268,18 @@ definition{
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }
+
+definition{name: drawSoftware, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: drawGpu, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{
+  name: hvGpu,
+  parameters: [window : Nat, gpu : Nat, renderer : Nat],
+  result: Nat,
+  body: (if ((window =? (windowOwn)) && ((gpu =? 1) && (renderer =? 1))) then (drawGpu) else (drawSoftware)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
 \end{semanticmodule}
 \end{lexlean}
