@@ -586,7 +586,7 @@ jobs:
         run: |
           set -eu
           status=0
-          python3 repo/vv/kernel/lift/direct.py linux direct repo/vv/kernel/lift/direct-ten.txt > direct.md || status=$?
+          python3 repo/vv/kernel/lift/direct.py linux direct repo/vv/kernel/lift/direct-ten.txt repo/vv/kernel/lift/direct-plain.txt > direct.md || status=$?
           cat direct.md | tee -a "$GITHUB_STEP_SUMMARY"
           cp direct.md direct/recorded/
           exit "$status"

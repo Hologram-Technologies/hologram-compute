@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Direct recording: a kernel function's own compiled code, run on the host on generated inputs.
 
-    direct.py TREE OUT SPECS
+    direct.py TREE OUT SPECS...
 
 For each function named in SPECS: the kernel build's saved compile of its source file is run
 again for intermediate code (the same command the census uses); the function is taken out with
@@ -24,6 +24,7 @@ may leave it: each call's registers, bytes and answer, names, counts.
 SPECS, one function a block:
 
     NAME SOURCE RETURN ARGUMENT...
+    NAME SOURCE             nothing more: what it returns and takes is read from its own first line
       with SOURCE...        other files whose functions may be included when NAME calls them
       tune C-STATEMENTS     run for each case after the inputs are filled, before the call
 
@@ -71,7 +72,7 @@ def specs(path):
                 else:
                     raise SystemExit("not understood: " + line)
                 continue
-            found.append({"name": words[0], "source": words[1], "returns": words[2], "arguments": words[3:], "with": [], "tune": []})
+            found.append({"name": words[0], "source": words[1], "returns": words[2] if len(words) > 2 else None, "arguments": words[3:], "with": [], "tune": []})
     return found
 
 
@@ -119,6 +120,43 @@ def for_host(text, targets):
 def first_error(said):
     lines = [line for line in said.splitlines() if "error" in line]
     return (lines or said.strip().splitlines() or ["?"])[0][:240]
+
+
+def signature(text, name):
+    """What a function returns and takes, read from its own first line, for a specification
+    that gives only a name and a source: a pointer gets a window of 64 bytes (more where the
+    compiler says more is always readable), a number its width. None if it is not that plain."""
+    found = re.search(r"^define ([^@]*)@\"?" + re.escape(name) + r"\"?\((.*)\)[^)]*\{\s*$", text, re.M)
+    if not found:
+        return None
+    kinds = re.findall(r"\b(void|ptr|i\d+|float|double|\[|\{|<|%)", found.group(1))
+    if not kinds or kinds[-1] not in ("void", "ptr") and not re.fullmatch(r"i\d+", kinds[-1]):
+        return None
+    last = kinds[-1]
+    returns = "void" if last == "void" else "u64" if last == "ptr" or int(last[1:]) > 32 else "u32"
+    if last not in ("void", "ptr") and int(last[1:]) > 64:
+        return None
+    arguments, depth, piece = [], 0, ""
+    for char in found.group(2) + ",":
+        depth += char in "([{<"
+        depth -= char in ")]}>"
+        if char == "," and depth == 0:
+            if piece.strip():
+                arguments.append(piece.strip())
+            piece = ""
+        else:
+            piece += char
+    taken = []
+    for argument in arguments:
+        kind = argument.split()[0]
+        if kind == "ptr" and "byval" not in argument and "sret" not in argument:
+            sure = re.search(r"dereferenceable\((\d+)\)", argument)
+            taken.append("mem:%d" % max(64, int(sure.group(1)) if sure else 0))
+        elif re.fullmatch(r"i\d+", kind) and int(kind[1:]) <= 64:
+            taken.append("u64" if int(kind[1:]) > 32 else "u32")
+        else:
+            return None
+    return (returns, taken) if len(taken) <= 6 else None
 
 
 def defined_in(text):
@@ -243,6 +281,14 @@ def one(spec, sources, tree, work, out):
         row["why"] = problem
         return row
     parts = [part]
+    row["given"] = spec["returns"] is not None
+    if spec["returns"] is None:
+        read = signature(part, name)
+        if not read:
+            row["why"] = "its arguments are not plain numbers and pointers, six at most: it needs a written specification"
+            return row
+        spec = dict(spec, returns=read[0], arguments=read[1])
+    row["shape"] = spec["returns"] + " (" + ", ".join(spec["arguments"]) + ")"
     row["included"] = [n for n in defined_in(parts[0]) if n != name]
     row["constants"] = data_in(parts[0])
     row["through_pointer"] = len(re.findall(r"\bcall [^@]*? %\d+\(", parts[0]))
@@ -338,12 +384,12 @@ def one(spec, sources, tree, work, out):
 
 
 def main(argv):
-    tree, out, path = argv[1], argv[2], argv[3]
+    tree, out, paths = argv[1], argv[2], argv[3:]
     work, recorded = os.path.join(out, "work"), os.path.join(out, "recorded")
     os.makedirs(work, exist_ok=True)
     os.makedirs(recorded, exist_ok=True)
     sources = {job[1]: job for job in kernel.survey_sources(tree)}
-    rows = [one(spec, sources, tree, work, recorded) for spec in specs(path)]
+    rows = [one(spec, sources, tree, work, recorded) for path in paths for spec in specs(path)]
     with open(os.path.join(recorded, "symbols.tsv"), "w", encoding="utf-8") as handle:
         for row in rows:
             handle.write(TAB.join([row["symbol"], "host program", row.get("address", "not run"), "from " + row["source"]]) + NL)
@@ -352,15 +398,15 @@ def main(argv):
     print("### Host differential against the kernel's compiled function: the calls written" + NL)
     print("The kernel's intermediate code for each function, compiled for the host by the same compiler and called %d times on "
           "generated inputs. Not the kernel's machine code; nothing here ran in a kernel. This is not lockstep and not a recording in the kernel." % CASES + NL)
-    print("| Function | From | In | Included with it | Constant data included | Left outside | Calls written | Lines read by position | Did not return | Through the pointer | Verdict |")
-    print("|---|---|---|---|---|---|---|---|---|---|---|")
+    print("| Function | From | In | Called as | Included with it | Constant data included | Left outside | Calls written | Lines read by position | Did not return | Through the pointer | Verdict |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
     bad = False
     for row in rows:
         verdict = "written" if row["ran"] else "NOT RUN: " + row["why"]
         if row["ran"] and row.get("through_pointer"):
             verdict += "; calls through a pointer: the callee is the driver's stand-in, not kernel code"
-        print("| `%s` | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
-            row["symbol"], row["source"], row.get("where", "-"), ", ".join("`%s`" % n for n in row["included"]) or "nothing",
+        print("| `%s` | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+            row["symbol"], row["source"], row.get("where", "-"), row.get("shape", "-") + ("" if row.get("given", True) else ", read from the function's first line"), ", ".join("`%s`" % n for n in row["included"]) or "nothing",
             ", ".join("`%s`" % n for n in row["constants"]) or "none", ", ".join("`%s`" % n for n in row["left"]) or "nothing",
             row.get("written", "-"), row.get("read", "-"), row.get("traps", "-"), row.get("through", "-"), verdict))
         bad = bad or (not row["ran"] and not row["left"])
