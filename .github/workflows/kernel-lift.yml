@@ -192,6 +192,7 @@ jobs:
       survey: ${{ steps.which.outputs.survey }}
       tested: ${{ steps.which.outputs.tested }}
       measure: ${{ steps.which.outputs.measure }}
+      record: ${{ steps.which.outputs.record }}
       shards: ${{ steps.which.outputs.shards }}
     steps:
       - uses: actions/checkout@v6
@@ -208,10 +209,13 @@ jobs:
           tested=false
           case " ${ASKED:-} " in *" tested "*) tested=true ;; esac
           echo "tested=$tested" | tee -a "$GITHUB_OUTPUT"
+          record=false
+          case " ${ASKED:-} " in *" record "*) record=true ;; esac
+          echo "record=$record" | tee -a "$GITHUB_OUTPUT"
           measure=false
           case " ${ASKED:-} " in *" measure "*) measure=true ;; esac
           echo "measure=$measure" | tee -a "$GITHUB_OUTPUT"
-          if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps([w for w in os.environ["ASKED"].split() if w not in ("census", "tested", "measure")]))'); fi
+          if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps([w for w in os.environ["ASKED"].split() if w not in ("census", "tested", "measure", "record")]))'); fi
           echo "survey=$survey" | tee -a "$GITHUB_OUTPUT"
           echo "batches=$all" | tee -a "$GITHUB_OUTPUT"
 
@@ -523,6 +527,72 @@ jobs:
         with:
           name: tested-${{ matrix.shard }}
           path: report
+
+  # The calls the lockstep workload makes of three kernel functions, in the kernel as built, for
+  # the modelled trial: nothing is replaced and nothing is lifted. What is uploaded is what the
+  # machine recorded of each call (registers, the watched bytes, the value returned), the
+  # functions' names beside their addresses, and the counts. Input word: record.
+  record:
+    name: Recorded calls of three functions
+    needs: [base, queue]
+    if: ${{ needs.queue.outputs.record == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: ${{ needs.base.outputs.oracle_key }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            root/disk.img.zst
+            root/packages.txt
+          key: ${{ needs.base.outputs.root_key }}
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: harness
+          path: target/release/examples
+      - name: The first program's shell, from Debian's snapshot
+        run: |
+          set -eu
+          docker run --rm -v "$PWD/busybox:/out" -e DEBIAN_SNAPSHOT debian:trixie-slim sh -euc '
+            rm -f /etc/apt/sources.list.d/*
+            echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+            apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update -q
+            cd /tmp && apt-get download -q busybox-static && dpkg-deb -x busybox-static_*.deb x
+            cp x/usr/bin/busybox /out/busybox || cp x/bin/busybox /out/busybox'
+      - name: One run a function, the kernel as built
+        run: |
+          set -eu
+          chmod +x target/release/examples/lockstep
+          ln -s out/oracle oracle
+          sh vv/kernel/lift/record.sh ext4-dirhash \
+            "ext4_getfsmap_dev_compare ext4 0:16,1:16" \
+            "chksum_final crc32c-cryptoapi 0:16,1:16" \
+            "HUF_selectDecoder vmlinux -"
+      - name: Calls recorded and lines read, which must be the same number
+        run: |
+          set -eu
+          status=0
+          python3 vv/kernel/lift/kernel.py recorded recorded ext4_getfsmap_dev_compare:2 chksum_final:2 HUF_selectDecoder:0 > recorded.md || status=$?
+          cat recorded.md >> "$GITHUB_STEP_SUMMARY"; cat recorded.md
+          cat recorded/symbols.tsv
+          cp recorded.md recorded/
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recorded
+          path: |
+            recorded/*.calls
+            recorded/*.trace
+            recorded/*.status
+            recorded/symbols.tsv
+            recorded/recorded.md
 
   # How LexLean's time grows with the roots of one project, on the test's own functions (none is
   # kernel code). It sets how many functions a project should hold. Input word: measure.

@@ -658,7 +658,70 @@ def register(paths):
         print(TAB.join(str(row.get(field, "-")) for field in FIELDS))
 
 
+def recorded(folder, wanted):
+    """The recording job's count: for each function, the calls the machine says it recorded
+    and the lines read here by position. They must be the same number, and the exercise must
+    have run to its end. `wanted` is NAME:WATCHES for each function."""
+    places = {}
+    with open(os.path.join(folder, "symbols.tsv"), encoding="utf-8") as handle:
+        for line in handle:
+            words = line.rstrip(NL).split(TAB)
+            if len(words) >= 4:
+                places[words[0]] = words[1:]
+    print("### Recorded calls of kernel functions, in the kernel as built" + NL)
+    print("| Function | In | Address in this run | Exercise ran to its end | Calls recorded (the machine's count) | Lines read by position | Note |")
+    print("|---|---|---|---|---|---|---|")
+    bad = False
+    for item in wanted:
+        name, watches = item.split(":")
+        watches = int(watches)
+        where, address, note = (places.get(name) or ["-", "not run", "-"])[:3]
+
+        def said(ending):
+            path = os.path.join(folder, name + ending)
+            if not os.path.isfile(path):
+                return None
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                return handle.read()
+
+        calls = said(".calls")
+        if calls is None:
+            print(f"| `{name}` | {where} | {address} | not run | - | - | {note} |")
+            bad = bad or not address.startswith("no symbol")
+            continue
+        counted = None
+        for line in (said(".trace") or "").splitlines():
+            words = line.split()
+            if len(words) == 2 and words[0] == "unit-calls":
+                counted = int(words[1])
+        ended = (said(".status") or "").strip() == "0" and (said(".ended") or "0").strip() not in ("", "0")
+        lines = read = 0
+        for line in calls.split(NL):
+            line = line.rstrip(chr(13))
+            if not line:
+                continue
+            lines += 1
+            words = line.split(" ")
+            good = len(words) == 6 + (2 + watches if watches else 0) and re.fullmatch(r"[0-9a-f]+", words[0]) is not None
+            if good and watches:
+                good = words[6] == "e0" and len(words[7].split(",")) == 6 and all(">" in word for word in words[8:])
+            read += 1 if good else 0
+        whole = counted is not None and counted == lines == read
+        bad = bad or not whole or not ended
+        full = " The probe holds 65,536 calls at most: there may have been more." if counted == 65536 else ""
+        print(f"| `{name}` | {where} | `{address}` | {'yes' if ended else 'NO'} | {counted if counted is not None else 'not said'} | {read} of {lines} | "
+              f"{note}.{'' if whole else ' COUNTS DIFFER.'}{' The workload does not reach it.' if whole and lines == 0 else ''}{full} |")
+    print(NL + "- A function with no calls was watched for the whole exercise and never entered: the workload does not reach it.")
+    print("- Each line of a `.calls` file is one call: entry address, rdi, rsi, rdx, bytes the probe read at rsi (may be empty), the value returned in rax; "
+          "then, where memory is watched, `e0`, the six argument registers, and for each watched pointer its bytes before`>`after the call.")
+    if bad:
+        sys.exit(1)
+
+
 def main(argv):
+    if len(argv) >= 4 and argv[1] == "recorded":
+        recorded(argv[2], argv[3:])
+        return
     if len(argv) >= 3 and argv[1] == "register":
         register(argv[2:])
     elif len(argv) == 7 and argv[1] == "batch":
