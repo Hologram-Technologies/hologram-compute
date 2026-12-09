@@ -41,3 +41,65 @@ jobs:
             Get-ChildItem -Recurse build -Include gfxstream_backend*.dll, gfxstream_backend*.lib, libgfxstream_backend* |
               Select-Object FullName, Length
           }
+      # The second question: does rutabaga_gfx link that backend on Windows, and does a renderer
+      # start? A hosted runner has no GPU and no Vulkan driver, so a refusal to start is a likely
+      # and useful answer: it names what a Windows host must have. The program is a scratch
+      # crate made here, outside the workspace: nothing of it is hologram-hv.
+      - name: A program that starts the renderer
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force proof/src | Out-Null
+          @'
+          [package]
+          name = "proof"
+          version = "0.0.0"
+          edition = "2021"
+
+          [workspace]
+
+          [dependencies]
+          rutabaga_gfx = { version = "=0.1.90", default-features = false, features = ["gfxstream"] }
+          '@ | Set-Content proof/Cargo.toml
+          @'
+          use rutabaga_gfx::{RutabagaBuilder, RutabagaComponentType, RutabagaFence, RutabagaFenceHandler};
+
+          fn main() {
+              // Capset 3 is gfxstream's Vulkan, the one a Linux guest's Mesa has a driver for.
+              for mask in [1u64 << 3, 0] {
+                  let fences = RutabagaFenceHandler::new(|_f: RutabagaFence| {});
+                  let built = RutabagaBuilder::new(mask, fences)
+                      .set_default_component(RutabagaComponentType::Rutabaga2D)
+                      .set_use_egl(true)
+                      .set_use_gles(true)
+                      .set_use_surfaceless(true)
+                      .build();
+                  match built {
+                      Ok(r) => {
+                          let n = r.get_num_capsets();
+                          println!("mask {mask:#x}: started, {n} capsets");
+                          for i in 0..n {
+                              match r.get_capset_info(i) {
+                                  Ok((id, version, size)) => println!("  capset id {id} version {version} size {size}"),
+                                  Err(e) => println!("  capset {i}: {e:?}"),
+                              }
+                          }
+                      }
+                      Err(e) => println!("mask {mask:#x}: did not start: {e:?}"),
+                  }
+              }
+          }
+          '@ | Set-Content proof/src/main.rs
+      - name: Link it and run it
+        if: always()
+        shell: pwsh
+        env:
+          GFXSTREAM_PATH: ${{ github.workspace }}\build\host\Release
+        run: |
+          cargo build --manifest-path proof/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { Write-Output "proof_link failed"; exit 1 }
+          Write-Output "proof_link ok"
+          Copy-Item build/Release/gfxstream_backend.dll proof/target/debug/
+          & proof/target/debug/proof.exe
+          Write-Output "proof_exit $LASTEXITCODE"
+          exit 0
