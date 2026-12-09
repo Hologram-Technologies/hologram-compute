@@ -95,7 +95,7 @@ jobs:
         timeout-minutes: 20
         shell: pwsh
         env:
-          GFXSTREAM_PATH: ${{ github.workspace }}uild\host\Release
+          GFXSTREAM_PATH: ${{ github.workspace }}\build\host\Release
         run: |
           cargo build --manifest-path proof/Cargo.toml
           if ($LASTEXITCODE -ne 0) { Write-Output "proof_link failed"; exit 1 }
