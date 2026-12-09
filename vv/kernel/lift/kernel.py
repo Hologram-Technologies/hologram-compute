@@ -288,7 +288,9 @@ def calls_of(path, shapes, entries):
     with open(path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
             words = line.split()
-            at = next((i for i, w in enumerate(words) if re.fullmatch(r"e\d+", w)), None)
+            # The entry's word is the last of its form: an argument, a length or a returned
+            # value written in hex can look the same (e0 is also 224), and those come before it.
+            at = next((i for i in range(len(words) - 1, -1, -1) if re.fullmatch(r"e\d+", words[i])), None)
             if at is None:
                 continue
             index = int(words[at][1:])
