@@ -54,10 +54,10 @@ env:
   LEXLEAN_BIN_SHA256: f3792df5f7c302742c4ee5ebb4104d40316afca645eb66da5a14859b9360c862
   RUST_VERSION: "1.97.1"
   LEAN_TOOLCHAIN: "leanprover/lean4:v4.32.2"
-  # Where the hand-written models of the modelled trial are read from: a repository and a commit.
-  # Empty: the models are in no repository, by the owner's word, and the comparison is skipped.
-  MODELS_REPOSITORY: ""
-  MODELS_COMMIT: ""
+  # Where the hand-written models of the modelled trial are read from: a repository and a commit
+  # (holo-linux draft PR 26, put back by the owner's word). Empty: the comparison is skipped.
+  MODELS_REPOSITORY: Hologram-Technologies/holo-linux
+  MODELS_COMMIT: 6665a5989311dc5c79e71a90a835d9fdde8e8d4b
 
 jobs:
   own:
