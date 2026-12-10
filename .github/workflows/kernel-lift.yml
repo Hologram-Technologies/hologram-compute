@@ -874,7 +874,9 @@ jobs:
         run: |
           set -eu
           start=$(date +%s)
-          if [ ! -d linux ]; then cp -a built linux && sh repo/vv/kernel/lift/tree.sh join linux; fi
+          # On a hit, linux/ holds only the fetched source, never built: the survey reads the built
+          # tree, rejoined with its source.
+          if [ "${{ steps.built.outputs.cache-hit }}" = true ]; then rm -rf linux && cp -a built linux && sh repo/vv/kernel/lift/tree.sh join linux; fi
           cat repo/vv/kernel/lift/files-b.txt repo/vv/kernel/lift/files-b2.txt > lift-files.txt
           LIFT_FILES="$PWD/lift-files.txt" KAPPA_IR=0 python3 repo/vv/kernel/lift/kernel.py survey-keep linux survey > survey.md
           head -5 survey.md
