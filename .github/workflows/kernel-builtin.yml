@@ -368,9 +368,13 @@ jobs:
           if [ -n "$LANE_CODE" ]; then export LANE_TOOLS="lane:$LANE_CODE"; else echo "no code key (kappa missing): every function goes through the lane"; fi
           code=$LANE_CODE
           echo "code key: $LANE_CODE; LexLean $LEXLEAN_TAG; configuration $LANE_CONFIG_SHA256"
-          if [ -n "$code" ] && git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" kernel-rows; then
-            python3 repo/vv/kernel/lift/keep.py load kernel-rows "$code" "$LEXLEAN_TAG" work/certified-rows || true
-            export CERTIFIED_ROWS="$PWD/work/certified-rows"
+          if git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" kernel-rows; then
+            if [ -n "$code" ]; then
+              python3 repo/vv/kernel/lift/keep.py load kernel-rows "$code" "$LEXLEAN_TAG" work/certified-rows || true
+              export CERTIFIED_ROWS="$PWD/work/certified-rows"
+            fi
+            # Phase 1's comparison rows: the modelled survey drops every function that differs.
+            if [ -d kernel-rows/modelled ]; then export MODELLED_ROWS="$PWD/kernel-rows/modelled"; fi
           fi
           # Restored stores of the same layout, from GitHub's cache, when Kernel units save them there.
           if [ -d /tmp/kernel-certified/memo ]; then export CERTIFIED_STORES=/tmp/kernel-certified; fi

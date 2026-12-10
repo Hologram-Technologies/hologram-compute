@@ -801,7 +801,21 @@ def modelled_part(spec, tree, work, eight_snapshot):
     surveyed = os.path.join(work, "modelled-survey")
     os.makedirs(surveyed, exist_ok=True)
     translatable = os.path.join(surveyed, "translatable.tsv")
-    survey_key = kstore.step_key("survey", {"tree": tree_kappa}, lifter_tool)
+    # The comparison rows the survey drops differing functions by (Phase 1's results on
+    # results/kernel-rows, MODELLED_ROWS): part of the key, so new rows mean a new survey.
+    rows_dir = os.environ.get("MODELLED_ROWS") or ""
+    survey_inputs = {"tree": tree_kappa}
+    if os.path.isdir(rows_dir):
+        listing = []
+        for base, _, names in sorted(os.walk(rows_dir)):
+            for name in sorted(names):
+                path = os.path.join(base, name)
+                listing.append([os.path.relpath(path, rows_dir), kstore.b3_file(path)])
+        survey_inputs["modelled_rows"] = kstore.b3_bytes(json.dumps(listing, separators=(",", ":")).encode())
+        print("the modelled comparison rows: %d files from results/kernel-rows" % len(listing), flush=True)
+    else:
+        print("the modelled comparison rows: none given; the survey drops nothing and says so", flush=True)
+    survey_key = kstore.step_key("survey", survey_inputs, lifter_tool)
     if not os.path.isfile(listed) and kstore.counted("survey", kstore.recall(survey_key, {"list": translatable})):
         print("the modelled lifter's survey: settled before (step %s)" % survey_key, flush=True)
     elif not os.path.isfile(listed):
@@ -814,6 +828,12 @@ def modelled_part(spec, tree, work, eight_snapshot):
         print("the modelled lifter's survey: exit %d after %d s; %s" % (said.returncode, time.time() - started,
               said.stdout.strip().splitlines()[-1][:300] if said.stdout.strip() else ""), flush=True)
         shutil.rmtree(os.path.join(surveyed, "scratch"), ignore_errors=True)
+        # What the survey left out for differing from the kernel, and any keys it could not match.
+        if os.path.isfile(os.path.join(surveyed, "survey.md")):
+            with open(os.path.join(surveyed, "survey.md"), encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if re.search(r"(?i)differ|left out|dropped|WARNING", line):
+                        print("survey: " + line.rstrip()[:300], flush=True)
         if said.returncode != 0 or not os.path.isfile(translatable):
             raise RuntimeError("the modelled lifter's survey made no list")
         kstore.settle(survey_key, {"list": translatable})
