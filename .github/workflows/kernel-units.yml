@@ -313,8 +313,8 @@ jobs:
           # holds none of the kernel's own text.
           commit=$(git rev-parse HEAD)
           git ls-files -z | xargs -0 rm -f
-          find . -path ./.git -prune -o -type d -empty -delete
           rm -rf .git
+          find . -type d -empty -delete
           echo "$commit" > .hologram-commit
           du -sh .
       - uses: actions/cache/save@v4

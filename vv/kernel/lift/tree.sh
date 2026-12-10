@@ -17,8 +17,8 @@ case "$what" in
     commit=$(git rev-parse HEAD)
     before=$(du -sm . | cut -f1)
     git ls-files -z | xargs -0 rm -f
-    find . -path ./.git -prune -o -type d -empty -delete
     rm -rf .git
+    find . -type d -empty -delete
     echo "$commit" > .hologram-commit
     echo "the tree kept: ${before} MB before, $(du -sm . | cut -f1) MB without the source"
     ;;
