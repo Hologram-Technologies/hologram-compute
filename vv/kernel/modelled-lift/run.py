@@ -36,6 +36,29 @@ ROUNDS = 8
 WORDS = "modelled, agrees with the kernel's compiled function on generated inputs"
 
 
+MODEL_SECONDS = int(os.environ.get("MODEL_SECONDS", "120"))
+
+
+def measured(texts, record, calls_path):
+    """footprint.measure in a child process with a hard limit: its alarm cannot stop one long
+    arithmetic step, a killed child can."""
+    import footprint
+    reader, writer = multiprocessing.Pipe(duplex=False)
+
+    def child():
+        try:
+            writer.send(footprint.measure(texts, record, calls_path))
+        except BaseException as error:  # noqa: BLE001 - said in the cell
+            writer.send(f"not measured: {type(error).__name__}")
+
+    worker = multiprocessing.get_context("fork").Process(target=child)
+    worker.start()
+    answer = reader.recv() if reader.poll(footprint.SECONDS + 30) else "not measured: out of time"
+    worker.kill()
+    worker.join()
+    return answer
+
+
 def run(argv, cwd=None, check=True, lifted=False):
     """lifted: what this prints may quote lifted text, so on failure only the driver's and the
     table's own errors are shown whole; of anything else, the place and no more."""
@@ -823,7 +846,14 @@ def run_bundle(work, name, records, entries):
     counts = {}
     if code == 0:
         for mark, record_name, path in entries:
-            done = subprocess.run([os.path.join(space, ".lake", "build", "bin", "modelled"), record_name, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            # a lifted definition that does not return on a call must not hold the job (run
+            # 48577273481 waited 3.5 hours on one); it is said, not counted
+            try:
+                done = subprocess.run([os.path.join(space, ".lake", "build", "bin", "modelled"), record_name, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=MODEL_SECONDS)
+            except subprocess.TimeoutExpired:
+                counts[mark] = "out of time"
+                print(f"out of time: {record_name} after {MODEL_SECONDS} s", flush=True)
+                continue
             found = re.search(r"calls (\d+) agree (\d+) differ (\d+) no-claim (\d+) trapped (\d+)", done.stdout)
             counts[mark] = tuple(int(part) for part in found.groups()) if found else None
     shutil.rmtree(folder, ignore_errors=True)
@@ -1032,6 +1062,8 @@ def tested():
             verdict, cells = "not run", ["", "", "", "", "", "", "more than six arguments"]
         elif by_mark[mark].get("globals"):
             verdict, cells = "not run", ["", "", "", "", "", "", "its globals have no place in the calls yet"]
+        elif counts == "out of time":
+            verdict, cells = "not run", ["", "", "", "", "", "", f"the lifted definition did not finish in time ({MODEL_SECONDS} s on the calls)"]
         elif counts == "refused" or counts is None:
             verdict, cells = "not built", ["", "", "", "", "", "", "the generated Lean did not build or the driver gave no count"]
         else:
@@ -1074,6 +1106,9 @@ def tested():
         if fresh and os.environ.get("ROWS_PUSH"):
             done = subprocess.run(os.environ["ROWS_PUSH"], shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             print(f"stored {fresh} rows" + ("" if done.returncode == 0 else " (the push failed; kept for the next one)"), flush=True)
+            if done.returncode:
+                for line in done.stdout.splitlines()[-4:]:
+                    print("stored: the push said " + line[:200], flush=True)
 
     for mark in todo:
         if mark not in ready:
@@ -1117,7 +1152,7 @@ def tested():
         for mark in bundle:
             counts = true_counts.get(mark)
             if isinstance(counts, tuple) and counts[1] > 0 and counts[2] == 0:
-                prints[mark] = footprint.measure([by_mark[m]["text"] for m in closure([mark])], by_mark[mark], direct[mark][0])
+                prints[mark] = measured([by_mark[m]["text"] for m in closure([mark])], by_mark[mark], direct[mark][0])
             rows[mark] = row_of(mark)
         save()
         print(f"bundle {at + 1} of {len(bundles)}: {len(bundle)} functions, {int(time.time() - began)} s", flush=True)
