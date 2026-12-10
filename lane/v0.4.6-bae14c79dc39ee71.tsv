@@ -1,0 +1,2 @@
+# kept rows: verdicts and counts by the model's address; a test, not a proof
+address	symbol	source	checked	differential	defect	projected_lines	unsafe_projected	entry_lines	unsafe_entry	raw_pointers	run
