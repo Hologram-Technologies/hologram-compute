@@ -33,6 +33,7 @@ import tomllib
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lift"))
 import kernel  # noqa: E402
+import kstore  # noqa: E402
 import lane  # noqa: E402
 import lift  # noqa: E402
 
@@ -444,9 +445,23 @@ def modelled_part(spec, tree, work, eight_snapshot):
 def translated_chunk(translate, snapshot, memory, chunk, work, unit, rustc):
     """Some entries translated and compiled as one object. Returns (object or None, its Rust,
     the translator's report)."""
-    text, report = translate.rust(snapshot, memory, chunk, [])
     build = os.path.join(work, unit)
     os.makedirs(build, exist_ok=True)
+    # Settled before? κ of (checked model, entries, memory, translator, compiler) names the step.
+    inputs = {"model": kstore.b3_bytes(json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode()),
+              "entries": kstore.b3_bytes(json.dumps(chunk, sort_keys=True, separators=(",", ":")).encode()),
+              "memory": kstore.b3_bytes(json.dumps(memory, sort_keys=True, separators=(",", ":")).encode())}
+    tool = "translate.py@%s;builtin.py@%s;%s" % (kstore.git_blob(translate.__file__), kstore.git_blob(__file__),
+                                                 subprocess.run([rustc, "--version"], stdout=subprocess.PIPE, text=True).stdout.strip())
+    key = kstore.step_key("translate", inputs, tool)
+    paths = {"object": os.path.join(build, "translated.o"), "rust": os.path.join(build, "translated.rs"),
+             "report": os.path.join(build, "report.json")}
+    if kstore.recall(key, paths):
+        with open(paths["report"], encoding="utf-8") as handle:
+            report = json.load(handle)
+        print("%s: %d entries, settled before (step %s)" % (unit, len(chunk), key), flush=True)
+        return paths["object"], paths["rust"], report
+    text, report = translate.rust(snapshot, memory, chunk, [])
     with open(os.path.join(build, "translated.rs"), "w", encoding="utf-8", newline=NL) as handle:
         handle.write(text)
     started = time.time()
@@ -463,10 +478,14 @@ def translated_chunk(translate, snapshot, memory, chunk, work, unit, rustc):
         print("%s asks the kernel for: %s" % (unit, undefined.replace(NL, " ")[:200]), flush=True)
         return None, None, [dict(r, translated=False, cause="the object asks the kernel for a symbol") for r in report]
     kernel.sh(["llvm-objcopy"] + ["--keep-global-symbol=" + r["symbol"] for r in report if r["translated"]] + ["translated.o"], cwd=build)
-    return os.path.join(build, "translated.o"), os.path.join(build, "translated.rs"), report
+    with open(paths["report"], "w", encoding="utf-8") as handle:
+        json.dump(report, handle)
+    settled = kstore.settle(key, paths)
+    print("%s: object %s, step %s" % (unit, settled["object"], key), flush=True)
+    return paths["object"], paths["rust"], report
 
 
-def provenance(work, tree, rows, entries, kernel_path, again_path):
+def provenance(work, tree, rows, entries, kernel_path, again_path, objects=(), relink=None):
     """The proof-of-concept kernel's record: hashes and counts only. Named by its own BLAKE3."""
     def b3(path):
         return "blake3:" + kernel.sh(["b3sum", "--no-names", path]).strip() if path and os.path.isfile(path) else None
@@ -492,6 +511,8 @@ def provenance(work, tree, rows, entries, kernel_path, again_path):
         "config": b3(os.path.join(tree, ".config")),
         "packages": sorted({rows[s].get("lexlean_id") for s in entries if rows[s].get("lexlean_id", "not read") != "not read"}),
         "packages_note": "LexLean declaration IDs where a build gave them; the lane's projection bundles are not kept, so their attestations are not listed",
+        "objects": sorted({kstore.b3_file(o) for o in objects if o and os.path.isfile(o)}),
+        "relink_step": relink,
         "counts": {"modelled_and_tested": len(entries), "translated": translated, "certified": certified, "trusted_base": 0},
         "counts_note": "modelled and tested: functions linked from a model after their test beside the compiled original; "
                        "trusted base: routines linked that no model covers (the eight memory operations are inside each object)",
@@ -1021,6 +1042,8 @@ def batch(queue, name, tree, work, register):
 
             built_other = {}
 
+            relinks = {}
+
             def linked(chosen, label):
                 taken = {}
                 for source, symbol in good:
@@ -1076,14 +1099,40 @@ def batch(queue, name, tree, work, register):
                     added += f"obj-y += {name_}.o" + NL
                 with open(home_makefile, "w", encoding="utf-8", newline=NL) as handle:
                     handle.write(added)
-                said = kernel.sh(make, cwd=tree, env=env)
-                # What the kernel's own checker of objects says of the objects it did not make.
-                warned = [line for line in said.splitlines() if ("lifted_" in line or "translated_" in line) and ("warning" in line.lower() or "objtool" in line)]
+                # The relink as a step: κ of the base tree, its configuration, every file written
+                # into it for this link (edited sources, Makefile, objects) and the build command.
+                written = sorted(set([home_makefile] + [os.path.join(tree, source) for source in taken]
+                                     + [os.path.join(tree, HOME, f) for f in os.listdir(os.path.join(tree, HOME))
+                                        if f.endswith((".o_shipped", ".rs.txt", ".o.cmd"))]))
+                inputs = {"base": kstore.b3_bytes(os.environ.get("ORACLE_KEY", "").encode()),
+                          "config": kstore.b3_file(os.path.join(tree, ".config"))}
+                for path in written:
+                    inputs["file:" + os.path.relpath(path, tree).replace(os.sep, "/")] = kstore.b3_file(path)
+                tool = "builtin.py@%s;%s;%s" % (kstore.git_blob(__file__), make,
+                                               subprocess.run(["clang", "--version"], stdout=subprocess.PIPE, text=True).stdout.splitlines()[0])
+                key = kstore.step_key("relink", inputs, tool)
+                out = os.path.join(work, "unit-out", label + ".vmlinux")
+                warnings_file = out + ".warnings"
+                # The second link exists to show the build reproducible: it never reads the store.
+                if label != "model-again" and kstore.recall(key, {"vmlinux": out, "warnings": warnings_file}):
+                    with open(warnings_file, encoding="utf-8") as handle:
+                        warned = [line for line in handle.read().split(NL) if line]
+                    print(f"{label}: relink settled before (step {key})", flush=True)
+                else:
+                    said = kernel.sh(make, cwd=tree, env=env)
+                    # What the kernel's own checker of objects says of the objects it did not make.
+                    warned = [line for line in said.splitlines() if ("lifted_" in line or "translated_" in line) and ("warning" in line.lower() or "objtool" in line)]
+                    shutil.copy(os.path.join(tree, "vmlinux"), out)
+                    kernel.sh(["llvm-strip", "--strip-debug", out])
+                    with open(warnings_file, "w", encoding="utf-8") as handle:
+                        handle.write(NL.join(warned) + NL)
+                    if label != "model-again":
+                        settled = kstore.settle(key, {"vmlinux": out, "warnings": warnings_file})
+                        print(f"{label}: kernel {settled['vmlinux']}, step {key}", flush=True)
+                relinks[label] = key
+                os.remove(warnings_file)
                 for line in warned[:20]:
                     print("the build said: " + line)
-                out = os.path.join(work, "unit-out", label + ".vmlinux")
-                shutil.copy(os.path.join(tree, "vmlinux"), out)
-                kernel.sh(["llvm-strip", "--strip-debug", out])
                 now = symbols_of(out)
                 for _, symbol in good:
                     places = now.get(symbol, [])
@@ -1117,7 +1166,8 @@ def batch(queue, name, tree, work, register):
                 # The same link again from the same inputs: the record says whether the image is the same.
                 linked(objects, "model-again")
                 provenance(work, tree, rows, [symbol for _, symbol in good],
-                           os.path.join(work, "unit-out", "model.vmlinux"), os.path.join(work, "unit-out", "model-again.vmlinux"))
+                           os.path.join(work, "unit-out", "model.vmlinux"), os.path.join(work, "unit-out", "model-again.vmlinux"),
+                           objects=set(objects.values()), relink=relinks.get("model"))
                 os.remove(os.path.join(work, "unit-out", "model-again.vmlinux"))
             built = {"entries": [symbol for _, symbol in good], "defect": flawed, "build_warnings": warned, "changed": built_other.get("changed", [])}
             for _, symbol in good:
