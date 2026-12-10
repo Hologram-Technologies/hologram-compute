@@ -64,6 +64,8 @@ env:
   APORTS_COMMIT: 7ba5de4f8939d233176ea71e74de166f78c13dcd
   ALPINE_CONFIG_SHA256: 76cbddcb8ea40f95f7f64971d855c4cc40c6e15441c146a68cbe63ef8485fdd4
   DEBIAN_SNAPSHOT: 20261201T000000Z
+  # The Rust that builds the κ store's kappa tool, as in kernel-lift.yml.
+  RUST_VERSION: "1.97.1"
   # The model that states the configuration and judges two runs, and the prism-code that reads it.
   MODEL_REPOSITORY: ${{ github.repository_owner }}/holo-linux
   MODEL_REF: phase1/crc16-parity
