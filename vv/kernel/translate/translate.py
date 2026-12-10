@@ -34,6 +34,7 @@ projection of the same model stood.
 """
 import hashlib
 import json
+import re
 import sys
 import threading
 
@@ -72,8 +73,13 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
+# The prefix lane.through gives a function's own definitions in a bundle (f<n>x_), so many sit in
+# one model. A hash must not depend on which bundle a function landed in.
+BUNDLE_PREFIX = re.compile(r"(?<![A-Za-z0-9_])f[0-9]+x_")
+
+
 class Model:
-    def __init__(self, snapshot):
+    def __init__(self, snapshot, bundled=False):
         if snapshot.get("spec") != SNAPSHOT_SPEC:
             refuse("unknown-snapshot-spec", str(snapshot.get("spec")))
         self.compiler = snapshot.get("compiler_semantics_id")
@@ -89,6 +95,20 @@ class Model:
                 self.declarations[name] = declaration
         self._ids = {}
         self._groups = None
+        self.bundled = bundled
+
+    def plain(self, value):
+        """What a hash is taken over: in a bundle's model, every name without its bundle prefix,
+        so a function's hash equals the one its own project gives."""
+        if not self.bundled:
+            return value
+        if isinstance(value, str):
+            return BUNDLE_PREFIX.sub("", value)
+        if isinstance(value, dict):
+            return {self.plain(k): self.plain(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.plain(item) for item in value]
+        return value
 
     def group_of(self, name):
         """The definitions that call each other round in a circle with this one, in the order
@@ -149,7 +169,7 @@ class Model:
             for callee in self.calls(declaration):
                 if callee not in place:
                     callees[callee] = self.identity(callee)
-        digest = hashlib.sha256(canonical({"group": forms, "calls": callees}).encode()).hexdigest()
+        digest = hashlib.sha256(canonical(self.plain({"group": forms, "calls": callees})).encode()).hexdigest()
         for m in members:
             self._ids[m] = "sha256:" + hashlib.sha256(("%s:%d" % (digest, place[m])).encode()).hexdigest()
 
@@ -194,7 +214,7 @@ class Model:
 
         form = anonymous({k: v for k, v in declaration.items() if k != "name"})
         callees = {callee: self.identity(callee, stack + (name,)) for callee in self.calls(declaration) if callee != name}
-        digest = hashlib.sha256(canonical({"form": form, "calls": callees}).encode()).hexdigest()
+        digest = hashlib.sha256(canonical(self.plain({"form": form, "calls": callees})).encode()).hexdigest()
         self._ids[name] = "sha256:" + digest
         return self._ids[name]
 
@@ -938,9 +958,10 @@ def rust(snapshot, memory_table, entries, trusted, defect=None):
     return "\n".join(parts), report
 
 
-def module(snapshot, root, defect=None):
-    """A module with `pub fn run` for a model over numbers alone. Returns (text, address)."""
-    model = Model(snapshot)
+def module(snapshot, root, defect=None, bundled=False):
+    """A module with `pub fn run` for a model over numbers alone. Returns (text, address).
+    bundled: the snapshot is a bundle's, its own names under lane.through's f<n>x_ prefix."""
+    model = Model(snapshot, bundled)
     translator = Translator(model, None, [], defect)
     declaration = model.declarations.get(root)
     if not declaration or declaration["kind"] != "definition":

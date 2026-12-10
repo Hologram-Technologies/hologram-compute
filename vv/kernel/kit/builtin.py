@@ -1047,7 +1047,7 @@ def lane_translated(work, symbol, defect=None, via=None):
     if project is not None:
         with open(snapshot, encoding="utf-8") as handle:
             try:
-                text, address = translate.module(json.load(handle), root, defect)
+                text, address = translate.module(json.load(handle), root, defect, bundled=True)
             except translate.Refused as why:
                 if "entry-not-declared" not in str(why):
                     raise

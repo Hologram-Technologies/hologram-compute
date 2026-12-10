@@ -61,6 +61,8 @@ jobs:
           # A mistake in the tools or the workload costs a kernel link and a boot: find it here.
           python3 -m py_compile vv/kernel/kit/builtin.py vv/kernel/kit/step_store.py vv/kernel/kit/procwatch.py vv/kernel/lift/kernel.py vv/kernel/lift/lane.py vv/kernel/lift/lift.py vv/kernel/translate/translate.py
           sh -n vv/kernel/kit/init
+          # A function's translator hash is the same from a bundle as from its own project.
+          python3 vv/kernel/translate/bundle_hash_test.py
           # Reuse of a certified function: one changed input (LexLean, Lean, Rust, clang's snapshot,
           # the .config, the lifter, the lane, or the model, program or original) means a re-check.
           command -v b3sum > /dev/null || sudo apt-get install -y -q b3sum > /dev/null
