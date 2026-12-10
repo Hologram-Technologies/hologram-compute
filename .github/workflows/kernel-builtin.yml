@@ -90,7 +90,8 @@ jobs:
     if: ${{ needs.queue.outputs.batches != '[]' }}
     runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     container:
-      image: debian:trixie-slim
+      # By digest, the same image as the kit's jobs, so the kept packages are one set.
+      image: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
       # On the owner's machine (about 7 GB for Linux) a memory limit makes an
       # overrun fail this job instead of stopping the whole Linux layer.
       options: ${{ vars.KERNEL_LOCAL_RUNNER && '--memory=6g --memory-swap=7g' || '' }}
@@ -111,6 +112,10 @@ jobs:
           set -eu
           rm -f /etc/apt/sources.list.d/*
           echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          # Packages kept beside the job folders, shared with the kit's jobs: fetched once over
+          # the owner's slow line, checked by apt against the signed index on every install.
+          mkdir -p /__w/_apt/archives/partial && rm -f /etc/apt/apt.conf.d/docker-clean
+          echo 'Dir::Cache::Archives "/__w/_apt/archives/";' > /etc/apt/apt.conf.d/90hologram-archives
           apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
           DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
@@ -118,11 +123,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           path: repo
-      - uses: actions/cache/restore@v4
-        with:
-          path: linux
-          key: ${{ needs.base.outputs.tree_key }}
-          fail-on-cache-miss: true
       # The shipped kernel: which functions it has, where, and how long each is.
       - uses: actions/cache/restore@v4
         with:
@@ -159,6 +159,25 @@ jobs:
         # The store only saves time: if it cannot be set up, every step runs.
         continue-on-error: true
         run: sh repo/vv/kernel/lift/kappa.sh setup repo
+      # The built tree: from the store on this machine when the oracle put it there (every read
+      # checks the bytes' κ), else from GitHub's cache.
+      - name: The built tree from the κ store
+        id: tree
+        continue-on-error: true
+        env:
+          TREE_KAPPA: ${{ needs.base.outputs.tree_kappa }}
+        run: |
+          if [ -n "${KAPPA_BIN:-}" ] && [ -n "$TREE_KAPPA" ] && mkdir -p linux && sh repo/vv/kernel/lift/kappa.sh tree-get "$TREE_KAPPA" linux; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"; echo "the built tree from the κ store: $TREE_KAPPA"
+          else
+            rm -rf linux; echo "the built tree is not in the κ store; GitHub's cache follows"
+          fi
+      - uses: actions/cache/restore@v4
+        if: ${{ steps.tree.outputs.hit != 'true' }}
+        with:
+          path: linux
+          key: ${{ needs.base.outputs.tree_key }}
+          fail-on-cache-miss: true
       - name: Each function through the lane, and the kernel linked with the lifted objects
         env:
           SHIPPED_VMLINUX: out/oracle/vmlinux
