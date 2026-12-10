@@ -897,44 +897,57 @@ jobs:
           path: tested/rows
           retention-days: 1
           if-no-files-found: ignore
-      # Each certified body's files into GitHub's cache, one entry a κ: "kappa-<κ>" for a file,
-      # "kappa-memo-<step key>" for the memo naming them. A reader restores by that key to the
-      # same path and computes the κ again before using it. The cache stays inside GitHub.
-      - uses: actions/setup-node@v4
+      # This part's certified files into GitHub's cache, in the κ store's own layout (blobs/ and
+      # memo/, as the kappa example writes them) at the fixed path /tmp/kernel-certified; the job
+      # "certified" merges the parts into one. The cache stays inside GitHub.
+      - name: This part's certified files, in the store's layout
+        if: always()
+        run: |
+          mkdir -p /tmp/kernel-certified
+          for sub in blobs memo; do
+            if [ -d "$RUNNER_TEMP/kappa/$sub" ]; then cp -r "$RUNNER_TEMP/kappa/$sub" /tmp/kernel-certified/; fi
+          done
+          echo "files: $(find /tmp/kernel-certified -type f | wc -l)"
+      - uses: actions/cache/save@v4
         if: always()
         with:
+          path: /tmp/kernel-certified
+          key: kernel-certified-part-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+
+  # Every part's certified files as one folder in the κ store's layout, saved to GitHub's cache as
+  # kernel-certified-files-b-b2-<run> at /tmp/kernel-certified: a reader restores by the prefix
+  # kernel-certified-files-b-, then reads it with `kappa recall` and `kappa get` (κ checked).
+  certified:
+    name: The parts' certified files, one folder in GitHub's cache
+    needs: [queue, files]
+    if: ${{ always() && needs.queue.outputs.files == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-node@v4
+        with:
           node-version: 20.18.0
-      - name: The cache's library, by exact version
-        if: always()
-        run: npm install --silent --prefix "$RUNNER_TEMP/cachelib" @actions/cache@4.0.3
-      - name: Certified files into GitHub's cache, by κ
-        if: always()
-        uses: actions/github-script@v7
+      - run: npm install --silent --prefix "$RUNNER_TEMP/cachelib" @actions/cache@4.0.3
+      - uses: actions/github-script@v7
+        env:
+          SHARDS: ${{ needs.queue.outputs.shards }}
         with:
           script: |
             const { createRequire } = require('module');
             const fs = require('fs'), path = require('path');
             const cache = createRequire(path.join(process.env.RUNNER_TEMP, 'cachelib', 'x.js'))('@actions/cache');
-            const root = path.join(process.env.RUNNER_TEMP, 'kappa');
-            const place = '/tmp/kappa-gh';
-            fs.mkdirSync(place, { recursive: true });
-            let saved = 0, there = 0;
-            for (const [sub, prefix] of [['blobs', 'kappa-'], ['memo', 'kappa-memo-']]) {
-              const dir = path.join(root, sub);
-              if (!fs.existsSync(dir)) continue;
-              for (const name of fs.readdirSync(dir)) {
-                if (!name.startsWith('blake3-')) continue;
-                const file = path.join(place, name);
-                fs.copyFileSync(path.join(dir, name), file);
-                try {
-                  const id = await cache.saveCache([file], prefix + name);
-                  if (id === -1) there++; else saved++;
-                } catch (e) {
-                  if (/already exists|ReserveCacheError/.test(String(e))) there++; else core.warning(`${prefix + name}: ${e}`);
-                }
-              }
+            const place = '/tmp/kernel-certified';
+            const run = `${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`;
+            let parts = 0;
+            for (const shard of JSON.parse(process.env.SHARDS)) {
+              const key = `kernel-certified-part-${run}-${shard}`;
+              if (await cache.restoreCache([place], key) === key) parts++; else core.warning(`no files from part ${shard}`);
             }
-            core.info(`certified files: ${saved} saved to GitHub's cache, ${there} already there`);
+            const count = sub => fs.existsSync(path.join(place, sub)) ? fs.readdirSync(path.join(place, sub)).length : 0;
+            core.info(`parts read: ${parts}; files: ${count('blobs')}; memos (certified bodies): ${count('memo')}`);
+            if (count('memo') === 0) { core.info('nothing certified: nothing saved'); return; }
+            await cache.saveCache([place], `kernel-certified-files-b-b2-${process.env.GITHUB_RUN_ID}`);
+            core.info(`saved as kernel-certified-files-b-b2-${process.env.GITHUB_RUN_ID}`);
 
   # Direct recording: each named function's intermediate code from the kernel's own build, compiled
   # for the host by the same compiler with what it calls, and called on generated inputs. No kernel
