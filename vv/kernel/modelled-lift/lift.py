@@ -34,6 +34,7 @@ kernel and must stay in the job that made it.
 """
 import hashlib
 import json
+import os
 import re
 import sys
 
@@ -86,6 +87,14 @@ SKIPPED_INTRINSICS = re.compile(r"^llvm\.(dbg\.|lifetime\.|assume$|experimental\
 
 
 NEVER = "never returns"
+
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import asm  # noqa: E402
+
+# (unit, symbol) -> the mark of the inline-assembly template that stopped that function
+ASM_STOPPED = {}
+ONE_PROCESSOR = "a locked or atomic step taken as its plain load, step and store on one processor"
 
 
 class Refuse(Exception):
@@ -498,6 +507,7 @@ class Function:
         self.notes = set()
         self.data = []  # (address, bytes)
         self.seen_data = {}
+        self.templates = set()  # marks of the inline-assembly templates lowered in this function
         self.named = {}  # (unit, global) -> the parameter that carries its address
         self.named_symbols = {}  # that parameter -> (symbol, whether it is this file's own)
         self.count = 0
@@ -1046,8 +1056,11 @@ class Function:
             return self.let(target, self.pairs[self.value_name(value[1])][index])
         if word in ("call", "tail", "musttail", "notail"):
             return self.call(target, tokens)
-        if word in ("atomicrmw", "cmpxchg", "fence"):
-            raise Refuse("an atomic operation")
+        if word == "fence":
+            self.notes.add(ONE_PROCESSOR)
+            return ""
+        if word in ("atomicrmw", "cmpxchg"):
+            return self.atomic(target, word, cur)
         if word == "callbr":
             raise Refuse("a static key or a jump out of inline assembly")
         if word in ("insertvalue", "insertelement", "extractelement", "shufflevector"):
@@ -1055,6 +1068,347 @@ class Function:
         if word in ("fadd", "fsub", "fmul", "fdiv", "frem", "fcmp", "fneg", "sitofp", "uitofp", "fptosi", "fptoui", "fpext", "fptrunc"):
             raise Refuse("floating point")
         raise Refuse(f"the instruction {word}")
+
+    def atomic(self, target, word, cur):
+        """atomicrmw and cmpxchg: on one processor, a load, a step and a store."""
+        while cur.peek() in ("weak", "volatile"):
+            cur.take()
+        how = cur.take() if word == "atomicrmw" else None
+        where, place = self.operand(cur)
+        address = self.term(place, where)
+        cur.expect(",")
+        kind, value = self.operand(cur)
+        width, count = self.width(kind), self.layout.store(kind)
+        if count not in SIZES or width != 8 * count:
+            raise Refuse("an atomic operation on an odd width")
+        first = self.term(value, kind)
+        self.notes.add(ONE_PROCESSOR)
+        new = self.fresh("m")
+        if word == "cmpxchg":
+            cur.expect(",")
+            kind, value = self.operand(cur)
+            wanted = self.term(value, kind)
+            old, same = self.fresh("w"), self.fresh("w")
+            text = self.maybe(old, f"(kLoad{count} {self.memory} {address})") + self.let(same, f"(kBool (prim equal {old} {first} : Bool))")
+            text += self.maybe(new, f"(kStore{count} {self.memory} {address} (if (prim equal {old} {first} : Bool) then {wanted} else {old}))")
+            self.pairs[target] = (old, same)
+            self.memory = new
+            return text
+        steps = {
+            "xchg": lambda old: first, "add": lambda old: self.cut(f"(kAdd {old} {first})", width), "sub": lambda old: self.cut(f"(kSub {old} {first})", width),
+            "and": lambda old: f"(prim bit_and {old} {first} : UInt64)", "or": lambda old: f"(prim bit_or {old} {first} : UInt64)", "xor": lambda old: f"(prim bit_xor {old} {first} : UInt64)",
+        }
+        if how not in steps:
+            raise Refuse(f"the atomic operation {how}")
+        text = self.maybe(target, f"(kLoad{count} {self.memory} {address})") + self.maybe(new, f"(kStore{count} {self.memory} {address} {steps[how](target)})")
+        self.memory = new
+        return text
+
+    def inline(self, target, returns, cur):
+        """Inline assembly whose every statement is arithmetic, a move, an exchange or a bit
+        test on registers and memory (asm.PLAIN): lowered statement by statement."""
+        cur.expect("asm")
+        while cur.peek() is not None and not cur.peek().startswith('"'):
+            if cur.take() == "inteldialect":
+                raise Refuse("inline assembly in the other dialect")
+        template = cur.take()
+        cur.expect(",")
+        constraints = cur.take()
+        found = asm.read(template, constraints)
+
+        def refuse(why):
+            ASM_STOPPED[(self.unit, self.symbol)] = found["mark"]
+            return Refuse("per-CPU state" if why == "touches per-CPU state" else "inline assembly: " + why)
+
+        why = asm.lowers(found)
+        if why:
+            raise refuse(why)
+        cur.expect("(")
+        given = []
+        if not cur.accept(")"):
+            while True:
+                kind = read_type(cur)
+                start = cur.at
+                cur.skip_attributes()
+                element = None
+                for at in range(start, cur.at):
+                    if cur.tokens[at] == "elementtype" and re.fullmatch(r"i\d+", cur.tokens[at + 2] or ""):
+                        element = int(cur.tokens[at + 2][1:])
+                    elif cur.tokens[at] == "elementtype" and cur.tokens[at + 2] == "ptr":
+                        element = 64
+                given.append((self.term(read_value(cur, kind), kind), 64 if self.layout.resolve(kind)[0] == "ptr" else self.width(kind), element))
+                if cur.accept(")"):
+                    break
+                cur.expect(",")
+        given.reverse()
+        ops, regs, direct = [], {}, []
+
+        def take():
+            if not given:
+                raise refuse("operands that do not match its constraints")
+            return given.pop()
+
+        def place_of(item):
+            """An operand from one constraint: memory through a pointer, a named register, or a free one."""
+            if "*" in item:
+                address, _, element = take()
+                return {"kind": "mem", "addr": address, "width": element}
+            if item.startswith("{@cc"):
+                if item[4:-1] not in asm.CONDITIONS:
+                    raise refuse("a flag the reader does not follow")
+                return {"kind": "flag", "cond": asm.CONDITIONS[item[4:-1]], "width": 8}
+            if item.startswith("{"):
+                if item[1:-1] not in asm.REGISTERS:
+                    raise refuse("a register the reader does not know")
+                return {"kind": "named", "reg": asm.REGISTERS[item[1:-1]][0], "width": asm.REGISTERS[item[1:-1]][1]}
+            if item in asm.LETTERS:
+                return {"kind": "named", "reg": asm.LETTERS[item], "width": None}
+            if "m" in item and not re.search(r"[rqQRlabcdSDien]", item):
+                raise refuse("a memory operand given by value")
+            return {"kind": "reg", "term": None, "width": None}
+
+        for item in found["outputs"]:
+            op = place_of(item)
+            if op["kind"] != "mem":
+                direct.append(len(ops))
+            ops.append(op)
+        widths = []
+        shape = self.layout.resolve(returns)
+        if len(direct) == 1:
+            widths = [self.width(returns)]
+        elif len(direct) > 1:
+            if shape[0] != "struct" or len(shape[1]) != len(direct):
+                raise refuse("results that do not match its constraints")
+            widths = [self.width(kind) for kind in shape[1]]
+        for at, width in zip(direct, widths):
+            ops[at]["width"] = ops[at]["width"] or width
+            ops[at]["out"] = width
+        for item in found["inputs"]:
+            if item.isdigit():
+                term, width, _ = take()
+                if int(item) >= len(ops):
+                    raise refuse("operands that do not match its constraints")
+                op = ops[int(item)]
+                if op["kind"] == "named":
+                    regs[op["reg"]] = term
+                elif op["kind"] == "reg":
+                    op["term"] = term
+                else:
+                    raise refuse("operands that do not match its constraints")
+                op["width"] = op["width"] or width
+                ops.append(op)
+                continue
+            op = place_of(item)
+            if op["kind"] == "flag":
+                raise refuse("operands that do not match its constraints")
+            if op["kind"] != "mem":
+                term, width, _ = take()
+                op["width"] = op["width"] or width
+                if op["kind"] == "named":
+                    regs[op["reg"]] = term
+                else:
+                    op["term"] = term
+            ops.append(op)
+        if given:
+            raise refuse("operands that do not match its constraints")
+
+        flags = {"c": None, "z": None, "s": None}
+        out = []
+
+        def named(text):
+            """One operand as written: ("imm", n), or a place with the width its spelling gives."""
+            if text.startswith("$$"):
+                try:
+                    return {"kind": "imm", "value": int(text[2:], 0)}, None
+                except ValueError:
+                    raise refuse("an operand the reader does not understand")
+            found_op = re.fullmatch(r"\$\{?(\d+)(?::(\w))?\}?", text)
+            if found_op:
+                if int(found_op.group(1)) >= len(ops) or (found_op.group(2) and found_op.group(2) not in asm.MODIFIER):
+                    raise refuse("an operand the reader does not understand")
+                op = ops[int(found_op.group(1))]
+                return op, asm.MODIFIER.get(found_op.group(2)) or op["width"]
+            if text.startswith("%") and text[1:].lower() in asm.REGISTERS:
+                reg, width = asm.REGISTERS[text[1:].lower()]
+                return {"kind": "named", "reg": reg, "width": width}, width
+            raise refuse("an operand the reader does not understand")
+
+        def get(op, width):
+            if op["kind"] == "imm":
+                return lit(op["value"] & mask(width))
+            if op["kind"] == "mem":
+                name = self.fresh("w")
+                out.append(self.maybe(name, f"(kLoad{width // 8} {self.memory} {op['addr']})"))
+                return name
+            term = regs.get(op["reg"]) if op["kind"] == "named" else op.get("term")
+            if term is None:
+                raise refuse("a register read before anything is put in it")
+            return self.cut(term, width)
+
+        def put(op, width, term):
+            if op["kind"] == "mem":
+                new = self.fresh("m")
+                out.append(self.maybe(new, f"(kStore{width // 8} {self.memory} {op['addr']} {term})"))
+                self.memory = new
+                return
+            if op["kind"] not in ("named", "reg"):
+                raise refuse("an operand the reader does not understand")
+            old = regs.get(op["reg"]) if op["kind"] == "named" else op.get("term")
+            if width < 32 and old is not None:
+                term = f"(prim bit_or (prim bit_and {old} {lit(ALL ^ mask(width))} : UInt64) {term} : UInt64)"  # a byte or word write keeps the rest
+            name = self.fresh("w")
+            out.append(self.let(name, term))
+            if op["kind"] == "named":
+                regs[op["reg"]] = name
+            else:
+                op["term"] = name
+
+        def flag(letter, term):
+            name = self.fresh("w")
+            out.append(self.let(name, term))
+            flags[letter] = name
+
+        def truth(term):
+            return f"(kBool {term})"
+
+        def result_flags(result, width, carry=None):
+            flag("z", truth(f"(prim equal {result} {lit(0)} : Bool)"))
+            flag("s", f"(prim bit_and (kShr {result} {lit(width - 1)}) {lit(1)} : UInt64)")
+            if carry is not None:
+                flag("c", carry)
+
+        def condition(cond):
+            need = {"c": "c", "nc": "c", "z": "z", "nz": "z", "s": "s", "ns": "s", "a": "cz", "be": "cz"}[cond]
+            if any(flags[letter] is None for letter in need):
+                raise refuse("a flag read before anything sets it")
+            flip = lambda term: f"(prim bit_xor {term} {lit(1)} : UInt64)"
+            return {"c": flags["c"], "nc": flip(flags["c"]), "z": flags["z"], "nz": flip(flags["z"]), "s": flags["s"], "ns": flip(flags["s"]),
+                    "be": f"(prim bit_or {flags['c']} {flags['z']} : UInt64)", "a": flip(f"(prim bit_or {flags['c']} {flags['z']} : UInt64)")}[cond]
+
+        for word, written in found["statements"]:
+            name, sized = asm.base_of(word)
+            if name in asm.NOTHING:
+                continue
+            places = [named(text) for text in written]
+            width = sized or next((w for op, w in places if op["kind"] in ("named", "reg") and w), None) or next((w for op, w in places if w), None)
+            if width not in (8, 16, 32, 64):
+                raise refuse("an instruction whose width the reader cannot tell")
+            holds = lambda count: len(places) == count or (_ for _ in ()).throw(refuse("an instruction with operands the reader does not expect"))
+            if name.startswith("set"):
+                holds(1)
+                put(places[0][0], 8, condition(name[3:]))
+                continue
+            if name in ("inc", "dec", "neg", "not"):
+                holds(1)
+                target_op = places[0][0]
+                old = get(target_op, width)
+                made = {"inc": f"(kAdd {old} {lit(1)})", "dec": f"(kSub {old} {lit(1)})", "neg": f"(kSub {lit(0)} {old})", "not": f"(prim bit_xor {old} {lit(mask(width))} : UInt64)"}[name]
+                result = self.fresh("w")
+                out.append(self.let(result, self.cut(made, width)))
+                put(target_op, width, result)
+                if name != "not":
+                    result_flags(result, width, truth(f"(prim less_than {lit(0)} {old} : Bool)") if name == "neg" else None)
+                continue
+            holds(2)
+            (source, _), (target_op, _) = places
+            if name == "mov":
+                put(target_op, width, get(source, width))
+                continue
+            if name in ("bt", "bts", "btr", "btc"):
+                index = get(source, source.get("width") or width) if source["kind"] != "imm" else lit(source["value"] & (width - 1))
+                if target_op["kind"] == "mem" and source["kind"] != "imm":
+                    # a bit of a run of words: which word, then which bit of it
+                    whole = self.fresh("w")
+                    out.append(self.let(whole, index))
+                    out.append(f"(if (prim less_than {lit((1 << 63) - 1)} {whole} : Bool) then {NONE} else ")
+                    shift = {8: 3, 16: 4, 32: 5, 64: 6}[width]
+                    spot = {"kind": "mem", "addr": f"(kAdd {target_op['addr']} (kMul (kShr {whole} {lit(shift)}) {lit(width // 8)}))", "width": width}
+                    bit = f"(prim bit_and {whole} {lit(width - 1)} : UInt64)"
+                else:
+                    spot = target_op
+                    bit = f"(prim bit_and {index} {lit(width - 1)} : UInt64)"
+                old = get(spot, width)
+                place_bit = self.fresh("w")
+                out.append(self.let(place_bit, self.cut(f"(kShl {lit(1)} {bit})", width)))
+                flag("c", truth(f"(prim less_than {lit(0)} (prim bit_and {old} {place_bit} : UInt64) : Bool)"))
+                if name != "bt":
+                    made = {"bts": f"(prim bit_or {old} {place_bit} : UInt64)", "btr": f"(prim bit_and {old} (prim bit_xor {place_bit} {lit(mask(width))} : UInt64) : UInt64)",
+                            "btc": f"(prim bit_xor {old} {place_bit} : UInt64)"}[name]
+                    put(spot, width, made)
+                flags["z"] = flags["s"] = None
+                continue
+            if name == "xchg":
+                first, second = get(source, width), get(target_op, width)
+                kept = self.fresh("w")
+                out.append(self.let(kept, first))
+                put(source, width, second)
+                put(target_op, width, kept)
+                continue
+            if name == "cmpxchg":
+                held = get({"kind": "named", "reg": "ax", "width": width}, width)
+                old = get(target_op, width)
+                new = get(source, width)
+                same = f"(prim equal {old} {held} : Bool)"
+                put(target_op, width, f"(if {same} then {new} else {old})")
+                put({"kind": "named", "reg": "ax", "width": width}, width, old)
+                flag("z", truth(same))
+                flags["c"] = flags["s"] = None
+                continue
+            alike = source is target_op or (source["kind"] == target_op["kind"] == "named" and source["reg"] == target_op["reg"])
+            if alike and name in ("sbb", "sub", "xor"):
+                left = right = lit(0)  # a place taken from itself: what was in it does not matter
+            else:
+                left, right = get(target_op, width), get(source, width)
+            carry_in = None
+            if name in ("sbb", "adc"):
+                if flags["c"] is None:
+                    raise refuse("a flag read before anything sets it")
+                carry_in = flags["c"]
+            result = self.fresh("w")
+            if name in ("add", "xadd", "adc"):
+                out.append(self.let(result, self.cut(f"(kAdd {left} {right})" if carry_in is None else f"(kAdd (kAdd {left} {right}) {carry_in})", width)))
+                over = f"(prim less_than {result} {left} : Bool)"
+                carry = truth(over) if carry_in is None else f"(prim bit_or {truth(over)} (prim bit_and {truth(f'(prim equal {result} {left} : Bool)')} {carry_in} : UInt64) : UInt64)"
+            elif name in ("sub", "cmp", "sbb"):
+                out.append(self.let(result, self.cut(f"(kSub {left} {right})" if carry_in is None else f"(kSub (kSub {left} {right}) {carry_in})", width)))
+                under = f"(prim less_than {left} {right} : Bool)"
+                carry = truth(under) if carry_in is None else f"(prim bit_or {truth(under)} (prim bit_and {truth(f'(prim equal {left} {right} : Bool)')} {carry_in} : UInt64) : UInt64)"
+            else:
+                out.append(self.let(result, {"and": f"(prim bit_and {left} {right} : UInt64)", "test": f"(prim bit_and {left} {right} : UInt64)",
+                                             "or": f"(prim bit_or {left} {right} : UInt64)", "xor": f"(prim bit_xor {left} {right} : UInt64)"}[name]))
+                carry = lit(0)
+            if name == "xadd":
+                put(source, width, left)
+            if name not in ("cmp", "test"):
+                put(target_op, width, result)
+            result_flags(result, width, carry)
+
+        made = []
+        for at in direct:
+            op = ops[at]
+            if op["kind"] == "flag":
+                value = condition(op["cond"])
+            else:
+                term = regs.get(op["reg"]) if op["kind"] == "named" else op.get("term")
+                if term is None:
+                    raise refuse("a result nothing was put in")
+                value = self.cut(term, op["out"])
+            made.append(value)
+        if len(made) == 1:
+            out.append(self.let(target, made[0]))
+        elif made:
+            names = []
+            for value in made:
+                names.append(self.fresh("w"))
+                out.append(self.let(names[-1], value))
+            self.pairs[target] = tuple(names)
+        self.templates.add(found["mark"])
+        self.notes.add("inline assembly lowered to its plain steps on registers and memory")
+        if found["lock"] or any(asm.base_of(word)[0] in ("xchg", "cmpxchg", "xadd") for word, _ in found["statements"]):
+            self.notes.add(ONE_PROCESSOR)
+        if any(name in asm.BOOKS and name != ".smp_locks" for name in found["sections"]):
+            self.notes.add("inline assembly with another form for newer processors, read in its first form")
+        return "".join(out)
 
     def call(self, target, tokens):
         cur = Cursor(tokens, 0)
@@ -1071,11 +1425,7 @@ class Function:
                 self.trap = True
                 self.notes.add("a BUG or WARN trap")
                 return ""
-            if "gs:" in text:
-                raise Refuse("per-CPU state")
-            if "lock" in text or "xchg" in text:
-                raise Refuse("an atomic operation")
-            raise Refuse("other inline assembly")
+            return self.inline(target, returns, cur)
         callee = cur.take()
         cur.expect("(")
         arguments = []
@@ -1314,6 +1664,7 @@ class Function:
             "unit": self.unit,
             "internal": self.internal,
             # the globals this function itself names: [parameter, symbol, whether the symbol is its file's own]
+            "templates": sorted(self.templates),
             "globals_own": sorted([parameter, symbol, internal] for parameter, (symbol, internal) in self.named_symbols.items()),
             "calls": sorted(set(self.calls)),
             "defect": self.planted,
@@ -1347,6 +1698,29 @@ def lift_unit(text, unit=0, defect=None):
         except Refuse as cause:
             refused[symbol] = str(cause)
     return lifted, refused
+
+
+ASM_CALL = re.compile(r'\basm (?:sideeffect |alignstack |inteldialect |unwind )*("(?:[^"\\]|\\.)*"), ("(?:[^"\\]|\\.)*")')
+DEFINED = re.compile(r'^define [^@]*@"?([^"(]+)"?\(')
+
+
+def templates_of(text, by_function=None):
+    """Every inline-assembly template of a unit's text: mark -> (template, constraints).
+    by_function, given, is filled with symbol -> the marks in that function, in order met."""
+    found, current = {}, None
+    for line in text.splitlines():
+        if line.startswith("define "):
+            named = DEFINED.match(line)
+            current = named.group(1) if named else None
+        elif line.startswith("}"):
+            current = None
+        elif current is not None and " asm " in line:
+            for template, constraints in ASM_CALL.findall(line):
+                mark = asm.mark(template, constraints)
+                found[mark] = (template, constraints)
+                if by_function is not None and mark not in by_function.setdefault(current, []):
+                    by_function[current].append(mark)
+    return found
 
 
 CALL = re.compile(r"@@([^@]+)@@")

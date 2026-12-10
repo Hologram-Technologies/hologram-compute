@@ -20,6 +20,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import asm  # noqa: E402
 import evaluate  # noqa: E402
 import lift  # noqa: E402
 import module  # noqa: E402
@@ -27,6 +28,14 @@ import selftest  # noqa: E402
 
 NL = chr(10)
 WIDTHS = (8, 16, 32, 64)
+# Inline assembly that touches what the model does not have: each must be refused, by name.
+REFUSED = [
+    ("k_no_flags", 'u64 k_no_flags(void) { u64 f; __asm__ volatile("pushf ; pop %0" : "=rm"(f)); return f; }', "the interrupt flag"),
+    ("k_no_time", 'u64 k_no_time(void) { u32 lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); return lo | ((u64)hi << 32); }', "the time counter"),
+    ("k_no_port", 'u8 k_no_port(u16 port) { u8 v; __asm__ volatile("inb %w1,%0" : "=a"(v) : "Nd"(port)); return v; }', "a port"),
+    ("k_no_bytes", 'void k_no_bytes(void) { __asm__ volatile(".byte 0x0f, 0x01, 0xca"); }', "raw bytes"),
+]
+
 HEAD = """typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long long u64;
 typedef signed char s8; typedef short s16; typedef int s32; typedef long long s64;
 """
@@ -39,6 +48,37 @@ def functions():
     def add(name, text, arguments, returns, traps=False, tune=None):
         out.append((name, text, arguments, returns, traps, tune))
 
+    # inline assembly that is plain steps on registers and memory: one function a template
+    add("k_asm_lock_add", 'void k_asm_lock_add(u32 *p, u32 v) { __asm__ volatile("lock; addl %1,%0" : "+m"(*p) : "ir"(v)); }', ["mem:32", "u32"], "void")
+    add("k_asm_lock_sub", 'void k_asm_lock_sub(u64 *p, u64 v) { __asm__ volatile("lock; subq %1,%0" : "+m"(*p) : "er"(v)); }', ["mem:32", "u64"], "void")
+    add("k_asm_lock_or", 'void k_asm_lock_or(u8 *p) { __asm__ volatile("lock; orb %1,%0" : "+m"(*p) : "iq"((u8)0x10)); }', ["mem:32"], "void")
+    add("k_asm_lock_and", 'void k_asm_lock_and(u8 *p, u8 v) { __asm__ volatile("lock; andb %1,%0" : "+m"(*p) : "iq"(v)); }', ["mem:32", "u8"], "void")
+    add("k_asm_inc", 'void k_asm_inc(u32 *p) { __asm__ volatile("lock; incl %0" : "+m"(*p)); }', ["mem:32"], "void")
+    add("k_asm_dec_zero", 'u32 k_asm_dec_zero(s32 *p) { u8 c; __asm__ volatile("lock; decl %0" : "+m"(*p), "=@cce"(c) : : "memory"); return c; }', ["mem:32"], "u32", tune="near")
+    add("k_asm_sub_sign", 'u32 k_asm_sub_sign(s32 *p, s32 v) { u8 c; __asm__ volatile("lock; subl %2,%0" : "+m"(*p), "=@ccs"(c) : "er"(v) : "memory"); return c; }', ["mem:32", "s32"], "u32")
+    add("k_asm_xadd", 'u32 k_asm_xadd(u32 *p, u32 v) { __asm__ volatile("lock; xaddl %0,%1" : "+r"(v), "+m"(*p) : : "memory", "cc"); return v; }', ["mem:32", "u32"], "u32")
+    add("k_asm_xchg", 'u64 k_asm_xchg(u64 *p, u64 v) { __asm__ volatile("xchgq %0,%1" : "+r"(v), "+m"(*p) : : "memory"); return v; }', ["mem:32", "u64"], "u64")
+    add("k_asm_cmpxchg", 'u32 k_asm_cmpxchg(u32 *p, u32 was, u32 now) { u32 seen; __asm__ volatile("lock; cmpxchgl %2,%1" : "=a"(seen), "+m"(*p) : "r"(now), "0"(was) : "memory", "cc"); return seen; }',
+        ["mem:32", "u32", "u32"], "u32", tune="near")
+    add("k_asm_try_cmpxchg", 'u32 k_asm_try_cmpxchg(u64 *p, u64 was, u64 now) { u8 ok; __asm__ volatile("lock; cmpxchgq %3,%1" : "=@ccz"(ok), "+m"(*p), "+a"(was) : "r"(now) : "memory"); return ok + (u32)was; }',
+        ["mem:32", "u64", "u64"], "u32", tune="near")
+    add("k_asm_bts", 'u32 k_asm_bts(u64 *p, u64 n) { u8 c; __asm__ volatile("lock; btsq %2,%0" : "+m"(*p), "=@ccc"(c) : "r"(n & 255) : "memory"); return c; }', ["mem:32", "u64"], "u32")
+    add("k_asm_btr", 'u32 k_asm_btr(u64 *p, u64 n) { u8 c; __asm__ volatile("lock; btrq %2,%0" : "+m"(*p), "=@ccc"(c) : "r"(n & 255) : "memory"); return c; }', ["mem:32", "u64"], "u32")
+    add("k_asm_btc", 'u32 k_asm_btc(u32 *p, u32 n) { u8 c; __asm__ volatile("btcl %2,%0" : "+m"(*p), "=@ccc"(c) : "r"(n & 255) : "memory"); return c; }', ["mem:32", "u32"], "u32")
+    add("k_asm_bt", 'u32 k_asm_bt(const u64 *p, u64 n) { u8 c; __asm__ volatile("btq %2,%1" : "=@ccc"(c) : "m"(*p), "r"(n & 255)); return c; }', ["mem:32", "u64"], "u32")
+    add("k_asm_mask", 'u64 k_asm_mask(u64 i, u64 n) { u64 m; __asm__ volatile("cmpq %1,%2; sbbq %0,%0" : "=r"(m) : "rm"(n), "r"(i) : "cc"); return m; }', ["u64", "u64"], "u64", tune="near")
+    add("k_asm_setbe", 'u32 k_asm_setbe(u32 a, u32 b) { u8 c; __asm__ volatile("cmpl %2,%1; setbe %0" : "=q"(c) : "r"(a), "r"(b) : "cc"); return c; }', ["u32", "u32"], "u32", tune="near")
+    add("k_asm_neg_not", 'u32 k_asm_neg_not(u32 a) { __asm__ volatile("negl %0; notl %0" : "+r"(a) : : "cc"); return a; }', ["u32"], "u32")
+    add("k_asm_adc", 'u64 k_asm_adc(u64 a, u64 b, u64 c) { __asm__ volatile("addq %1,%0; adcq %2,%0" : "+r"(a) : "r"(b), "r"(c) : "cc"); return a; }', ["u64", "u64", "u64"], "u64")
+    add("k_asm_mov", 'u32 k_asm_mov(u32 *p) { u32 v; __asm__ volatile("movl %1,%0" : "=r"(v) : "m"(*p)); return v; }', ["mem:32"], "u32")
+    add("k_asm_pause", 'u32 k_asm_pause(u32 x) { __asm__ volatile("rep; nop"); return x + 1; }', ["u32"], "u32")
+    add("k_asm_barrier", 'u32 k_asm_barrier(u32 x) { __asm__ volatile("" : : "r"(x) : "memory"); return x ^ 5; }', ["u32"], "u32")
+    # the compiler's own atomic steps: on one processor, a load, a step and a store
+    for word in ("add", "sub", "and", "or", "xor"):
+        add(f"k_atomic_{word}", f"u32 k_atomic_{word}(u32 *p, u32 v) {{ return __atomic_fetch_{word}(p, v, __ATOMIC_SEQ_CST); }}", ["mem:32", "u32"], "u32")
+    add("k_atomic_swap", "u64 k_atomic_swap(u64 *p, u64 v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }", ["mem:32", "u64"], "u64")
+    add("k_atomic_set", "u32 k_atomic_set(u32 *p, u32 was, u32 now) { u32 ok = __atomic_compare_exchange_n(p, &was, now, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); return was + ok; }",
+        ["mem:32", "u32", "u32"], "u32", tune="near")
     # variables outside any function: memory at an address the function is given by name.
     # One read, one written, one of the file's own, and one reached only through a callee.
     add("k_global_read", "u32 kg_a; u8 *where_kg_a(void) { return (u8 *)&kg_a; } u32 k_global_read(u32 x) { return kg_a + x; }", ["u32"], "u32")
@@ -163,7 +203,7 @@ def main():
     made = functions()
     source = os.path.join(work, "kinds.c")
     with open(source, "w", encoding="utf-8", newline=NL) as out:
-        out.write(HEAD + NL.join(text for _, text, _, _, _, _ in made) + NL)
+        out.write(HEAD + NL.join(text for _, text, _, _, _, _ in made) + NL + NL.join(text for _, text, _ in REFUSED) + NL)
     flags = ["-O2", "-fwrapv", "-fno-strict-aliasing", "-fno-stack-protector", "-fno-vectorize", "-fno-slp-vectorize", "-mno-sse"]
     text = selftest.run(["clang"] + flags + ["-S", "-emit-llvm", "-Xclang", "-discard-value-names", "-o", "-", source])
     selftest.run(["clang", "-O2", "-fwrapv", "-fno-strict-aliasing", "-shared", "-fPIC", "-o", os.path.join(work, "kinds.so"), source])
@@ -176,8 +216,9 @@ def main():
     names = [name for name, _, _, _, _, _ in made]
     for name, _, arguments, returns, traps, tune in made:
         selftest.SPECS[name] = (arguments, returns, tunes[tune], traps)
-    lifted, refused = lift.lift_module(text, names, None)
+    lifted, refused = lift.lift_module(text, names + [name for name, _, _ in REFUSED], None)
     by_symbol = {record["symbol"]: record for record in lifted}
+    templates = {mark: asm.describe(asm.read(template, constraints)) for mark, (template, constraints) in lift.templates_of(text).items()}
     sizes = {"kg_a": 4, "kg_b": 8, "kg_c": 16, "kg_d": 2}
     for record in lifted:
         if record["globals"]:
@@ -208,6 +249,23 @@ def main():
         by_word.setdefault(word, []).append(width or "-")
     for word, widths in sorted(by_word.items()):
         print(f"| {word} | {', '.join(widths)} |")
+
+    # inline assembly: each template by its mark, and the function that holds it to its native build
+    print(NL + "| Inline-assembly template | What it is | Held to its native build by |" + NL + "|---|---|---|")
+    for record in lifted:
+        for mark in record.get("templates", []):
+            print(f"| {mark} | {templates.get(mark, '')} | `{record['symbol']}` |")
+    for name, _, wanted in REFUSED:
+        said = refused.get(name, "LIFTED")
+        print(f"| - | refused, as it must be: {said} | `{name}` |")
+        if wanted not in said:
+            failed.append(f"{name}: should be refused for {wanted}, and is: {said}")
+
+    # planted defect for a template: clearing a bit, held to the native build that sets it
+    crossed = selftest.cases_of("k_asm_bts", library, machine, by_symbol["k_asm_btr"]["name"], None)
+    print(NL + f"Planted defect (the model of the bit-clearing template against the native bit-setting one): {crossed['differ']} of {crossed['calls']} calls differ.")
+    if crossed["differ"] == 0:
+        failed.append("the planted defect in a template was not caught")
 
     # planted defect: one function's model against another function's native build
     wrong = selftest.cases_of("k_sub_32", library, machine, by_symbol["k_add_32"]["name"], None)

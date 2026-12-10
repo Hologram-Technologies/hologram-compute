@@ -27,6 +27,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "census"))
+import asm  # noqa: E402
 import lift  # noqa: E402
 import module  # noqa: E402
 
@@ -299,6 +300,14 @@ def survey_one(job):
         text = done.stdout.decode(errors="replace")
         facts = [{key: record[key] for key in ("name", "file", "line", "lines", "key", "form")} for record in census.read_module(text, source)]
         lifted, refused = lift.lift_unit(text, index)
+        # inline assembly: which templates each function holds, which one stopped it, and each
+        # template in plain words (the text itself stays here)
+        inside = {}
+        templates = lift.templates_of(text, inside)
+        words = {mark: (asm.describe(asm.read(*pair)), asm.lowers(asm.read(*pair)) or "") for mark, pair in templates.items()}
+        for fact in facts:
+            fact["asm"] = [(mark,) + words[mark] for mark in inside.get(fact["name"], [])]
+            fact["stopped"] = lift.ASM_STOPPED.get((index, fact["name"]))
         return index, source, facts, lifted, refused, None
     except Exception as problem:  # the count must name what it could not read
         return index, source, None, None, None, repr(problem)
@@ -483,6 +492,38 @@ def survey():
     out.append("| Why a function is not lifted (first cause met) | Functions | Lines |" + NL + "|---|---|---|")
     for label, (count, lines) in sorted(causes.items(), key=lambda item: (-item[1][0], item[0])):
         out.append(f"| {label} | {count:,} | {lines:,} |")
+    out.append("")
+    # inline assembly, by template
+    seen_templates = {}
+    with_assembly = 0
+    for index, fact in kept:
+        with_assembly += bool(fact.get("asm"))
+        for mark, said, why in fact.get("asm", []):
+            entry = seen_templates.setdefault(mark, [said, why, 0, 0, 0, 0])
+            entry[2] += 1
+            entry[3] += fact["lines"]
+            if fact.get("stopped") == mark:
+                entry[4] += 1
+                entry[5] += fact["lines"]
+    ranked = sorted(seen_templates.items(), key=lambda item: (-item[1][2], item[0]))
+    lowered = [entry for _, entry in ranked if not entry[1]]
+    out.append(f"Inline assembly: {len(ranked):,} distinct templates (the template with its operand constraints) stand in {with_assembly:,} functions. "
+               f"{len(lowered):,} templates are plain steps on registers and memory and are lowered; they stand in {sum(entry[2] for entry in lowered):,} places (a function counted once a template). "
+               f"The {min(30, len(ranked))} commonest templates account for {sum(entry[2] for _, entry in ranked[:30]):,} of {sum(entry[2] for _, entry in ranked):,} places. "
+               "A template is named by a hash of its text; the words are instruction names and operand counts, never the text." + NL)
+    out.append("| Template | What it is | Lowered, or why not | Functions with it | Lines | Functions it stops | Lines |" + NL + "|---|---|---|---|---|---|---|")
+    for mark, entry in ranked[:80]:
+        out.append(f"| {mark} | {entry[0]} | {entry[1] or 'lowered'} | {entry[2]:,} | {entry[3]:,} | {entry[4]:,} | {entry[5]:,} |")
+    out.append("")
+    reasons = {}
+    for _, entry in ranked:
+        tally = reasons.setdefault(entry[1] or "lowered", [0, 0, 0])
+        tally[0] += 1
+        tally[1] += entry[2]
+        tally[2] += entry[4]
+    out.append("| Templates by what they are | Templates | Places | Functions stopped |" + NL + "|---|---|---|---|")
+    for why, tally in sorted(reasons.items(), key=lambda item: -item[1][1]):
+        out.append(f"| {why} | {tally[0]:,} | {tally[1]:,} | {tally[2]:,} |")
     out.append("")
     out.append("| The same, by body lines | Lines | Functions |" + NL + "|---|---|---|")
     for label, (count, lines) in sorted(causes.items(), key=lambda item: (-item[1][1], item[0])):
