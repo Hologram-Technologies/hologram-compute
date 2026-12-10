@@ -1,0 +1,1 @@
+4dc0db499ba4da30f06255b260b35ee0	88a4884a30c67b3c923e66358e498ff776812505ae2cfc581fcbed828eea5b3d	585592a693aa629368b52cedd6bf6ec3	v0.4.6	uncore_freerunning_hw_config	arch/x86/events/intel/uncore_snb.c	kernel-checked	200000 compared, 0 differ	caught: 1439 of 200000 differ	680	0	38	3	3	74.2	48644054200	sampled
