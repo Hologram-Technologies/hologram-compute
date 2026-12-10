@@ -1,0 +1,12 @@
+{
+ "note": "Three hand models, each with the C function's own name, arguments and result. shape: the numbers the function is given (argument, bits), the memory watched at each pointer argument (argument, bytes), and the bits of its result.",
+ "defect": "subtract-swapped",
+ "entries": [
+  {"definition": "hexToBin", "symbol": "hex_to_bin", "source": "lib/hexdump.c",
+   "shape": {"scalars": [[0, 8]], "watched": [], "result": 32}},
+  {"definition": "hexTwo", "symbol": "hex2bin", "source": "lib/hexdump.c",
+   "shape": {"scalars": [[2, 64]], "watched": [[0, 16], [1, 32]], "result": 32}},
+  {"definition": "siphashTwo", "symbol": "siphash_2u64", "source": "lib/siphash.c",
+   "shape": {"scalars": [[0, 64], [1, 64]], "watched": [[2, 16]], "result": 64}}
+ ]
+}
