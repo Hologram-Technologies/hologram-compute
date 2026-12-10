@@ -577,14 +577,37 @@ mod screen {
     /// Look until nothing has changed for `quiet`, at most `limit`.
     fn settle(m: &Vm, canvas: &mut Canvas, quiet: Duration, limit: Duration) {
         let (t0, mut last) = (Instant::now(), Instant::now());
+        // What changed in the second half of the wait: the looks, and the box around them.
+        let (mut looks, mut edge) = (0u32, None::<(u32, u32, u32, u32)>);
         while last.elapsed() < quiet && t0.elapsed() < limit {
             if m.display().wait(Duration::from_millis(50)) {
                 let f = m.look(false);
                 if !f.rects.is_empty() {
+                    if t0.elapsed() > limit / 2 {
+                        looks += 1;
+                        for r in &f.rects {
+                            let e = edge.unwrap_or((r.x, r.y, r.x + r.w, r.y + r.h));
+                            edge = Some((
+                                e.0.min(r.x),
+                                e.1.min(r.y),
+                                e.2.max(r.x + r.w),
+                                e.3.max(r.y + r.h),
+                            ));
+                        }
+                    }
                     canvas.apply(&f);
                     last = Instant::now();
                 }
             }
+        }
+        // Never quiet: say where the screen kept changing, so the cause can be found.
+        if let (true, Some((x0, y0, x1, y1))) = (last.elapsed() < quiet, edge) {
+            println!(
+                "unsettled_looks {looks}
+unsettled_box {x0},{y0} {}x{}",
+                x1 - x0,
+                y1 - y0
+            );
         }
     }
 
@@ -836,6 +859,20 @@ tiles_buffer_bytes {held}",
                 cost.len(),
                 pick(&mut cost, 0.5),
                 pick(&mut cost, 0.95),
+            );
+            // Keys that no window took went to the desktop, which may have opened a search box
+            // for them (Plasma does, also when `--app` is a command that shows no window):
+            // Escape closes it, so its blinking cursor is not left on a screen that is slept
+            // next and keeps every later wake from settling. A window that did take the keys
+            // is sent the same Escape, which the terminals and editors measured here ignore.
+            for down in [true, false] {
+                m.send_input(Input::Key { code: 1, down });
+            }
+            settle(
+                m,
+                &mut canvas,
+                Duration::from_secs(1),
+                Duration::from_secs(5),
             );
             // The canvas missed those looks: take the screen whole again.
             canvas.apply(&m.look(true));
