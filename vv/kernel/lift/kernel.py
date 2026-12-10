@@ -866,6 +866,9 @@ def tested(tree, out, size, limit, shard=0, of=1):
           f"{CERTIFIED_PUT['no files']} without their files (store {'on' if kstore.ON else 'off'}, tools {'set' if tools else 'unset'}); "
           f"LexLean projects: {lane.PROJECTS['built']} built, {lane.PROJECTS['restored']} taken from the store after verify-artifact, "
           f"{lane.PROJECTS['refused on restore']} refused on restore, {lane.PROJECTS['kept']} kept." + NL)
+    print(f"- LexLean's time by step, all projects of this part summed (verification width "
+          f"{os.environ.get('LEXLEAN_VERIFY_WIDTH') or '1'}): "
+          + ", ".join(f"{step} {seconds:.0f} s" for step, seconds in sorted(lane.SPENT.items())) + "." + NL)
 
     def ranked(title, values):
         counts = {}
