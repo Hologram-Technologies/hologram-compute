@@ -703,6 +703,8 @@ def tested(tree, out, size, limit, shard=0, of=1):
     for r in taken:
         if r not in agree and r["checked"] != "not run":
             print("did not pass: %s in %s: %s; %s" % (r["symbol"], r["source"], r["checked"][:120], r["differential"][:60]), file=sys.stderr, flush=True)
+        elif r["defect"] == "not caught":
+            print("planted defect not caught: %s in %s" % (r["symbol"], r["source"]), file=sys.stderr, flush=True)
     caught = [r for r in agree if r["defect"].startswith("caught")]
     with open(os.path.join(out, "tested.tsv"), "w", encoding="utf-8", newline=NL) as handle:
         handle.write(TAB.join(["key", "symbol", "source", "in", "lift", "checked", "side by side", "planted defect", "lockstep",
