@@ -1,0 +1,1 @@
+6ec28368d122ec4d3777f5c1706380d5	3a54c0d2a42de397d228b20922ef533ad59744b0359c7223eab5f33f5d8e87bd	f3361440326d820c0741302f6fecd4fe	v0.4.6	pci_hp_diva_init	drivers/tty/serial/8250/8250_pci.c	kernel-checked	200000 compared, 0 differ	caught: 1 of 200000 differ	736	0	38	3	2	29.0	48551314651

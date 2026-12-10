@@ -1,0 +1,1 @@
+4038eee38f26f8b0b8126c33a988b4fc	730a363f3ed8b90c2fd741822744fe55ddb95be0f7394e4738dd5a468f104f5e	f3361440326d820c0741302f6fecd4fe	v0.4.6	drm_edid_has_quirk	drivers/gpu/drm/drm_edid.c	kernel-checked	200000 compared, 0 differ	caught: 151731 of 200000 differ	790	0	39	3	2	34.7	48551314651

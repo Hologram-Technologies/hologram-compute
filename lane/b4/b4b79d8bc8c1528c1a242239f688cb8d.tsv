@@ -1,0 +1,1 @@
+b4b79d8bc8c1528c1a242239f688cb8d	7f4a56ee4df3200235ba2ab0f81f9ba53c49f416d60a7042a45131325c1f39a0	f3361440326d820c0741302f6fecd4fe	v0.4.6	acpi_ev_cmos_region_setup	drivers/acpi/acpica/evrgnini.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	38	2	3	26.0	48551314651

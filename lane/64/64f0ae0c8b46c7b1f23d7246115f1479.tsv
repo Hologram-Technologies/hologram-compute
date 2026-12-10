@@ -1,0 +1,1 @@
+64f0ae0c8b46c7b1f23d7246115f1479	ea097241563a532ba18cfc7868b7012a22082819c1d32b6cf45613888ffead11	f3361440326d820c0741302f6fecd4fe	v0.4.6	regmap_parse_16_be_inplace	drivers/base/regmap/regmap.c	kernel-checked	200000 compared, 0 differ	no constant to change	690	0	38	4	3	34.3	48551314651

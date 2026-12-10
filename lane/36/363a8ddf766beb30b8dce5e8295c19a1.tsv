@@ -1,0 +1,1 @@
+363a8ddf766beb30b8dce5e8295c19a1	155503823fe015be652b014748c721f88737144ba6575d818a4ed614efa9bb09	f3361440326d820c0741302f6fecd4fe	v0.4.6	regmap_get_raw_read_max	drivers/base/regmap/regmap.c	kernel-checked	200000 compared, 0 differ	no constant to change	640	0	38	3	2	28.8	48551314651

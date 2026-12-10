@@ -1,0 +1,1 @@
+ad030214a3922ed7e3ec17ac2482951c	863871c7680a1f520b6f5d95d19251fcfbaba8186314307565e8d8ef5b810fd4	f3361440326d820c0741302f6fecd4fe	v0.4.6	knl_get_aperf_mperf_shift	drivers/cpufreq/intel_pstate.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	37	2	0	34.5	48551314651

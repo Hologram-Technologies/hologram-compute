@@ -1,0 +1,1 @@
+1d769537a6565aa68d9c96d2b54c2338	e81888b79891a6c0eac7b200982ce8d4de7c4b8aa42ff2209c7eaabc38511971	f3361440326d820c0741302f6fecd4fe	v0.4.6	bpf_lsm_audit_rule_init	kernel/bpf/bpf_lsm.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	40	2	2	28.9	48551314651

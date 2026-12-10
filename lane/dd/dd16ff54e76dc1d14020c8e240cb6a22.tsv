@@ -1,0 +1,1 @@
+dd16ff54e76dc1d14020c8e240cb6a22	1877216bd72511597998d9e2bd79492b0e114ed61dd0c1754562b616773f1a81	f3361440326d820c0741302f6fecd4fe	v0.4.6	ata_scsi_sense_is_valid	drivers/ata/libata-scsi.c	kernel-checked	200000 compared, 0 differ	caught: 57 of 200000 differ	685	0	40	2	0	45.3	48551314651

@@ -1,0 +1,1 @@
+e6bb720482926c8f4930727fb0654320	cc7f25769cef81616370a45a8595d45e38267006b323c81d886c9c190a17f99b	f3361440326d820c0741302f6fecd4fe	v0.4.6	pci_dev_config_attr_bin_size	drivers/pci/pci-sysfs.c	kernel-checked	200000 compared, 0 differ	caught: 1 of 200000 differ	669	0	39	3	3	26.2	48551314651

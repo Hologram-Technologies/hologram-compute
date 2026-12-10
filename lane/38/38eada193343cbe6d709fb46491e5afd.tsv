@@ -1,0 +1,1 @@
+38eada193343cbe6d709fb46491e5afd	1ac034970f3980a2661b966545668df8578c52833b8e2e809bee14c2dcc0caad	f3361440326d820c0741302f6fecd4fe	v0.4.6	haltpoll_enable_device	drivers/cpuidle/governors/haltpoll.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	643	0	39	3	3	40.8	48551314651

@@ -1,0 +1,1 @@
+d048e43410dcc06dbfbb62c3533e8c86	1c4052d7418e92d35cd1808827c6d4728d6d56633845bc4ad127741a15235138	f3361440326d820c0741302f6fecd4fe	v0.4.6	e1000_set_lan_id_single_port	drivers/net/ethernet/intel/e1000e/mac.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	37	3	2	32.8	48551314651

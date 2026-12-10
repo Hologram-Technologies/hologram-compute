@@ -1,0 +1,1 @@
+89a9067734097b1b4d52f96e1473c24a	a2c794f1dc6ebc3c8e67587c1a7d4077c2e803ee7e58883ee3d3252c8b030205	f3361440326d820c0741302f6fecd4fe	v0.4.6	quirk_hotplug_bridge	drivers/pci/quirks.c	kernel-checked	200000 compared, 0 differ	caught: 100034 of 200000 differ	648	0	38	4	3	46.1	48551314651

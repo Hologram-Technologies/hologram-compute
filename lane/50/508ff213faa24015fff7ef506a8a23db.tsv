@@ -1,0 +1,1 @@
+508ff213faa24015fff7ef506a8a23db	350188a8e0fbda124eeea037465e21bfbbec2c5a21b21fd7e843cc52c1953e25	f3361440326d820c0741302f6fecd4fe	v0.4.6	hv_get_nmi_reason	arch/x86/kernel/cpu/mshyperv.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	37	2	0	40.7	48551314651

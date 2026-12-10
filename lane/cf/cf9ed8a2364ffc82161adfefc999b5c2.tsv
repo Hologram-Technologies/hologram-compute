@@ -1,0 +1,1 @@
+cf9ed8a2364ffc82161adfefc999b5c2	b804a490e1d58b865a5e67cf364d1b919dc2bb4aec23e21e2e736e94a60229cf	f3361440326d820c0741302f6fecd4fe	v0.4.6	acpi_ex_cmos_space_handler	drivers/acpi/acpica/exregion.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	40	2	3	45.3	48551314651

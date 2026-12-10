@@ -1,0 +1,1 @@
+551900a248b056b336db5edd4d9b5356	17c0da014f60ad481e473030f7f4bd77e1f99d0af14ab9f14ac3afa1f01b2439	f3361440326d820c0741302f6fecd4fe	v0.4.6	int_to_scsilun	drivers/scsi/scsi_common.c	kernel-checked	200000 compared, 0 differ	caught: 99969 of 200000 differ	762	0	45	10	9	45.3	48551314651

@@ -1,0 +1,1 @@
+ad7af76a5641e30892c0b3eb8299df3c	068e0fee19b83a2ba8dd54df09eafc83bd56a4317aa585b1fc5ae92b6b73bcc0	f3361440326d820c0741302f6fecd4fe	v0.4.6	drm_simple_kms_format_mod_supported	drivers/gpu/drm/drm_simple_kms_helper.c	kernel-checked	200000 compared, 0 differ	caught: 1 of 200000 differ	652	0	39	2	1	40.8	48551314651

@@ -1,0 +1,1 @@
+e9de18c0d7848268af365f207ce1848f	d17b3bdcbb7e614510a7710155e7096fc6d56daac4944b7b0262afde832f8402	f3361440326d820c0741302f6fecd4fe	v0.4.6	tcp_initialize_rcv_mss	net/ipv4/tcp_input.c	kernel-checked	200000 compared, 0 differ	caught: 338 of 200000 differ	710	0	40	6	5	32.8	48551314651

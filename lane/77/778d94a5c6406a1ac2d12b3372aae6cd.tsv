@@ -1,0 +1,1 @@
+778d94a5c6406a1ac2d12b3372aae6cd	f702f63e2e6e096347721e112aa999e625373d2fdc7682691ea3c4ce128920a3	f3361440326d820c0741302f6fecd4fe	v0.4.6	hung_up_tty_fasync	drivers/tty/tty_io.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	39	2	1	34.5	48551314651

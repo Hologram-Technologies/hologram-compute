@@ -1,0 +1,1 @@
+c3dae8f8d3c55caf4132ca304c01b57a	049fe514a3a95a2000dcc01908d91ad14a7fd78d534d38e298a9b8d1df3f9d0e	f3361440326d820c0741302f6fecd4fe	v0.4.6	ecryptfs_write_crypt_stat_flags	fs/ecryptfs/crypto.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	748	0	41	6	7	36.3	48551314651

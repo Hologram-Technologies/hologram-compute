@@ -1,0 +1,1 @@
+48525a737f827fe44a6bc15719cdd88c	f982467dc92818c96b627731b31fb370b79bb8b13abfb855ea3a0d0490e240ac	f3361440326d820c0741302f6fecd4fe	v0.4.6	mlx4_comm_get_version	drivers/net/ethernet/mellanox/mlx4/cmd.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	37	2	0	32.5	48551314651

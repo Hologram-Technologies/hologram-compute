@@ -1,0 +1,1 @@
+0a13ee68714dc9db1cf42b2e2d9c573c	94880bf5b93393d50bea9fdd1591cf576325142befe5d9acdf5726ae7cea3385	f3361440326d820c0741302f6fecd4fe	v0.4.6	sctp_transport_dst_confirm	net/sctp/transport.c	kernel-checked	200000 compared, 0 differ	caught: 100519 of 200000 differ	648	0	38	4	3	45.4	48551314651

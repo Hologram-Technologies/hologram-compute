@@ -1,0 +1,1 @@
+4c788c46ef33347130def2c4d198843e	b2c4ac7af5f2f6d7e9361c7067d5b9554a43fe1fec3c1b03d92fb8149219de2b	f3361440326d820c0741302f6fecd4fe	v0.4.6	mlx5e_fs_set_vlan_strip_disable	drivers/net/ethernet/mellanox/mlx5/core/en_fs.c	kernel-checked	200000 compared, 0 differ	no constant to change	644	0	38	3	2	37.5	48551314651

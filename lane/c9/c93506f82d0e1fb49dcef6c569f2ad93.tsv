@@ -1,0 +1,1 @@
+c93506f82d0e1fb49dcef6c569f2ad93	8f08c29d98bb0448693f799470d9c217f75277133181737af51db7f7ee685e23	f3361440326d820c0741302f6fecd4fe	v0.4.6	bpf_lsm_socket_create	kernel/bpf/bpf_lsm.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	41	2	0	46.5	48551314651

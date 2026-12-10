@@ -1,0 +1,1 @@
+37b378ea3c927d79bb41af6408ccf7e3	96f21a4fe0010bb1f0ba27c0cdb84dfb296c738bb1fd2a3095bdd0d6568b70de	f3361440326d820c0741302f6fecd4fe	v0.4.6	ZSTD_estimateCDictSize_advanced	lib/zstd/compress/zstd_compress.c	kernel-checked	200000 compared, 199896 differ	caught: 199896 of 200000 differ	912	0	43	6	5	46.6	48551314651

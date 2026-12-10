@@ -1,0 +1,1 @@
+5ddd6f8d8f5e7205103ace9f434e05a8	bdbe6c43f932ec2603f9baaeb88f9d38d8187fb314d1169bb7b8ec9dee57c08a	f3361440326d820c0741302f6fecd4fe	v0.4.6	nvidia_hpet_check	arch/x86/kernel/early-quirks.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	37	2	1	33.7	48551314651

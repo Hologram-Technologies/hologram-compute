@@ -1,0 +1,1 @@
+635b5fec915ad98ec3021b5dd9a9396d	882ee77c5c14b5d0b943c084ac12e67c7d0984e2f039c0e80233d86398e5aaa1	f3361440326d820c0741302f6fecd4fe	v0.4.6	mlx5_cmd_get_capabilities	drivers/net/ethernet/mellanox/mlx5/core/fs_cmd.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	38	2	1	37.7	48551314651

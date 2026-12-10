@@ -1,0 +1,1 @@
+c33cd2a29b3d46642ed812b0c49c1c28	545beea6065d394c3872e92fa82add30823304d9d23fb6c9c197409e5a6d690c	f3361440326d820c0741302f6fecd4fe	v0.4.6	e1000_get_eeprom_len	drivers/net/ethernet/intel/e1000/e1000_ethtool.c	kernel-checked	200000 compared, 0 differ	caught: 100169 of 200000 differ	664	0	38	3	2	33.6	48551314651

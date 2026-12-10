@@ -1,0 +1,1 @@
+33b649fd2727be505221b728b74a5daa	e37ea75efec48bc0f59c55fe989cb25e8f90ce4e030f5ce5d544d740b41ba078	f3361440326d820c0741302f6fecd4fe	v0.4.6	qat_alg_aead_sha1_init	drivers/crypto/intel/qat/qat_common/qat_algs.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	672	0	43	6	5	32.4	48551314651

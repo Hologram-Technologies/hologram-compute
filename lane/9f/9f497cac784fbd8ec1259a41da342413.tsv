@@ -1,0 +1,1 @@
+9f497cac784fbd8ec1259a41da342413	34c3ff7e3590810213f38bb9bffc5c8603a867b740f9c356167107b1362c279d	f3361440326d820c0741302f6fecd4fe	v0.4.6	acpi_ut_ascii_char_to_hex	drivers/acpi/acpica/uthex.c	kernel-checked	200000 compared, 0 differ	caught: 99845 of 200000 differ	748	0	38	2	0	40.8	48551314651

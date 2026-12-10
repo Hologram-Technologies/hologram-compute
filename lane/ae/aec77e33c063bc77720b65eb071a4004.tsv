@@ -1,0 +1,1 @@
+aec77e33c063bc77720b65eb071a4004	9aac33f118bbea29250276a6a06e8a7267c1d117fd762b36c62984cb847f1af7	f3361440326d820c0741302f6fecd4fe	v0.4.6	trace_module_has_bad_taint	kernel/tracepoint.c	kernel-checked	200000 compared, 0 differ	caught: 7 of 200000 differ	656	0	38	3	2	29.1	48551314651

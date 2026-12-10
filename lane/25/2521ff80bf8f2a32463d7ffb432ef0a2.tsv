@@ -1,0 +1,1 @@
+2521ff80bf8f2a32463d7ffb432ef0a2	80c4b08de5d1fafca040d4d46e9b12c2b11e6459b2a2455b381aaaf4877428ce	f3361440326d820c0741302f6fecd4fe	v0.4.6	nfsd4_get_dir_delegation_rsize	fs/nfsd/nfs4proc.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	37	2	2	34.5	48551314651

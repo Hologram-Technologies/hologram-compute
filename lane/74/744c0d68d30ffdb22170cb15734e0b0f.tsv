@@ -1,0 +1,1 @@
+744c0d68d30ffdb22170cb15734e0b0f	4c4dfe1428818725f80192e542deeef6d7ac4428ef64d370eb3baa0c6d4193c9	f3361440326d820c0741302f6fecd4fe	v0.4.6	iavf_get_num_vlans_added	drivers/net/ethernet/intel/iavf/iavf_main.c	kernel-checked	200000 compared, 0 differ	caught: 99961 of 200000 differ	648	0	38	3	2	32.4	48551314651

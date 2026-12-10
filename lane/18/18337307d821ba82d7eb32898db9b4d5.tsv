@@ -1,0 +1,1 @@
+18337307d821ba82d7eb32898db9b4d5	7b879d0d5b2042e89f48ea2177f9a41fe03ac76c67e4bfddcb1ff8df19741138	f3361440326d820c0741302f6fecd4fe	v0.4.6	e1000e_get_speed_and_duplex_fiber_serdes	drivers/net/ethernet/intel/e1000e/mac.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	662	0	39	4	5	32.4	48551314651

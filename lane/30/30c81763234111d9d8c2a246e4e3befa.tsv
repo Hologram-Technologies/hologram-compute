@@ -1,0 +1,1 @@
+30c81763234111d9d8c2a246e4e3befa	cdce53b4bfaf95eb49a1101cff6a921219cb363d23d499425487f1e740d8e798	f3361440326d820c0741302f6fecd4fe	v0.4.6	cifs_is_read_op	fs/smb/client/smb1ops.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	652	0	38	2	0	34.7	48551314651

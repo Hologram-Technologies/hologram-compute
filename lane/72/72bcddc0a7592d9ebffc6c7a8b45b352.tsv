@@ -1,0 +1,1 @@
+72bcddc0a7592d9ebffc6c7a8b45b352	d4397e59fd7ffa97d5e9e255742a68ece28b66dc0ec66d6d5e1e3eae70ce51c8	f3361440326d820c0741302f6fecd4fe	v0.4.6	common_rfc4106_set_authsize	arch/x86/crypto/aesni-intel_glue.c	kernel-checked	200000 compared, 0 differ	caught: 1 of 200000 differ	674	0	38	2	1	32.5	48551314651

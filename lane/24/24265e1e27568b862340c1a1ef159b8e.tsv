@@ -1,0 +1,1 @@
+24265e1e27568b862340c1a1ef159b8e	b48272e166ed9f7885d827e34d745c6e17c087e516cad9b85e4ad2279eccb4a8	f3361440326d820c0741302f6fecd4fe	v0.4.6	hung_up_tty_write	drivers/tty/tty_io.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	37	2	2	26.0	48551314651

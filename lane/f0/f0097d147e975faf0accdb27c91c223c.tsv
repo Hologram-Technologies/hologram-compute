@@ -1,0 +1,1 @@
+f0097d147e975faf0accdb27c91c223c	917a9ad1cb9392c1211c62ae1f326ed40cde18cb6fd7512bd172a59dcf20e2dd	f3361440326d820c0741302f6fecd4fe	v0.4.6	rng_dev_open	drivers/char/hw_random/core.c	kernel-checked	200000 compared, 0 differ	caught: 100048 of 200000 differ	666	0	38	3	3	32.5	48551314651

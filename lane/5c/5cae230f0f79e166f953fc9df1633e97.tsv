@@ -1,0 +1,1 @@
+5cae230f0f79e166f953fc9df1633e97	f956c552f9eff34fa974e5d4db2ff9d6038ae92ea4db39d51f7d68986e9cbfc7	f3361440326d820c0741302f6fecd4fe	v0.4.6	acpi_ut_get_resource_type	drivers/acpi/acpica/utresrc.c	kernel-checked	200000 compared, 0 differ	caught: 50065 of 200000 differ	671	0	38	3	2	29.1	48551314651

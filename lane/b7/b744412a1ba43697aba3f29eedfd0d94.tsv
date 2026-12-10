@@ -1,0 +1,1 @@
+b744412a1ba43697aba3f29eedfd0d94	d6ed79d712b65f36c0b72ce225b812ae08b7746d257f8a8451e484f54b4f4e22	f3361440326d820c0741302f6fecd4fe	v0.4.6	syscall_get_return_value	arch/x86/entry/syscall_32.c	kernel-checked	200000 compared, 0 differ	no constant to change	640	0	38	3	2	25.8	48551314651

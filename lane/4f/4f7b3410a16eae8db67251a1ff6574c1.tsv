@@ -1,0 +1,1 @@
+4f7b3410a16eae8db67251a1ff6574c1	3379be997b24ae1ca7735e75d50f514072802e2286cc30defcee25d768d25341	f3361440326d820c0741302f6fecd4fe	v0.4.6	sctp_v4_addr_to_user	net/sctp/protocol.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	646	0	39	3	3	38.7	48551314651

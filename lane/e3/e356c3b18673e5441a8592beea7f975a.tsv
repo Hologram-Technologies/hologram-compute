@@ -1,0 +1,1 @@
+e356c3b18673e5441a8592beea7f975a	5f369a5529f7ca7c407bf1a938392836bda8e3ae3472923164736c5f2911a7a3	f3361440326d820c0741302f6fecd4fe	v0.4.6	iscsi_sw_tcp_attr_is_visible	drivers/scsi/iscsi_tcp.c	kernel-checked	200000 compared, 0 differ	caught: 1 of 200000 differ	1013	0	39	2	0	36.3	48551314651

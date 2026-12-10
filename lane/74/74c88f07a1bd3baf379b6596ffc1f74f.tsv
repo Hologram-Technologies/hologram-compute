@@ -1,0 +1,1 @@
+74c88f07a1bd3baf379b6596ffc1f74f	41ee6f9aa7108182ef52e4103b9655920bd5bca4150e41bce1ca875a3a8908cf	f3361440326d820c0741302f6fecd4fe	v0.4.6	smb2_need_neg	fs/smb/client/smb2ops.c	kernel-checked	200000 compared, 0 differ	caught: 33 of 200000 differ	652	0	38	3	2	34.8	48551314651

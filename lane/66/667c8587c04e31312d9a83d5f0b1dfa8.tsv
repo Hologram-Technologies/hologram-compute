@@ -1,0 +1,1 @@
+667c8587c04e31312d9a83d5f0b1dfa8	1ee2475053ae266015610370fdeb22e31b4b7bbd180ef7381ca3c2feeff68573	f3361440326d820c0741302f6fecd4fe	v0.4.6	bpf_modify_return_test	net/bpf/test_run.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	688	0	40	4	3	46.4	48551314651

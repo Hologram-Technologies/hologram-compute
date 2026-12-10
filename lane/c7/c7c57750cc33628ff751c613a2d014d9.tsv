@@ -1,0 +1,1 @@
+c7c57750cc33628ff751c613a2d014d9	05a53759db8c0b91bea2ca17c46d778ac31085d901f05e3366c9a779d14f4d9f	f3361440326d820c0741302f6fecd4fe	v0.4.6	quirk_remove_d3hot_delay	drivers/pci/quirks.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	37	3	2	26.0	48551314651

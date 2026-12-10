@@ -1,0 +1,1 @@
+2654d5b6ca80ff2e81c9c9f0b536334f	bcadc09288bf2d70e669f61b5f3d5af89053c5013ec9ff8e235bff6f4f6216b9	f3361440326d820c0741302f6fecd4fe	v0.4.6	iscsi_session_chkready	drivers/scsi/scsi_transport_iscsi.c	kernel-checked	200000 compared, 0 differ	caught: 1 of 200000 differ	682	0	38	3	2	41.2	48551314651
