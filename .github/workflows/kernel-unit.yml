@@ -235,6 +235,8 @@ jobs:
           path: linux
           key: ${{ inputs.tree_key }}
           fail-on-cache-miss: true
+      - name: The kernel's source by commit, under what the build made
+        run: sh repo/vv/kernel/lift/tree.sh join linux
       - name: Rust, by version
         run: |
           set -eu

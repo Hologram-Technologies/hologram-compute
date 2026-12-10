@@ -267,6 +267,8 @@ jobs:
           path: linux
           key: ${{ needs.base.outputs.tree_key }}
           fail-on-cache-miss: true
+      - name: The kernel's source by commit, under what the build made
+        run: sh repo/vv/kernel/lift/tree.sh join linux
       - name: LexLean by name, Lean and Rust by version
         env:
           GH_TOKEN: ${{ github.token }}
@@ -462,6 +464,8 @@ jobs:
           path: linux
           key: ${{ needs.base.outputs.tree_key }}
           fail-on-cache-miss: true
+      - name: The kernel's source by commit, under what the build made
+        run: sh repo/vv/kernel/lift/tree.sh join linux
       - name: Every function, lifted or refused
         run: |
           set -eu
@@ -509,6 +513,8 @@ jobs:
           path: linux
           key: ${{ needs.base.outputs.tree_key }}
           fail-on-cache-miss: true
+      - name: The kernel's source by commit, under what the build made
+        run: sh repo/vv/kernel/lift/tree.sh join linux
       - name: LexLean by name, Lean and Rust by version
         env:
           GH_TOKEN: ${{ github.token }}
@@ -783,6 +789,8 @@ jobs:
           path: linux
           key: ${{ needs.base.outputs.tree_key }}
           fail-on-cache-miss: true
+      - name: The kernel's source by commit, under what the build made
+        run: sh repo/vv/kernel/lift/tree.sh join linux
       - name: Each function alone, called on generated inputs
         run: |
           set -eu

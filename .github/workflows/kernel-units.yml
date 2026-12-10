@@ -67,7 +67,7 @@ env:
   MODEL_REF: phase1/crc16-parity
   PRISM_CODE: "0.11.14"
   # Raise when the build steps below change: what is built is kept under a name made of its inputs.
-  KIT_RECIPE: "1"
+  KIT_RECIPE: "2"
 
 jobs:
   discover:
@@ -299,7 +299,6 @@ jobs:
         run: |
           set -eu
           cd linux
-          rm -rf .git
           find . \( -name '*.o' -o -name '*.ko' -o -name '*.mod.c' \) -not -path './scripts/*' -not -path './tools/*' -not -path './vmlinux.o' -delete
           # Alpine's configuration gives every exported symbol a version, and a unit built later
           # reads the kernel's from vmlinux.o and the command files beside it; so that one object
@@ -308,6 +307,15 @@ jobs:
           llvm-strip --strip-debug vmlinux.o
           ls -l vmlinux.o vmlinux.a lib/lib.a arch/x86/lib/lib.a .vmlinux.objs Module.symvers
           rm -f vmlinux arch/x86/boot/bzImage arch/x86/boot/vmlinux.bin arch/x86/boot/compressed/vmlinux
+          du -sh .
+          # Only what the build made goes to the cache: the source is fetched again by commit
+          # where the tree is read (vv/kernel/lift/tree.sh join), so the cache is smaller and
+          # holds none of the kernel's own text.
+          commit=$(git rev-parse HEAD)
+          git ls-files -z | xargs -0 rm -f
+          find . -path ./.git -prune -o -type d -empty -delete
+          rm -rf .git
+          echo "$commit" > .hologram-commit
           du -sh .
       - uses: actions/cache/save@v4
         if: steps.need.outputs.build == 'true'
