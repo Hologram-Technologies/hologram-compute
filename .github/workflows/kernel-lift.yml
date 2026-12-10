@@ -45,7 +45,7 @@ permissions:
 concurrency:
   # The recording job alone is its own group: it is small, and must neither cancel a long run on
   # this branch nor wait for it. A new branch could not read this branch's cached oracle.
-  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || (inputs.batches == 'files' || inputs.batches == 'outline') && '-files' || '' }}
+  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || (inputs.batches == 'files' || inputs.batches == 'outline') && '-files' || inputs.batches == 'steps' && '-steps' || '' }}
   cancel-in-progress: true
 
 env:
@@ -97,6 +97,8 @@ jobs:
   functions:
     name: The lane on its own test functions
     needs: [own, steps]
+    # Input word steps: the stand-in alone, to prove a runner or a changed step in minutes.
+    if: ${{ inputs.batches != 'steps' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
