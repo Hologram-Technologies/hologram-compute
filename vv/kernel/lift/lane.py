@@ -273,24 +273,28 @@ def project_bundle(folder, members, log):
 
     # The project's LexLean output, kept by the κ of its exact inputs: taken back only after
     # LexLean's own verify-artifact accepts it again; refused, it is built as if never kept.
-    # Its own store (LANE_PROJECT_ROOT), apart from the certified files'; no store, no keeping.
-    root = os.environ.get("LANE_PROJECT_ROOT")
-    key = project_key(folder) if root and os.path.isdir(root) else None
+    # Stores of their own (LANE_PROJECT_ROOTS, colon-separated, read in order: on the owner's
+    # runner its κ store first, GitHub's slow cache second), apart from the certified files'; the
+    # first is written. None there, no keeping. The key is made after the lock is written.
+    roots = [root for root in os.environ.get("LANE_PROJECT_ROOTS", "").split(":") if root and os.path.isdir(root)]
     kappa_sh = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kappa.sh")
     produced = os.path.join(folder, ".lexlean", "production")
     code, said = run(["lexlean", "lock"], cwd=folder)
     log.append(said)
+    key = project_key(folder) if roots else None
     restored = None
-    if key and run(["env", "KAPPA_ROOT=" + root, "sh", kappa_sh, "dirs-get", key, "production=" + produced], cwd=folder)[0] == 0:
+    for root in roots if key else []:
+        if run(["env", "KAPPA_ROOT=" + root, "sh", kappa_sh, "dirs-get", key, "production=" + produced], cwd=folder)[0] != 0:
+            continue
         kept = [os.path.join(produced, name) for name in sorted(os.listdir(produced)) if os.path.isdir(os.path.join(produced, name))]
         code, said = run(["lexlean", "production", "verify-artifact", kept[0]], cwd=folder) if len(kept) == 1 else (1, "not one bundle")
-        log.append("kept project %s: verify-artifact said: %s" % (key, said[-2000:]))
+        log.append("kept project %s from %s: verify-artifact said: %s" % (key, root, said[-2000:]))
         if code == 0:
             restored = kept[0]
             PROJECTS["restored"] += 1
-        else:
-            PROJECTS["refused on restore"] += 1
-            shutil.rmtree(produced, ignore_errors=True)
+            break
+        PROJECTS["refused on restore"] += 1
+        shutil.rmtree(produced, ignore_errors=True)
     if restored:
         return read_result(folder, members, restored, log)
     PROJECTS["built"] += 1
@@ -322,7 +326,7 @@ def project_bundle(folder, members, log):
     log.append(said)
     if code != 0:
         return all_refused(code_of(said))
-    if key and run(["env", "KAPPA_ROOT=" + root, "sh", kappa_sh, "dirs-put", key, "production=" + produced], cwd=folder)[0] == 0:
+    if key and run(["env", "KAPPA_ROOT=" + roots[0], "sh", kappa_sh, "dirs-put", key, "production=" + produced], cwd=folder)[0] == 0:
         PROJECTS["kept"] += 1
     return read_result(folder, members, bundles[0], log)
 
@@ -555,11 +559,14 @@ def planted(rust, seed):
 
 
 def project_key(folder):
-    """The κ of one project's exact inputs (every file the lane wrote into it) and the tools that
+    """The κ of one project's exact inputs (every file in it: model, manifest, lake files, lock,
+    glossary, toolchain) and the tools that
     read them: LexLean's tag and binary, and Lean's toolchain. None where the κ store is off."""
     import kstore
     inputs = {}
-    for where, _, names in os.walk(folder):
+    for where, folders, names in os.walk(folder):
+        # LexLean's and Lake's own output is not an input.
+        folders[:] = [name for name in folders if name not in (".lexlean", ".lake")]
         for name in names:
             path = os.path.join(where, name)
             inputs[os.path.relpath(path, folder).replace(chr(92), "/")] = kstore.of_file(path)
@@ -662,13 +669,15 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
                 first = [line for line in log[-1].splitlines() if line.startswith("first difference")]
                 print("differs from its original: %s in %s; %s" % (row["symbol"], row["source"], (first or ["-"])[0][:3000]), file=sys.stderr, flush=True)
             if changed.get(ident):
+                row["defect_in"] = "translated Rust"
                 row["defect"] = "not caught"
                 tried = []
                 for kind, other in changed[ident]:
                     counted, problem = side_by_side(folder, other, "differ-defect", log)
                     tried.append("%s: %s" % (kind, problem or "%d of %d differ" % (counted[1], counted[0])))
                     if counted and counted[1] > 0:
-                        row["defect"] = "caught: %d of %d differ (planted in the translated Rust: %s)" % (counted[1], counted[0], kind)
+                        row["defect"] = "caught: %d of %d differ" % (counted[1], counted[0])
+                        row["defect_kind"] = kind
                         shutil.copy(other, os.path.join(folder, "defect_model.rs"))
                         break
                 else:

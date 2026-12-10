@@ -734,7 +734,7 @@ def tested(tree, out, size, limit, shard=0, of=1):
     # already has a settled row is not run again. A kept row holds verdicts and counts, no text.
     kept_at = os.path.join(out, "rows")
     os.makedirs(kept_at, exist_ok=True)
-    KEPT = ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "seconds", "inputs")
+    KEPT = ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "seconds", "inputs", "defect_in", "defect_kind")
     tools = os.environ.get("LANE_TOOLS")
 
     def certify_key(folder):

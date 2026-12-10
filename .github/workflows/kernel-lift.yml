@@ -1024,7 +1024,7 @@ jobs:
             kernel-lexlean-projects-${{ matrix.shard }}-
       - name: The listed files, lifted, checked and run beside their originals
         env:
-          LANE_PROJECT_ROOT: /tmp/kernel-lexlean-projects
+          LANE_PROJECT_ROOTS: /tmp/kernel-lexlean-projects
           LANE_BUNDLES_AT_ONCE: ${{ inputs.at_once }}
           BUNDLE: ${{ inputs.bundle }}
           ASKED: ${{ inputs.batches }}
@@ -1033,8 +1033,8 @@ jobs:
           LIFT_SECONDS: "9900"
         run: |
           set -eu
-          mkdir -p "$LANE_PROJECT_ROOT"
-          echo "LexLean projects kept: $(du -sh "$LANE_PROJECT_ROOT" | cut -f1), $(ls "$LANE_PROJECT_ROOT/memo" 2>/dev/null | wc -l) memos"
+          mkdir -p "$LANE_PROJECT_ROOTS"
+          echo "LexLean projects kept: $(du -sh "$LANE_PROJECT_ROOTS" | cut -f1), $(ls "$LANE_PROJECT_ROOTS/memo" 2>/dev/null | wc -l) memos"
           cat repo/vv/kernel/lift/files-b.txt repo/vv/kernel/lift/files-b2.txt > lift-files.txt
           export LIFT_FILES="$PWD/lift-files.txt"
           # Units' intermediate code stays out of this job's store: only certified files leave it.
@@ -1064,7 +1064,7 @@ jobs:
           cut -f2,3,5,6,7,8,17 tested/tested.tsv | head -3000
           grep -v "lifted" tested/survey.tsv | cut -f2,3,5,6 | head -1500
           date +%s > /tmp/t-save
-          echo "LexLean projects kept now: $(du -sh "$LANE_PROJECT_ROOT" | cut -f1)"
+          echo "LexLean projects kept now: $(du -sh "$LANE_PROJECT_ROOTS" | cut -f1)"
           exit "$status"
       - uses: actions/cache/save@v4
         if: always()

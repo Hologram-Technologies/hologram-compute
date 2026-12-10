@@ -29,7 +29,7 @@ import tempfile
 
 LANE = "lane"
 FIELDS = ["symbol", "source", "checked", "differential", "defect", "projected_lines", "unsafe_projected",
-          "entry_lines", "unsafe_entry", "raw_pointers", "seconds", "inputs"]
+          "entry_lines", "unsafe_entry", "raw_pointers", "seconds", "inputs", "defect_in", "defect_kind"]
 COUNTS = ("projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers")
 FLOATS = ("seconds",)
 
