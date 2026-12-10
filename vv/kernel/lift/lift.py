@@ -101,6 +101,48 @@ class Module:
                         self.index.setdefault(found.group(1) or found.group(2), at)
         return self.index
 
+    def constants(self):
+        """Read-only data whose every element is a plain number: name -> (bits of an element,
+        the numbers, the line that defines it). Data that can change is not here."""
+        if getattr(self, "tables", None) is None:
+            self.tables = {}
+            for line in self.lines:
+                if not line.startswith("@") or " constant " not in line:
+                    continue
+                found = re.match(r"^(@(?:" + NAME + r")) = [^=]*?constant (.+)$", line)
+                if not found:
+                    continue
+                name, rest = found.group(1), found.group(2)
+                one = re.match(r"^i(\d+) (-?\d+|true|false)(?:,|$)", rest)
+                many = re.match(r"^\[(\d+) x i(\d+)\] (.+)$", rest)
+                if one:
+                    bits, numbers = int(one.group(1)), [literal(one.group(2), int(one.group(1)))]
+                elif many:
+                    count, bits, said = int(many.group(1)), int(many.group(2)), many.group(3)
+                    if said.startswith("zeroinitializer"):
+                        numbers = [0] * count
+                    elif said.startswith('c"') and bits == 8:
+                        text, numbers, at = said[2:said.index('"', 2)], [], 0
+                        while at < len(text):
+                            if text[at] == BS:
+                                numbers.append(int(text[at + 1:at + 3], 16))
+                                at += 3
+                            else:
+                                numbers.append(ord(text[at]))
+                                at += 1
+                    elif said.startswith("["):
+                        inner = said[1:said.index("]")]
+                        numbers = [literal(part.split()[-1], bits) for part in inner.split(", ")] if inner.strip() else []
+                    else:
+                        continue
+                    if len(numbers) != count or any(n is None for n in numbers):
+                        continue
+                else:
+                    continue
+                if bits in (8, 16, 32, 64):
+                    self.tables[name] = (bits, numbers, line)
+        return self.tables
+
     def function(self, name):
         at = self.defined().get(name)
         if at is None:
@@ -237,6 +279,55 @@ class Function:
                 self.order.append(label)
             self.blocks[label].append(line)
         self.entry = self.order[0]
+        self.lower_switches()
+
+    def lower_switches(self, most=32):
+        """A switch, as the chain of tests it stands for: one test a case, the first in the
+        switch's own block, the rest in blocks made here. A join that named the switch's block
+        names instead each block that now jumps to it. More than `most` cases are left alone,
+        and the switch is refused where it is read."""
+        made = 0
+        for label in list(self.order):
+            lines = self.blocks[label]
+            at = next((i for i, line in enumerate(lines) if line.startswith("switch ")), None)
+            if at is None:
+                continue
+            said = " ".join(lines[at:])
+            found = re.match(r"^switch i(\d+) (\S+), label %(" + NAME + r") \[(.*)\]$", said)
+            if not found:
+                continue
+            width, value, otherwise = found.group(1), found.group(2), self.target(found.group(3))
+            listed = re.findall(r"i\d+ (-?\d+), label %(" + NAME + r")", found.group(4))
+            if len(listed) > most or len(re.findall(r"label %", found.group(4))) != len(listed):
+                continue
+            cases = [(number, self.target(to)) for number, to in listed if self.target(to) != otherwise]
+            tag = "lift.sw%d" % made
+            made += 1
+            homes = [label] + ["%s.b%d" % (tag, count) for count in range(1, len(cases))]
+            enters = {}
+            place = self.order.index(label)
+            for count, (number, to) in enumerate(cases):
+                after = homes[count + 1] if count + 1 < len(cases) else otherwise
+                text = ["%%%s.c%d = icmp eq i%s %s, %s" % (tag, count, width, value, number),
+                        "br i1 %%%s.c%d, label %%%s, label %%%s" % (tag, count, to, after)]
+                if count == 0:
+                    self.blocks[label] = lines[:at] + text
+                else:
+                    self.blocks[homes[count]] = text
+                    self.order.insert(place + count, homes[count])
+                enters.setdefault(to, []).append(homes[count])
+            if not cases:
+                self.blocks[label] = lines[:at] + ["br label %%%s" % otherwise]
+            enters.setdefault(otherwise, []).append(homes[max(0, len(cases) - 1)])
+
+            for to, froms in enters.items():
+                def again(match, froms=froms):
+                    if self.target(match.group(2)) != label:
+                        return match.group(0)
+                    return ", ".join("[ %s, %%%s ]" % (match.group(1), home.lstrip("%")) for home in froms)
+
+                self.blocks[to] = [re.sub(r"\[ (\S+), %(" + NAME + r") \]", again, line) if " = phi " in line else line
+                                   for line in self.blocks[to]]
 
     def target(self, label):
         """A label as a branch names it; the first block is named by a number nothing defines."""
@@ -393,6 +484,7 @@ class Lift:
         self.items = {}        # block -> [(value or None, line)]
         self.phis = {}         # block -> [(value, width, {from: operand})]
         self.ends = {}         # block -> ("br", target) | ("if", cond, a, b) | ("ret", operand or None)
+        self.table = {}        # value -> (table, fixed element, the index's text or None, the index's bits)
         self.scan()
 
     def stop(self, cause):
@@ -443,6 +535,19 @@ class Lift:
         found = LOAD.match(rest)
         if found:
             width, where = int(found.group(1)), found.group(2)
+            if where in self.m.constants() and where not in self.table:
+                self.table[where] = (where, 0, None, 0)
+            if where in self.table:
+                # Read-only data: its numbers are part of the function, not an input to it.
+                name, fixed, index, bits = self.table[where]
+                if self.m.constants()[name][0] != width:
+                    raise Refused("global")
+                if index is None and fixed >= len(self.m.constants()[name][1]):
+                    raise Refused("global")
+                self.width[value] = width
+                # The index is named twice so that it is a stage of its own, not written out a case at a time.
+                self.items[label].append(("table", value, [name, fixed, bits] + ([index, index] if index else [])))
+                return
             if where not in self.pointer:
                 raise Refused("global" if where.startswith("@") else "pointer-read:untracked")
             if width > 64:
@@ -474,6 +579,27 @@ class Lift:
         if found:
             parts = split_top(found.group(1))
             base = parts[1].split()[-1]
+            if base in self.m.constants():
+                # An element of read-only data: the whole table by a variable index, or one
+                # element by a fixed one. Anything else about a global stays refused.
+                bits, numbers, _ = self.m.constants()[base]
+                kind, indices = parts[0].strip(), [part.split() for part in parts[2:]]
+                whole = re.fullmatch(r"\[(\d+) x i(\d+)\]", kind)
+                if whole and int(whole.group(2)) == bits and len(indices) == 2 and indices[0][-1] == "0":
+                    index = indices[1]
+                elif kind == "i%d" % bits and len(indices) == 1:
+                    index = indices[0]
+                else:
+                    raise Refused("global")
+                if re.fullmatch(r"\d+", index[-1]):
+                    self.table[value] = (base, int(index[-1]), None, 0)
+                elif index[-1].startswith("%") and re.fullmatch(r"i\d+", index[0]) and int(index[0][1:]) <= 64:
+                    if len(numbers) > 64:
+                        raise Refused("global:large-table")
+                    self.table[value] = (base, 0, index[-1], int(index[0][1:]))
+                else:
+                    raise Refused("global")
+                return
             if base not in self.pointer:
                 raise Refused("global" if base.startswith("@") else "pointer:untracked")
             param, offset = self.pointer[base]
@@ -630,8 +756,42 @@ class Lift:
         always = {label for label in self.reach if label == f.entry or not any(r in reaches(f.entry, label) for r in rets)}
         forward = {label: reaches(label, None) for label in self.reach}
         writers = sorted({label for label, _, _, _, _ in self.stores})
+        made = {value: (kind, arguments) for label in self.reach for kind, value, arguments in self.items[label] if value}
+        joins = {value: (width, incoming) for label in self.reach for value, width, incoming in self.phis[label]}
+
+        def most(text, width, depth=0):
+            """The largest number a value can be, read from how it is made; its width's largest where that says nothing."""
+            number = literal(text, width)
+            if number is not None:
+                return number
+            if depth > 12:
+                return ones(width)
+            if text in joins:
+                return max([most(t, joins[text][0], depth + 1) for t in joins[text][1].values()] or [ones(width)])
+            kind, arguments = made.get(text, (None, None))
+            if kind == "and":
+                return min(most(arguments[0], width, depth + 1), most(arguments[1], width, depth + 1))
+            if kind == "zext":
+                return most(arguments[1], arguments[0], depth + 1)
+            if kind == "trunc":
+                return min(most(arguments[1], arguments[0], depth + 1), ones(width))
+            if kind == "lshr" and literal(arguments[1], width) is not None:
+                return most(arguments[0], width, depth + 1) >> min(literal(arguments[1], width), width)
+            if kind == "select":
+                return max(most(arguments[1], width, depth + 1), most(arguments[2], width, depth + 1))
+            if kind == "copy":
+                return most(arguments[0], width, depth + 1)
+            return ones(width)
+
         for label in self.reach:
             kinds = [kind for kind, _, _ in self.items[label]]
+            for kind, _, arguments in self.items[label]:
+                # A table by a variable index: the index is shown to stay inside it, or the read
+                # is behind a test (taken as the function's own guard: that is not shown here, and
+                # an input past the end is outside what the model claims).
+                if kind == "table" and len(arguments) == 5 and label in always:
+                    if most(arguments[3], arguments[2]) >= len(self.m.constants()[arguments[0]][1]):
+                        self.stop("global:index-unbounded")
             if "load" in kinds:
                 if label not in always:
                     self.stop("conditional-read")
@@ -794,6 +954,17 @@ class Lift:
             return "(if %s then %s else %s)" % (self.condition(arguments[0]), self.operand(arguments[1], width), self.operand(arguments[2], width))
         if kind == "copy":
             return self.operand(arguments[0], width)
+        if kind == "table":
+            # The element the index names. An index past the end names nothing the function may
+            # read; the model says zero there, and that input is outside what it claims.
+            numbers = self.m.constants()[arguments[0]][1]
+            if len(arguments) == 3:
+                return C(numbers[arguments[1]])
+            index = self.operand(arguments[3], arguments[2])
+            text = C(0)
+            for at in range(len(numbers) - 1, -1, -1):
+                text = "(if (prim equal %s %s : Bool) then %s else %s)" % (index, C(at), C(numbers[at]), text)
+            return text
         if kind in ("fshl", "fshr"):
             amount = literal(arguments[2], width)
             if amount is None:
@@ -1284,6 +1455,9 @@ def alone(module, function):
     found = re.match(r"^define (.*?)@(?:" + NAME + r")\((.*)\)[^)]*\{$", head)
     lines = list(module.head) + [""]
     lines += [line for line in module.lines if re.match(r"^%(?:" + NAME + r") = type ", line)]
+    tables = module.constants()
+    for name in sorted({name for raw in function.body for name in re.findall(r"@(?:" + NAME + r")", raw) if name in tables}):
+        lines.append(re.sub(r",? ![\w.]+ !\d+", "", tables[name][2]))
     lines.append("define %s @original(%s) {" % (function.result, found.group(2)))
     declared = set()
     for raw in function.body:

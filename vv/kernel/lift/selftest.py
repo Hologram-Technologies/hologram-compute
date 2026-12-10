@@ -175,6 +175,108 @@ def pick_case(rng):
 
 CASES[-1] = (CASES[-1][0], CASES[-1][1], pick_case)
 
+# A switch with a join after it: four cases, two of them to one place, and the rest.
+CASES.append(("choose", '''
+define i32 @choose(i32 %0, i32 %1) {
+  switch i32 %0, label %6 [
+    i32 1, label %3
+    i32 2, label %4
+    i32 7, label %3
+    i32 -1, label %5
+  ]
+
+3:
+  %x = add i32 %1, 10
+  br label %7
+
+4:
+  br label %7
+
+5:
+  br label %7
+
+6:
+  br label %7
+
+7:
+  %r = phi i32 [ %x, %3 ], [ 20, %4 ], [ %1, %5 ], [ 99, %6 ]
+  ret i32 %r
+}
+''', lambda rng: (lambda a, b: ([("s", a), ("s", b)], {"ret": {1: (b + 10) & 0xFFFFFFFF, 7: (b + 10) & 0xFFFFFFFF, 2: 20, 0xFFFFFFFF: b}.get(a, 99), "mem": {}}))(
+    rng.choice([1, 2, 7, 0xFFFFFFFF, rng.getrandbits(3), rng.getrandbits(32)]), rng.getrandbits(32))))
+
+# A switch whose join is reached straight from the switch's own block, by a case and by the rest.
+CASES.append(("straight", '''
+define i32 @straight(i32 %0) {
+  switch i32 %0, label %3 [
+    i32 4, label %3
+    i32 5, label %2
+    i32 6, label %3
+  ]
+
+2:
+  br label %3
+
+3:
+  %r = phi i32 [ 11, %1 ], [ 22, %2 ]
+  ret i32 %r
+}
+''', lambda rng: (lambda a: ([("s", a)], {"ret": 22 if a == 5 else 11, "mem": {}}))(rng.choice([4, 5, 6, rng.getrandbits(32)]))))
+
+# Read-only tables: by a variable index, by a fixed one, a single number, and bytes written as text.
+CASES.append(("looked", '''
+@tab = internal unnamed_addr constant [5 x i32] [i32 3, i32 -1, i32 4, i32 1, i32 5], align 16
+@one = dso_local local_unnamed_addr constant i32 77, align 4
+@text = private unnamed_addr constant [4 x i8] c"a\\00\\FFz", align 1
+@other = dso_local global i32 5, align 4
+
+define i32 @looked(i32 %0, i8 %1) {
+  %3 = lshr i32 %0, 30
+  %4 = zext i32 %3 to i64
+  %5 = getelementptr inbounds [5 x i32], ptr @tab, i64 0, i64 %4
+  %6 = load i32, ptr %5, align 4
+  %7 = getelementptr inbounds [5 x i32], ptr @tab, i64 0, i64 2
+  %8 = load i32, ptr %7, align 4
+  %9 = load i32, ptr @one, align 4
+  %10 = and i8 %1, 3
+  %11 = getelementptr inbounds i8, ptr @text, i8 %10
+  %12 = load i8, ptr %11, align 1
+  %13 = zext i8 %12 to i32
+  %14 = add i32 %6, %8
+  %15 = add i32 %14, %9
+  %16 = xor i32 %15, %13
+  ret i32 %16
+}
+''', None))
+
+
+def looked_case(rng):
+    a, b = rng.getrandbits(32), rng.getrandbits(8)
+    return [("s", a), ("s", b)], {"ret": (([3, 0xFFFFFFFF, 4, 1, 5][a >> 30] + 4 + 77) & 0xFFFFFFFF) ^ [97, 0, 255, 122][b & 3], "mem": {}}
+
+
+CASES[-1] = (CASES[-1][0], CASES[-1][1], looked_case)
+
+# A table read behind the function's own test of the index.
+CASES.append(("guarded", '''
+@tab = internal unnamed_addr constant [3 x i16] [i16 300, i16 2, i16 -7], align 2
+
+define i32 @guarded(i64 %0) {
+  %2 = icmp ult i64 %0, 3
+  br i1 %2, label %3, label %7
+
+3:
+  %4 = getelementptr inbounds [3 x i16], ptr @tab, i64 0, i64 %0
+  %5 = load i16, ptr %4, align 2
+  %6 = zext i16 %5 to i32
+  br label %7
+
+7:
+  %8 = phi i32 [ %6, %3 ], [ 9, %1 ]
+  ret i32 %8
+}
+''', lambda rng: (lambda a: ([("s", a)], {"ret": [300, 2, 65529][a] if a < 3 else 9, "mem": {}}))(rng.choice([0, 1, 2, 3, rng.getrandbits(64)]))))
+
 # What must be refused, each with its cause.
 REFUSED = [
     ("loop", '''
@@ -201,6 +303,34 @@ define i32 @f(i32 %0) {
 define i32 @f(i32 %0) {
   %2 = load i32, ptr @table, align 4
   ret i32 %2
+}
+'''),
+    ("global", '''
+@changes = dso_local global [2 x i32] [i32 1, i32 2], align 4
+
+define i32 @f(i64 %0) {
+  %2 = getelementptr inbounds [2 x i32], ptr @changes, i64 0, i64 %0
+  %3 = load i32, ptr %2, align 4
+  ret i32 %3
+}
+'''),
+    ("global", '''
+@tab = internal constant [2 x i32] [i32 1, i32 2], align 4
+
+define void @f(i32 %0) {
+  store i32 %0, ptr @tab, align 4
+  ret void
+}
+'''),
+    ("global:index-unbounded", '''
+@tab = internal constant [5 x i32] [i32 1, i32 2, i32 3, i32 4, i32 5], align 4
+
+define i32 @f(i32 %0) {
+  %2 = and i32 %0, 7
+  %3 = zext i32 %2 to i64
+  %4 = getelementptr inbounds [5 x i32], ptr @tab, i64 0, i64 %3
+  %5 = load i32, ptr %4, align 4
+  ret i32 %5
 }
 '''),
     ("variable-offset", '''
