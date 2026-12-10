@@ -234,6 +234,95 @@ def planted():
     print("planted: each of %d inputs changed means the function is checked again" % len(changed))
 
 
+def lane_part(waiting, modules, work, known, take, full, rows):
+    """The lane's part of a batch; rows filled in place. Returns how many passed in all."""
+    # The lane's functions: first those Kernel units certified (reused, checked again here),
+    # then the rest in bundles of LANE_BUNDLE through one LexLean project each (lane.through,
+    # Kernel units' own path: Lean's start and imports paid once a bundle, each function's
+    # planted defects as further roots of the same project), and last, one by one, any a
+    # bundle could not finish in its 40 minutes. take is honoured between bundles.
+    width = int(os.environ.get("KERNEL_JOBS") or 0) or 4
+    size = int(os.environ.get("LANE_BUNDLE") or 0) or 40
+    passed = lambda row: (row["lift"] == "lifted" and row.get("checked") == "kernel-checked"
+                          and re.fullmatch(r"\d+ compared, 0 differ", row.get("differential", "")))
+
+    def settle_row(source, symbol, bytes_, row, how):
+        nonlocal full
+        row["original_bytes"] = bytes_
+        row["lane_path"] = how
+        row.update({"source": source, "module": "vmlinux", "form": FORM})
+        rows[symbol] = row
+        full += 1 if passed(row) else 0
+        print(f"{symbol}: {row['lift']} {row.get('checked', '-')} {row.get('differential', '-')} {row['causes'] or ''} ({how})", flush=True)
+
+    def try_reuse(w):
+        _deadline.until = time.time() + FUNCTION_SECONDS
+        try:
+            return reused(modules[w[0]], w[1], os.path.join(work, w[1]), known)
+        except Exception as problem:  # reuse is only a shortcut
+            print(f"{w[1]}: reuse not possible ({problem!r:.200})", flush=True)
+            return None
+        finally:
+            _deadline.until = None
+
+    began = time.time()
+    with ThreadPoolExecutor(max_workers=width) as pool:
+        found = list(pool.map(try_reuse, waiting))
+    rest = []
+    for w, row in zip(waiting, found):
+        if row is None:
+            rest.append(w)
+        else:
+            settle_row(*w, row, "reused")
+    print(f"reused: {len(waiting) - len(rest)} of {len(waiting)} in {time.time() - began:.0f} s", flush=True)
+    for at in range(0, len(rest), size):
+        group = rest[at:at + size]
+        if full >= take:
+            for source, symbol, _ in rest[at:]:
+                # The batch has as many functions as it asked for: the rest are not put through.
+                rows[symbol] = {"symbol": symbol, "key": None, "lift": "not tried", "causes": {"the-batch-is-full": 1},
+                                "source": source, "module": "vmlinux", "form": FORM}
+            break
+        began = time.time()
+        for name in os.listdir(work):
+            if name.startswith("bundle-0"):  # through names each call's bundle bundle-0
+                (shutil.rmtree if os.path.isdir(os.path.join(work, name)) else os.remove)(os.path.join(work, name))
+        lane_rows, lifted, spent_before = {}, [], dict(lane.SPENT)
+        for source, symbol, _ in group:
+            out = os.path.join(work, symbol)
+            if os.path.isdir(out):
+                shutil.rmtree(out)
+            row = lift.lift(modules[source], symbol, out)
+            row.update({"checked": "not run", "differential": "not run", "defect": "not run", "lockstep": "not run",
+                        "source": source})
+            lane_rows[symbol] = row
+            if row["lift"] == "lifted":
+                lifted.append(symbol)
+        # The bundle, its halves and its side-by-side tests under one 40-minute limit.
+        _deadline.until = time.time() + FUNCTION_SECONDS
+        try:
+            lane.through(lane_rows, lifted, work, size, width)
+        except Exception as problem:  # a bundle that breaks sends its functions one by one
+            print(f"bundle at {at}: stopped ({problem!r:.200}); its functions one by one", flush=True)
+            for symbol in lifted:
+                lane_rows[symbol]["checked"] = "timed out: the bundle stopped"
+        finally:
+            _deadline.until = None
+        spent = {step: round(lane.SPENT.get(step, 0) - spent_before.get(step, 0)) for step in lane.SPENT}
+        print(f"bundle at {at}: {len(group)} functions, {len(lifted)} lifted, {time.time() - began:.0f} s; "
+              f"LexLean seconds by step: {spent}", flush=True)
+        again = [w for w in group if w[1] in lifted and str(lane_rows[w[1]].get("checked", "")).startswith("timed out")]
+        for w in group:
+            if w not in again:
+                settle_row(*w, lane_rows[w[1]], "bundle")
+        if again:
+            print(f"bundle at {at}: {len(again)} over its limit, now one by one", flush=True)
+            with ThreadPoolExecutor(max_workers=width) as pool:
+                for w, row in zip(again, pool.map(lambda w: lane_one_within(modules[w[0]], w[1], os.path.join(work, w[1]), known), again)):
+                    settle_row(*w, row, "alone")
+    return full
+
+
 def lane_one_within(module, symbol, out, known):
     """lane.one under the function's deadline; a function that ran out says so in its causes."""
     _deadline.until = time.time() + FUNCTION_SECONDS
@@ -795,8 +884,10 @@ def lane_translated(work, symbol, defect=None):
     project = os.path.join(work, symbol, "project")
     snapshot = os.path.join(work, symbol, "snapshot.json")
     if not os.path.isfile(snapshot):
+        began = time.time()
         with open(snapshot, "wb") as handle:
             handle.write(subprocess.run(["lexlean", "snapshot"], cwd=project, stdout=subprocess.PIPE, check=True).stdout)
+        print(f"{symbol}: lexlean snapshot {time.time() - began:.1f} s", flush=True)
     with open(snapshot, encoding="utf-8") as handle:
         text, address = translate.module(json.load(handle), "root", defect)
     path = os.path.join(work, symbol, "translated_model.rs" if defect is None else "translated_defect.rs")
@@ -1134,27 +1225,7 @@ def batch(queue, name, tree, work, register):
                 row.update({"source": source, "module": "vmlinux", "form": FORM})
                 rows[symbol] = row
                 print(f"{symbol}: {row['lift']} {row.get('checked', '-')} {row.get('differential', '-')} {row['causes'] or ''}", flush=True)
-        # The lane's functions, KERNEL_JOBS at a time, in waves, so a batch that asks for fewer
-        # (take) stops near where it asked; each under its own 40-minute limit.
-        width = int(os.environ.get("KERNEL_JOBS") or 0) or 4
-        with ThreadPoolExecutor(max_workers=width) as pool:
-            for start in range(0, len(waiting), width):
-                wave = waiting[start:start + width]
-                if full >= take:
-                    for source, symbol, _ in waiting[start:]:
-                        # The batch has as many functions as it asked for: the rest are not put through.
-                        rows[symbol] = {"symbol": symbol, "key": None, "lift": "not tried", "causes": {"the-batch-is-full": 1},
-                                        "source": source, "module": "vmlinux", "form": FORM}
-                    break
-                done = list(pool.map(lambda w: lane_one_within(modules[w[0]], w[1], os.path.join(work, w[1]), known), wave))
-                for (source, symbol, size), row in zip(wave, done):
-                    row["original_bytes"] = size
-                    row.update({"source": source, "module": "vmlinux", "form": FORM})
-                    rows[symbol] = row
-                    passed = (row["lift"] == "lifted" and row.get("checked") == "kernel-checked"
-                              and re.fullmatch(r"\d+ compared, 0 differ", row.get("differential", "")))
-                    full += 1 if passed else 0
-                    print(f"{symbol}: {row['lift']} {row.get('checked', '-')} {row.get('differential', '-')} {row['causes'] or ''}", flush=True)
+        full = lane_part(waiting, modules, work, known, take, full, rows)
         rows = {symbol: rows[symbol] for _, symbol in functions if symbol in rows}
         good = [(source, symbol) for source, symbol in functions
                 if rows[symbol]["lift"] == "lifted" and rows[symbol].get("checked") == "kernel-checked"
