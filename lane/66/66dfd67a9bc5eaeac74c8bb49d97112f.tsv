@@ -1,0 +1,1 @@
+66dfd67a9bc5eaeac74c8bb49d97112f	fc6b26a6e285e26afa3fa4ec62f8b3369cf53b57c4a799d00a28817c274e8e05	a7cdfa643adf674841b4bfc1db6740a1	v0.4.6	vsock_loopback_stream_allow	net/vmw_vsock/vsock_loopback.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	39	2	1	47.6	48634858581	sampled

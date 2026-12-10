@@ -1,0 +1,1 @@
+27e573f1b9871a494dbd857203647950	88569c4bb27b800b7b9a196d4e89ee7f098d879c524f06802e77637fdc6ea793	a7cdfa643adf674841b4bfc1db6740a1	v0.4.6	acpi_ev_is_notify_object	drivers/acpi/acpica/evmisc.c	kernel-checked	200000 compared, 0 differ	caught: 772 of 200000 differ	823	0	38	3	2	35.5	48634858581	sampled

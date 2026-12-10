@@ -1,0 +1,1 @@
+32ea9192be73d96b32eab7ff72684296	058b45a53ea208f4a84c0fa16d99ca0db687f27e0261768c81ebc42b4d3a80d9	a7cdfa643adf674841b4bfc1db6740a1	v0.4.6	bad_inode_rename2	fs/bad_inode.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	38	2	5	55.3	48634858581	sampled

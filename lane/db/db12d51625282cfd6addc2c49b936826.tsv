@@ -1,0 +1,1 @@
+db12d51625282cfd6addc2c49b936826	254231ee5d9450df7e907340ae555428a721e2d4fa53b0308469c636d9a81731	a7cdfa643adf674841b4bfc1db6740a1	v0.4.6	bad_inode_atomic_open	fs/bad_inode.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	39	2	3	37.3	48634858581	sampled

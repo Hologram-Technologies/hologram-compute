@@ -1,0 +1,1 @@
+2653dacf7e81413aac388c53ca109d30	d834973471235f1dc2e0af59768da431c03a0d946cb57b2dd01ccb63ae259114	a7cdfa643adf674841b4bfc1db6740a1	v0.4.6	fs_ftype_to_dtype	fs/fs_dirent.c	kernel-checked	200000 compared, 0 differ	caught: 33 of 200000 differ	725	0	38	2	0	49.6	48634858581	sampled

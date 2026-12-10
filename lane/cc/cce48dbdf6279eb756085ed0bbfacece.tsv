@@ -1,0 +1,1 @@
+cce48dbdf6279eb756085ed0bbfacece	a655aa08b918a68e21bdd4c37fddca7eac8079ae465e07f757c17804fbd6f8bd	a7cdfa643adf674841b4bfc1db6740a1	v0.4.6	ethtool_cmis_get_max_lpl_size	net/ethtool/cmis_cdb.c	kernel-checked	256 compared, 0 differ	caught: 248 of 256 differ	709	0	38	2	0	308.1	48634858581	every

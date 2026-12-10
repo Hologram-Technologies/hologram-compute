@@ -1,0 +1,1 @@
+6fcc8968ec604fb17becebf3a4986130	540f2ec124d33532ee2f199648ea0718183d7711df9bbfb7fa08479ef92c91e0	a7cdfa643adf674841b4bfc1db6740a1	v0.4.6	acpi_ut_valid_name_char	drivers/acpi/acpica/utascii.c	kernel-checked	200000 compared, 0 differ	caught: 171029 of 200000 differ	756	0	39	2	0	55.5	48634858581	sampled

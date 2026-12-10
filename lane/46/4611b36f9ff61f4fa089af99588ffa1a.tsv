@@ -1,0 +1,1 @@
+4611b36f9ff61f4fa089af99588ffa1a	1570356be11fe38827d16997befa868baa70ef54cb8d88ea1eb9efe17b6b92aa	a7cdfa643adf674841b4bfc1db6740a1	v0.4.6	bad_inode_getattr	fs/bad_inode.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	39	2	3	36.8	48634858581	sampled

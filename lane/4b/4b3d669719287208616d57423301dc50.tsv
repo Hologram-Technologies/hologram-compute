@@ -1,0 +1,1 @@
+4b3d669719287208616d57423301dc50	c4e819ddbe64ba0f1ce6b3704b217856da8f6b2165aac47bd5ab6ca3687fea21	a7cdfa643adf674841b4bfc1db6740a1	v0.4.6	bad_inode_permission	fs/bad_inode.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	38	2	2	49.6	48634858581	sampled

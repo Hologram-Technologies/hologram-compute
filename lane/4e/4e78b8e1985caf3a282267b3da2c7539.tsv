@@ -1,0 +1,1 @@
+4e78b8e1985caf3a282267b3da2c7539	9ef4e2061907d151804ede42f7e16e84d9ae98e15d03eb9b775cd943327b5459	a7cdfa643adf674841b4bfc1db6740a1	v0.4.6	bool_x86_init_noop	arch/x86/kernel/x86_init.c	kernel-checked	1 compared, 0 differ	caught: 1 of 1 differ	640	0	37	2	0	37.1	48634858581	every

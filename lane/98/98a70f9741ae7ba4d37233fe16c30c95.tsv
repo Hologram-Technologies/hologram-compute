@@ -1,0 +1,1 @@
+98a70f9741ae7ba4d37233fe16c30c95	2e6deaecf917c1c582eba122d6f7750cf3e330994d615733be7b22ccb8c080d4	a7cdfa643adf674841b4bfc1db6740a1	v0.4.6	vsock_loopback_msgzerocopy_allow	net/vmw_vsock/vsock_loopback.c	kernel-checked	1 compared, 0 differ	caught: 1 of 1 differ	640	0	37	2	0	37.2	48634858581	every

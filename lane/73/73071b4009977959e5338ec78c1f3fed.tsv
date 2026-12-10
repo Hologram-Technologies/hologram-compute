@@ -1,0 +1,1 @@
+73071b4009977959e5338ec78c1f3fed	7955b64eb77b63e27744d801b9652c9425cf354b89aeb9d527e2dd384fbcefcb	a7cdfa643adf674841b4bfc1db6740a1	v0.4.6	bad_inode_create	fs/bad_inode.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	38	2	3	47.6	48634858581	sampled

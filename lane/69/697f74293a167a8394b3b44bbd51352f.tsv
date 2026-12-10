@@ -1,0 +1,1 @@
+697f74293a167a8394b3b44bbd51352f	b3e20f78f7d29c6b957cc7ea0345d38afdee5d4c5dcef5b05f8729e579a7e005	a7cdfa643adf674841b4bfc1db6740a1	v0.4.6	bad_inode_mknod	fs/bad_inode.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	39	2	3	53.3	48634858581	sampled

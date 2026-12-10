@@ -1,0 +1,1 @@
+5cfbcf3c12ed5ed9c1e8bad10b01ae04	0f0faf6a26b22fa7de03a3bf99ab3251a0720b3a901ae28db33c1aeb7f8e5d4b	a7cdfa643adf674841b4bfc1db6740a1	v0.4.6	ethtool_cmis_cdb_check_completion_flag	net/ethtool/cmis_cdb.c	kernel-checked	200000 compared, 0 differ	caught: 97985 of 200000 differ	669	0	39	4	3	47.7	48634858581	sampled

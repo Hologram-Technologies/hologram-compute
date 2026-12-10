@@ -1,0 +1,1 @@
+32bc12ddd5119f264152715d5005c94c	f2ab873d1af65f516ed3b4406e090e760eb781787c24bdec34a0bf093c5b6be5	a7cdfa643adf674841b4bfc1db6740a1	v0.4.6	prandom_u32_state	lib/random32.c	kernel-checked	200000 compared, 0 differ	caught: 199992 of 200000 differ	800	0	47	10	9	47.6	48634858581	sampled

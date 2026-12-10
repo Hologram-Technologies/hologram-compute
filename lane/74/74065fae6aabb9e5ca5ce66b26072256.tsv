@@ -1,0 +1,1 @@
+74065fae6aabb9e5ca5ce66b26072256	4f7ab2e4d067953539514907f465a10f385503cde3f6464307dd0f0eb35410bf	a7cdfa643adf674841b4bfc1db6740a1	v0.4.6	serial8250_rx_dma	drivers/tty/serial/8250/8250_port.c	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	640	0	37	2	1	35.5	48634858581	sampled
