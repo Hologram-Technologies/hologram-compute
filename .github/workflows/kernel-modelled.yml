@@ -48,6 +48,8 @@ env:
   LEAN_TOOLCHAIN: "leanprover/lean4:v4.32.2"
   # The projected lane's direct step (vv/kernel/lift/direct.py and its list of ten), read at this commit.
   LANE_COMMIT: 3a34f9baf395bda6d18b29a6dfa670b35288796a
+  # The translator (model to Rust), for its list of the eight memory definitions only.
+  TRANSLATOR_COMMIT: f610689bdd8504c73e009f9a15fda12fd738fa5a
 
 jobs:
   configuration:
@@ -280,6 +282,18 @@ jobs:
           status=0
           python3 -W ignore kinds.py "$RUNNER_TEMP/kinds" > "$RUNNER_TEMP/kinds.md" || status=$?
           cat "$RUNNER_TEMP/kinds.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/checkout@v6
+        with:
+          path: translator
+          ref: ${{ env.TRANSLATOR_COMMIT }}
+          sparse-checkout: vv/kernel/translate
+      - name: The prelude's eight memory definitions are the translator's, by content address
+        run: |
+          set -eu
+          status=0
+          python3 -W ignore repo/vv/kernel/modelled-lift/eight.py "$RUNNER_TEMP/eight" translator/vv/kernel/translate > "$RUNNER_TEMP/eight.md" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/eight.md" | tee -a "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: The same through compiled Lean, with planted defects
         run: |

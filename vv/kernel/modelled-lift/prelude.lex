@@ -235,12 +235,228 @@ definition{
 }
 
 definition{
+  name: byteOf,
+  parameters: [value : UInt64, step : UInt64],
+  result: UInt8,
+  body: (match (prim checked_multiply step (8 : UInt64) : (Option UInt64))
+    | Option.none => (0 : UInt8)
+    | Option.some bits => (match (prim checked_convert bits : (Option UInt32))
+      | Option.none => (0 : UInt8)
+      | Option.some shift => (match (prim shift_right value shift : (Option UInt64))
+        | Option.none => (0 : UInt8)
+        | Option.some moved => (match (prim checked_convert (prim bit_and moved (255 : UInt64) : UInt64) : (Option UInt8))
+          | Option.none => (0 : UInt8)
+          | Option.some byte => byte)))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: placed,
+  parameters: [byte : UInt8, step : UInt64],
+  result: UInt64,
+  body: (match (prim checked_convert byte : (Option UInt64))
+    | Option.none => (0 : UInt64)
+    | Option.some wide => (match (prim checked_multiply step (8 : UInt64) : (Option UInt64))
+      | Option.none => (0 : UInt64)
+      | Option.some bits => (match (prim checked_convert bits : (Option UInt32))
+        | Option.none => (0 : UInt64)
+        | Option.some shift => (match (prim shift_left wide shift : (Option UInt64))
+          | Option.none => (0 : UInt64)
+          | Option.some moved => moved)))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: loadBytes,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64, step : UInt64, fuel : Nat, total : UInt64],
+  result: (Option UInt64),
+  body: (match fuel
+    | Nat.zero => (ctor Option.some [UInt64] total)
+    | Nat.succ rest => (match (prim checked_add address step : (Option UInt64))
+    | Option.none => (ctor Option.none [UInt64])
+    | Option.some place => (match (prim map_lookup memory place : (Option UInt8))
+    | Option.none => (ctor Option.none [UInt64])
+    | Option.some byte => (match (prim checked_add step (1 : UInt64) : (Option UInt64))
+    | Option.none => (ctor Option.none [UInt64])
+    | Option.some next => (loadBytes memory address next rest (prim bit_or total (placed byte step) : UInt64)))))),
+  axioms: [Quot.sound, propext],
+  recursive_argument: fuel
+}
+
+definition{
+  name: storeBytes,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64, value : UInt64, step : UInt64, fuel : Nat],
+  result: (Option (Map UInt64 UInt8)),
+  body: (match fuel
+    | Nat.zero => (ctor Option.some [(Map UInt64 UInt8)] memory)
+    | Nat.succ rest => (match (prim checked_add address step : (Option UInt64))
+    | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+    | Option.some place => (match (prim checked_add step (1 : UInt64) : (Option UInt64))
+    | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+    | Option.some next => (storeBytes (prim map_insert memory place (byteOf value step) : (Map UInt64 UInt8)) address value next rest)))),
+  axioms: [Quot.sound, propext],
+  recursive_argument: fuel
+}
+
+definition{
+  name: load8,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64],
+  result: (Option UInt8),
+  body: (match (loadBytes memory address (0 : UInt64) 1 (0 : UInt64))
+    | Option.none => (ctor Option.none [UInt8])
+    | Option.some word => (prim checked_convert word : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: load16,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64],
+  result: (Option UInt16),
+  body: (match (loadBytes memory address (0 : UInt64) 2 (0 : UInt64))
+    | Option.none => (ctor Option.none [UInt16])
+    | Option.some word => (prim checked_convert word : (Option UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: load32,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64],
+  result: (Option UInt32),
+  body: (match (loadBytes memory address (0 : UInt64) 4 (0 : UInt64))
+    | Option.none => (ctor Option.none [UInt32])
+    | Option.some word => (prim checked_convert word : (Option UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: load64,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64],
+  result: (Option UInt64),
+  body: (loadBytes memory address (0 : UInt64) 8 (0 : UInt64)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: store8,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64, value : UInt8],
+  result: (Option (Map UInt64 UInt8)),
+  body: (match (prim checked_convert value : (Option UInt64))
+    | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+    | Option.some wide => (storeBytes memory address wide (0 : UInt64) 1)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: store16,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64, value : UInt16],
+  result: (Option (Map UInt64 UInt8)),
+  body: (match (prim checked_convert value : (Option UInt64))
+    | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+    | Option.some wide => (storeBytes memory address wide (0 : UInt64) 2)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: store32,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64, value : UInt32],
+  result: (Option (Map UInt64 UInt8)),
+  body: (match (prim checked_convert value : (Option UInt64))
+    | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+    | Option.some wide => (storeBytes memory address wide (0 : UInt64) 4)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: store64,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64, value : UInt64],
+  result: (Option (Map UInt64 UInt8)),
+  body: (storeBytes memory address value (0 : UInt64) 8),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: kLoad1,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64],
+  result: (Option UInt64),
+  body: (match (load8 memory address)
+    | Option.none => (ctor Option.none [UInt64])
+    | Option.some word => (prim checked_convert word : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: kStore1,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64, value : UInt64],
+  result: (Option (Map UInt64 UInt8)),
+  body: (match (prim checked_convert (prim bit_and value (255 : UInt64) : UInt64) : (Option UInt8))
+    | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+    | Option.some narrow => (store8 memory address narrow)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: kLoad2,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64],
+  result: (Option UInt64),
+  body: (match (load16 memory address)
+    | Option.none => (ctor Option.none [UInt64])
+    | Option.some word => (prim checked_convert word : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: kStore2,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64, value : UInt64],
+  result: (Option (Map UInt64 UInt8)),
+  body: (match (prim checked_convert (prim bit_and value (65535 : UInt64) : UInt64) : (Option UInt16))
+    | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+    | Option.some narrow => (store16 memory address narrow)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: kLoad4,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64],
+  result: (Option UInt64),
+  body: (match (load32 memory address)
+    | Option.none => (ctor Option.none [UInt64])
+    | Option.some word => (prim checked_convert word : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: kStore4,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64, value : UInt64],
+  result: (Option (Map UInt64 UInt8)),
+  body: (match (prim checked_convert (prim bit_and value (4294967295 : UInt64) : UInt64) : (Option UInt32))
+    | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+    | Option.some narrow => (store32 memory address narrow)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: kLoad8,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64],
+  result: (Option UInt64),
+  body: (load64 memory address),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: kStore8,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64, value : UInt64],
+  result: (Option (Map UInt64 UInt8)),
+  body: (store64 memory address value),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
   name: kLoadLoop,
   parameters: [memory : (Map UInt64 UInt8), address : UInt64, place : UInt64, count : Nat, total : UInt64],
   result: (Option UInt64),
   body: (match count
     | Nat.zero => (ctor Option.some [UInt64] total)
-    | Nat.succ rest => (match (prim map_lookup memory (kAdd address place) : (Option UInt8))
+    | Nat.succ rest => (match (load8 memory (kAdd address place))
       | Option.none => (ctor Option.none [UInt64])
       | Option.some byte => (kLoadLoop memory address (kAdd place (1 : UInt64)) rest (prim bit_or total (kShl (kWide byte) (kTimes place (8 : UInt64))) : UInt64)))),
   axioms: [Quot.sound, propext],
@@ -258,10 +474,12 @@ definition{
 definition{
   name: kStore,
   parameters: [memory : (Map UInt64 UInt8), address : UInt64, value : UInt64, count : Nat],
-  result: (Map UInt64 UInt8),
+  result: (Option (Map UInt64 UInt8)),
   body: (match count
-    | Nat.zero => memory
-    | Nat.succ rest => (kStore (prim map_insert memory address (kByte value) : (Map UInt64 UInt8)) (kAdd address (1 : UInt64)) (kShr value (8 : UInt64)) rest)),
+    | Nat.zero => (ctor Option.some [(Map UInt64 UInt8)] memory)
+    | Nat.succ rest => (match (store8 memory address (kByte value))
+      | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+      | Option.some next => (kStore next (kAdd address (1 : UInt64)) (kShr value (8 : UInt64)) rest))),
   axioms: [Quot.sound, propext],
   recursive_argument: count
 }
@@ -272,9 +490,11 @@ definition{
   result: (Option (Map UInt64 UInt8)),
   body: (match count
     | Nat.zero => (ctor Option.some [(Map UInt64 UInt8)] memory)
-    | Nat.succ rest => (match (prim map_lookup source origin : (Option UInt8))
+    | Nat.succ rest => (match (load8 source origin)
       | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
-      | Option.some byte => (kCopy (prim map_insert memory target byte : (Map UInt64 UInt8)) source (kAdd target (1 : UInt64)) (kAdd origin (1 : UInt64)) rest))),
+      | Option.some byte => (match (store8 memory target byte)
+        | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+        | Option.some next => (kCopy next source (kAdd target (1 : UInt64)) (kAdd origin (1 : UInt64)) rest)))),
   axioms: [Quot.sound, propext],
   recursive_argument: count
 }
@@ -282,10 +502,12 @@ definition{
 definition{
   name: kFill,
   parameters: [memory : (Map UInt64 UInt8), target : UInt64, byte : UInt8, count : Nat],
-  result: (Map UInt64 UInt8),
+  result: (Option (Map UInt64 UInt8)),
   body: (match count
-    | Nat.zero => memory
-    | Nat.succ rest => (kFill (prim map_insert memory target byte : (Map UInt64 UInt8)) (kAdd target (1 : UInt64)) byte rest)),
+    | Nat.zero => (ctor Option.some [(Map UInt64 UInt8)] memory)
+    | Nat.succ rest => (match (store8 memory target byte)
+      | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+      | Option.some next => (kFill next (kAdd target (1 : UInt64)) byte rest))),
   axioms: [Quot.sound, propext],
   recursive_argument: count
 }

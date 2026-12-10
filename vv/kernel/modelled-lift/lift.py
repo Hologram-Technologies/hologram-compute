@@ -52,6 +52,8 @@ ALL = (1 << 64) - 1
 MEMORY = "(Map UInt64 UInt8)"
 CALLBACKS = "(Map UInt64 (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) UInt64)))))))"
 NONE = "(ctor Option.none [Ran])"
+# Byte counts that go straight to the eight load and store definitions carried in the prelude.
+SIZES = (1, 2, 4, 8)
 TRAPPED = "(ctor Option.some [Ran] (ctor Ran.trapped))"
 DATA_BASE = 0x100000000000
 STACK_BASE = 0x200000000000
@@ -933,7 +935,7 @@ class Function:
             where, value = self.operand(cur)
             count = self.layout.store(kind)
             loaded = self.fresh("w") if width % 8 else target
-            text = self.maybe(loaded, f"(kLoad {self.memory} {self.term(value, where)} {count})")
+            text = self.maybe(loaded, f"(kLoad{count} {self.memory} {self.term(value, where)})" if count in SIZES else f"(kLoad {self.memory} {self.term(value, where)} {count})")
             if width % 8:
                 text += self.let(target, self.cut(loaded, width))
             return text
@@ -946,7 +948,9 @@ class Function:
             cur.expect(",")
             where, place = self.operand(cur)
             new = self.fresh("m")
-            text = f"(let {new} : {MEMORY} := (kStore {self.memory} {self.term(place, where)} {stored} {self.layout.store(kind)}); "
+            count = self.layout.store(kind)
+            text = self.maybe(new, f"(kStore{count} {self.memory} {self.term(place, where)} {stored})" if count in SIZES
+                              else f"(kStore {self.memory} {self.term(place, where)} {stored} {count})")
             self.memory = new
             return text
         if word == "getelementptr":
@@ -1153,7 +1157,7 @@ class Function:
             new = self.fresh("m")
             if stem == "memset":
                 byte = f"(kByte {terms[1]})"
-                text = f"(let {new} : {MEMORY} := (kFill {self.memory} {terms[0]} {byte} {count}); "
+                text = self.maybe(new, f"(kFill {self.memory} {terms[0]} {byte} {count})")
             else:
                 text = f"(match (kCopy {self.memory} {self.memory} {terms[0]} {terms[1]} {count}) | Option.none => {NONE} | Option.some {new} => "
             self.memory = new
@@ -1236,15 +1240,23 @@ class Function:
             for at in range(0, len(content), 8):
                 piece = content[at:at + 8]
                 stores.append((spot + at, int.from_bytes(piece, "little"), len(piece)))
-        placed = "memory"
+        # constant data is written through the same stores as the code's own, so a store that
+        # cannot be made is no claim, here as there
+        placed, opening, closing = "memory", "", ""
         for at in range(0, len(stores), 64):
             name = f"{self.name}_d{at // 64}"
-            body = "memory"
-            for spot, number, count in stores[at:at + 64]:
-                body = f"(kStore {body} {lit(spot)} {lit(number)} {count})"
-            definitions.append("definition{" + NL + f"  name: {name}," + NL + f"  parameters: [memory : {MEMORY}]," + NL + f"  result: {MEMORY}," + NL
+            body, held, shut = "", "memory", ""
+            for step, (spot, number, count) in enumerate(stores[at:at + 64]):
+                store = f"(kStore{count} {held} {lit(spot)} {lit(number)})" if count in SIZES else f"(kStore {held} {lit(spot)} {lit(number)} {count})"
+                held = f"c{step}"
+                body += f"(match {store} | Option.none => (ctor Option.none [{MEMORY}]) | Option.some {held} => "
+                shut += ")"
+            body += f"(ctor Option.some [{MEMORY}] {held})" + shut
+            definitions.append("definition{" + NL + f"  name: {name}," + NL + f"  parameters: [memory : {MEMORY}]," + NL + f"  result: (Option {MEMORY})," + NL
                                + f"  body: {body}," + NL + "  axioms: [Quot.sound, propext]" + NL + "}" + NL)
-            placed = f"({name} {placed})"
+            opening += f"(match ({name} {placed}) | Option.none => {NONE} | Option.some p{at // 64} => "
+            placed = f"p{at // 64}"
+            closing += ")"
         registers = [f"r{at} : UInt64" for at in range(len(self.arguments))]
         passed = []
         for at, (name, kind) in enumerate(self.arguments):
@@ -1253,7 +1265,7 @@ class Function:
         terms = "".join(" " + term for _, term in sorted(passed))
         parameters = [f"memory : {MEMORY}", f"callbacks : {CALLBACKS}", "fuel : Nat"] + registers
         definitions.append("definition{" + NL + f"  name: {self.name}," + NL + f"  parameters: [{', '.join(parameters)}]," + NL + "  result: (Option Ran)," + NL
-                           + f"  body: ({self.block_name(self.entry)} {placed} callbacks fuel{terms})," + NL + "  axioms: [Quot.sound, propext]" + NL + "}" + NL)
+                           + f"  body: {opening}({self.block_name(self.entry)} {placed} callbacks fuel{terms}){closing}," + NL + "  axioms: [Quot.sound, propext]" + NL + "}" + NL)
         return {
             "symbol": self.symbol,
             "name": self.name,
