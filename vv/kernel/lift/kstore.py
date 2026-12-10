@@ -4,6 +4,12 @@ key: the κ of compact JSON naming the step, its tool and the κ of every input;
 by its own κ and recorded in memo/<key>. A step whose memo is there, with its outputs, is not done
 again.
 
+What may be kept: inputs a run then checks for itself (a unit's intermediate code, a built
+tree), never a verdict. Every read computes the bytes' κ again and refuses a mismatch, so a
+changed object is caught; a memo that points at a wrong but self-consistent object is not, which
+is why no verdict is taken from the store and why only the kernel track's own workflows on the
+owner's runner write memos.
+
 Off unless KAPPA_BIN (the built `kappa`) and KAPPA_ROOT (the store's folder) are both set: on the
 owner's machine the store is /__w/_kappa and outlives the job; nothing in it leaves that machine.
 Every call that fails is a miss, never an error: the store only saves time."""

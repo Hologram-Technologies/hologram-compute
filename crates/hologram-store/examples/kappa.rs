@@ -5,7 +5,8 @@
 //! ```text
 //! kappa of FILE                    the κ of a file's bytes, nothing stored
 //! kappa put ROOT FILE              store a file; prints its κ
-//! kappa get ROOT κ OUT             write a stored κ's bytes to OUT; exit 1 if absent
+//! kappa get ROOT κ OUT             write a stored κ's bytes to OUT, their κ computed again;
+//!                                  exit 1 if absent, 3 if the bytes are not that κ
 //! kappa memo ROOT STEP ROLE=κ ...  the step whose key is STEP gave these stored outputs
 //! kappa recall ROOT STEP          the step's outputs, `{"outputs":{...}}`; exit 1 if none, or if
 //!                                 any output is not stored
@@ -71,13 +72,22 @@ fn main() {
                 exit(2)
             }
         },
-        ["get", root, k, out] => match store(root).get(&label(k)) {
-            Ok(Some(bytes)) => std::fs::write(out, &bytes[..]).unwrap_or_else(|e| {
-                eprintln!("kappa: {out}: {e}");
-                exit(2)
-            }),
-            _ => exit(1),
-        },
+        ["get", root, k, out] => {
+            let k = label(k);
+            match store(root).get(&k) {
+                // The store outlives the job: a name alone is not trusted. The bytes' own κ is
+                // computed again, and a blob that is not what its name says is refused.
+                Ok(Some(bytes)) if address_bytes(&bytes).as_str() == k.as_str() => std::fs::write(out, &bytes[..]).unwrap_or_else(|e| {
+                    eprintln!("kappa: {out}: {e}");
+                    exit(2)
+                }),
+                Ok(Some(_)) => {
+                    eprintln!("kappa: get: the blob named {} is not those bytes; refused", k.as_str());
+                    exit(3)
+                }
+                _ => exit(1),
+            }
+        }
         ["memo", root, step, outputs @ ..] => {
             let step = label(step);
             let st = store(root);
