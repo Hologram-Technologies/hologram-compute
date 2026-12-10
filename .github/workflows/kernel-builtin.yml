@@ -228,6 +228,16 @@ jobs:
           path: linux
           key: ${{ needs.base.outputs.tree_key }}
           fail-on-cache-miss: true
+      # The files of functions Kernel units certified on GitHub's runners: a κ store of the same
+      # layout, saved by their run as kernel-certified-files-b-b2-<run id> at this exact path (the
+      # path is part of the cache's version). Absent until a run certifies one; then every
+      # function goes through the lane.
+      - uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: /tmp/kernel-certified
+          key: kernel-certified-files-b-none
+          restore-keys: kernel-certified-files-b-
       # The cache holds only what the build made; the source comes back by commit. tree-get joins
       # it itself, so this runs only after GitHub's cache.
       - name: The kernel's source by commit, under what the build made
@@ -259,7 +269,7 @@ jobs:
             export CERTIFIED_ROWS="$PWD/work/certified-rows"
           fi
           # Restored stores of the same layout, from GitHub's cache, when Kernel units save them there.
-          export CERTIFIED_STORES="${CERTIFIED_STORES:-}"
+          if [ -d /tmp/kernel-certified/memo ]; then export CERTIFIED_STORES=/tmp/kernel-certified; fi
           df -h . | tail -1
           python3 repo/vv/kernel/kit/builtin.py batch repo/vv/kernel/builtin/queue.toml "${{ matrix.batch }}" linux work repo/vv/kernel/lift/register.tsv
           # Content addresses of what was linked: the kernel before, and each kernel made here.
