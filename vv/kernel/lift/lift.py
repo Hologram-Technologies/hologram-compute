@@ -1613,7 +1613,9 @@ def axioms(model_path, said_path):
 
 
 def mutate(model_path, which):
-    """A planted defect: one constant of one stage of the model changed by one bit."""
+    """A planted defect: one constant of one stage of the model changed by one bit; with no
+    constant, one bit operation made another; with neither, one definition's result with its
+    lowest bit flipped. Which one is fixed by `which`, so the same model gets the same defect."""
     with open(model_path, encoding="utf-8") as handle:
         text = handle.read()
     spots = []
@@ -1627,8 +1629,18 @@ def mutate(model_path, which):
             for op in re.finditer(r"prim (bit_xor|bit_and|bit_or) ", found.group(2)):
                 spots.append((found.start(2) + op.start(1), found.start(2) + op.end(1), found.group(1)))
         if not spots:
-            print("no constant to change")
-            return 3
+            # No constant and no bit operation (a function that passes a value through): one
+            # definition's result gets its lowest bit flipped, (prim bit_xor BODY 1).
+            bodies = [(found.start(2), found.end(2), found.group(1)) for found in
+                      re.finditer(r"  name: (\w+),\n.*?\n  result: UInt64,\n  body: (.*?),\n  axioms", text, re.S)]
+            if not bodies:
+                print("no constant to change")
+                return 3
+            start, end, stage = bodies[which % len(bodies)]
+            with open(model_path, "w", encoding="utf-8", newline=NL) as handle:
+                handle.write(text[:start] + "(prim bit_xor %s (1 : UInt64) : UInt64)" % text[start:end] + text[end:])
+            print(f"the planted defect: in {stage}, the result's lowest bit flipped (definition {which % len(bodies)} of {len(bodies)})")
+            return 0
         start, end, stage = spots[which % len(spots)]
         with open(model_path, "w", encoding="utf-8", newline=NL) as handle:
             handle.write(text[:start] + swaps[text[start:end]] + text[end:])
