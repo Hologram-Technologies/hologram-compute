@@ -11,7 +11,8 @@ Layout under the root (the format agreed by Kernel units, the translator and thi
 A step's key is the BLAKE3 of compact JSON with sorted keys and no spaces:
 {"inputs":{role: κ, ...},"spec":"hologram/kernel-step/1","step":NAME,"tool":"name@version"}.
 A memo is trusted only when every output blob is present and matches its κ; otherwise the work
-is done again. The root is KAPPA_STORE when set (the local runner's /__w/_kappa), else none.
+is done again. The root is KAPPA_ROOT (or KAPPA_STORE) when set: the local runner's /__w/_kappa, else none.
+With KAPPA_BIN set, every read and write goes through hologram-store's `kappa` program.
 
 As a program, for a job's shell steps:
     kstore.py kappa FILE                          print FILE's κ
@@ -25,7 +26,14 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = os.environ.get("KAPPA_STORE") or ""
+ROOT = os.environ.get("KAPPA_ROOT") or os.environ.get("KAPPA_STORE") or ""
+# the one writer the lanes agreed: hologram-store's `kappa` example, set up by
+# vv/kernel/lift/kappa.sh setup into KAPPA_BIN; this file's own writer is for tests without it
+BIN = os.environ.get("KAPPA_BIN") or ""
+
+
+def _run(*args, data=None):
+    return subprocess.run([BIN, *args], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 SPEC = "hologram/kernel-step/1"
 
 
@@ -67,6 +75,16 @@ def step_key(step, inputs, tool):
 
 
 def blob_put(data):
+    if BIN and ROOT:
+        with tempfile.NamedTemporaryFile(delete=False) as out:
+            out.write(data)
+        try:
+            done = _run("put", ROOT, out.name)
+        finally:
+            os.unlink(out.name)
+        if done.returncode:
+            raise SystemExit("kappa put failed")
+        return done.stdout.decode().strip()
     label = kappa(data)
     if ROOT:
         _place(_file("blobs", label), data)
@@ -74,6 +92,15 @@ def blob_put(data):
 
 
 def blob_get(label):
+    if BIN and ROOT:
+        with tempfile.NamedTemporaryFile(delete=False) as out:
+            pass
+        try:
+            if _run("get", ROOT, label, out.name).returncode:
+                return None
+            return open(out.name, "rb").read()
+        finally:
+            os.unlink(out.name)
     path = _file("blobs", label)
     if not ROOT or not os.path.exists(path):
         return None
@@ -83,12 +110,20 @@ def blob_get(label):
 
 def memo_get(key):
     """{role: bytes} for a step done before, or None."""
-    if not ROOT or not os.path.exists(_file("memo", key)):
+    if not ROOT:
         return None
-    try:
-        outputs = json.load(open(_file("memo", key), encoding="utf-8"))["outputs"]
-    except (ValueError, KeyError):
+    if BIN:
+        done = _run("recall", ROOT, key)
+        if done.returncode:
+            return None
+        outputs = json.loads(done.stdout)["outputs"]
+    elif not os.path.exists(_file("memo", key)):
         return None
+    else:
+        try:
+            outputs = json.load(open(_file("memo", key), encoding="utf-8"))["outputs"]
+        except (ValueError, KeyError):
+            return None
     found = {role: blob_get(label) for role, label in outputs.items()}
     return None if any(data is None for data in found.values()) else found
 
@@ -98,6 +133,10 @@ def memo_put(key, outputs):
     if not ROOT:
         return None
     labels = {role: blob_put(data) for role, data in outputs.items()}
+    if BIN:
+        if _run("memo", ROOT, key, *(f"{role}={label}" for role, label in sorted(labels.items()))).returncode:
+            raise SystemExit("kappa memo failed")
+        return labels
     _place(_file("memo", key), compact({"outputs": labels}))
     return labels
 
