@@ -1,0 +1,327 @@
+\begin{lexlean}{Standin}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{standin.titles@1.0.0}
+\title{Stand-in functions}
+\begin{semanticmodule}
+definition{
+  name: byteOf,
+  parameters: [value : UInt64, step : UInt64],
+  result: UInt8,
+  body: (match (prim checked_multiply step (8 : UInt64) : (Option UInt64))
+    | Option.none => (0 : UInt8)
+    | Option.some bits => (match (prim checked_convert bits : (Option UInt32))
+      | Option.none => (0 : UInt8)
+      | Option.some shift => (match (prim shift_right value shift : (Option UInt64))
+        | Option.none => (0 : UInt8)
+        | Option.some moved => (match (prim checked_convert (prim bit_and moved (255 : UInt64) : UInt64) : (Option UInt8))
+          | Option.none => (0 : UInt8)
+          | Option.some byte => byte)))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: placed,
+  parameters: [byte : UInt8, step : UInt64],
+  result: UInt64,
+  body: (match (prim checked_convert byte : (Option UInt64))
+    | Option.none => (0 : UInt64)
+    | Option.some wide => (match (prim checked_multiply step (8 : UInt64) : (Option UInt64))
+      | Option.none => (0 : UInt64)
+      | Option.some bits => (match (prim checked_convert bits : (Option UInt32))
+        | Option.none => (0 : UInt64)
+        | Option.some shift => (match (prim shift_left wide shift : (Option UInt64))
+          | Option.none => (0 : UInt64)
+          | Option.some moved => moved)))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: loadBytes,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64, step : UInt64, fuel : Nat, total : UInt64],
+  result: (Option UInt64),
+  body: (match fuel
+    | Nat.zero => (ctor Option.some [UInt64] total)
+    | Nat.succ rest => (match (prim checked_add address step : (Option UInt64))
+    | Option.none => (ctor Option.none [UInt64])
+    | Option.some place => (match (prim map_lookup memory place : (Option UInt8))
+    | Option.none => (ctor Option.none [UInt64])
+    | Option.some byte => (match (prim checked_add step (1 : UInt64) : (Option UInt64))
+    | Option.none => (ctor Option.none [UInt64])
+    | Option.some next => (loadBytes memory address next rest (prim bit_or total (placed byte step) : UInt64)))))),
+  axioms: [Quot.sound, propext],
+  recursive_argument: fuel
+}
+
+definition{
+  name: storeBytes,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64, value : UInt64, step : UInt64, fuel : Nat],
+  result: (Option (Map UInt64 UInt8)),
+  body: (match fuel
+    | Nat.zero => (ctor Option.some [(Map UInt64 UInt8)] memory)
+    | Nat.succ rest => (match (prim checked_add address step : (Option UInt64))
+    | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+    | Option.some place => (match (prim checked_add step (1 : UInt64) : (Option UInt64))
+    | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+    | Option.some next => (storeBytes (prim map_insert memory place (byteOf value step) : (Map UInt64 UInt8)) address value next rest)))),
+  axioms: [Quot.sound, propext],
+  recursive_argument: fuel
+}
+
+definition{
+  name: load8,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64],
+  result: (Option UInt8),
+  body: (match (loadBytes memory address (0 : UInt64) 1 (0 : UInt64))
+    | Option.none => (ctor Option.none [UInt8])
+    | Option.some word => (prim checked_convert word : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: load16,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64],
+  result: (Option UInt16),
+  body: (match (loadBytes memory address (0 : UInt64) 2 (0 : UInt64))
+    | Option.none => (ctor Option.none [UInt16])
+    | Option.some word => (prim checked_convert word : (Option UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: load32,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64],
+  result: (Option UInt32),
+  body: (match (loadBytes memory address (0 : UInt64) 4 (0 : UInt64))
+    | Option.none => (ctor Option.none [UInt32])
+    | Option.some word => (prim checked_convert word : (Option UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: load64,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64],
+  result: (Option UInt64),
+  body: (loadBytes memory address (0 : UInt64) 8 (0 : UInt64)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: store8,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64, value : UInt8],
+  result: (Option (Map UInt64 UInt8)),
+  body: (match (prim checked_convert value : (Option UInt64))
+    | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+    | Option.some wide => (storeBytes memory address wide (0 : UInt64) 1)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: store16,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64, value : UInt16],
+  result: (Option (Map UInt64 UInt8)),
+  body: (match (prim checked_convert value : (Option UInt64))
+    | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+    | Option.some wide => (storeBytes memory address wide (0 : UInt64) 2)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: store32,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64, value : UInt32],
+  result: (Option (Map UInt64 UInt8)),
+  body: (match (prim checked_convert value : (Option UInt64))
+    | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+    | Option.some wide => (storeBytes memory address wide (0 : UInt64) 4)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: store64,
+  parameters: [memory : (Map UInt64 UInt8), address : UInt64, value : UInt64],
+  result: (Option (Map UInt64 UInt8)),
+  body: (storeBytes memory address value (0 : UInt64) 8),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: wide32,
+  parameters: [value : UInt32],
+  result: UInt64,
+  body: (match (prim checked_convert value : (Option UInt64))
+    | Option.none => (0 : UInt64)
+    | Option.some wide => wide),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: low32,
+  parameters: [value : UInt64],
+  result: UInt32,
+  body: (match (prim checked_convert (prim bit_and value (4294967295 : UInt64) : UInt64) : (Option UInt32))
+    | Option.none => (0 : UInt32)
+    | Option.some low => low),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: wrapAdd32,
+  parameters: [left : UInt32, right : UInt32],
+  result: UInt32,
+  body: (match (prim checked_add (wide32 left) (wide32 right) : (Option UInt64))
+    | Option.none => (0 : UInt32)
+    | Option.some sum => (low32 sum)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: wrapMultiply32,
+  parameters: [left : UInt32, right : UInt32],
+  result: UInt32,
+  body: (match (prim checked_multiply (wide32 left) (wide32 right) : (Option UInt64))
+    | Option.none => (0 : UInt32)
+    | Option.some product => (low32 product)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: digitValue,
+  parameters: [character : UInt8],
+  result: UInt32,
+  body: (if (prim less_than character (48 : UInt8) : Bool) then (4294967295 : UInt32)
+    else (if (prim less_than character (58 : UInt8) : Bool)
+      then (match (prim checked_subtract character (48 : UInt8) : (Option UInt8))
+        | Option.none => (4294967295 : UInt32)
+        | Option.some digit => (match (prim checked_convert digit : (Option UInt32))
+          | Option.none => (4294967295 : UInt32)
+          | Option.some wide => wide))
+      else (if (prim less_than character (97 : UInt8) : Bool) then (4294967295 : UInt32)
+        else (if (prim less_than character (123 : UInt8) : Bool)
+          then (match (prim checked_subtract character (87 : UInt8) : (Option UInt8))
+            | Option.none => (4294967295 : UInt32)
+            | Option.some letter => (match (prim checked_convert letter : (Option UInt32))
+              | Option.none => (4294967295 : UInt32)
+              | Option.some wide => wide))
+          else (4294967295 : UInt32))))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: foldLoop,
+  parameters: [memory : (Map UInt64 UInt8), buffer : UInt64, index : UInt64, fuel : Nat, hash : UInt32],
+  result: (Option UInt32),
+  body: (match fuel
+    | Nat.zero => (ctor Option.some [UInt32] hash)
+    | Nat.succ rest => (match (prim checked_add buffer index : (Option UInt64))
+    | Option.none => (ctor Option.none [UInt32])
+    | Option.some place => (match (load8 memory place)
+    | Option.none => (ctor Option.none [UInt32])
+    | Option.some byte => (match (prim checked_convert byte : (Option UInt32))
+    | Option.none => (ctor Option.none [UInt32])
+    | Option.some wide => (match (prim checked_add index (1 : UInt64) : (Option UInt64))
+    | Option.none => (ctor Option.none [UInt32])
+    | Option.some next => (foldLoop memory buffer next rest (wrapMultiply32 (prim bit_xor hash wide : UInt32) (16777619 : UInt32)))))))),
+  axioms: [Quot.sound, propext],
+  recursive_argument: fuel
+}
+
+definition{
+  name: fold,
+  parameters: [memory : (Map UInt64 UInt8), buffer : UInt64, count : UInt64],
+  result: (Option UInt32),
+  body: (foldLoop memory buffer (0 : UInt64) (prim to_nat count : Nat) (2166136261 : UInt32)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bump,
+  parameters: [memory : (Map UInt64 UInt8), holder : UInt64],
+  result: (Option ((Map UInt64 UInt8) * UInt32)),
+  body: (match (prim checked_add holder (4 : UInt64) : (Option UInt64))
+    | Option.none => (ctor Option.none [((Map UInt64 UInt8) * UInt32)])
+    | Option.some valueAt => (match (prim checked_add holder (8 : UInt64) : (Option UInt64))
+    | Option.none => (ctor Option.none [((Map UInt64 UInt8) * UInt32)])
+    | Option.some limitAt => (match (load32 memory valueAt)
+    | Option.none => (ctor Option.none [((Map UInt64 UInt8) * UInt32)])
+    | Option.some value => (match (load32 memory limitAt)
+    | Option.none => (ctor Option.none [((Map UInt64 UInt8) * UInt32)])
+    | Option.some limit => (if (prim less_than value limit : Bool)
+      then (match (store32 memory valueAt (wrapAdd32 value (1 : UInt32)))
+    | Option.none => (ctor Option.none [((Map UInt64 UInt8) * UInt32)])
+    | Option.some written => (ctor Option.some [((Map UInt64 UInt8) * UInt32)] (written, (0 : UInt32))))
+      else (match (store8 memory holder (1 : UInt8))
+    | Option.none => (ctor Option.none [((Map UInt64 UInt8) * UInt32)])
+    | Option.some flagged => (ctor Option.some [((Map UInt64 UInt8) * UInt32)] (flagged, (1 : UInt32))))))))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: swap,
+  parameters: [memory : (Map UInt64 UInt8), left : UInt64, right : UInt64],
+  result: (Option (Map UInt64 UInt8)),
+  body: (match (load64 memory left)
+    | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+    | Option.some one => (match (load64 memory right)
+    | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+    | Option.some other => (match (store64 memory left other)
+    | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+    | Option.some once => (store64 once right one)))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: turn16,
+  parameters: [word : UInt16],
+  result: UInt16,
+  body: (match (prim shift_left word (3 : UInt32) : (Option UInt16))
+    | Option.none => (0 : UInt16)
+    | Option.some high => (match (prim shift_right word (13 : UInt32) : (Option UInt16))
+      | Option.none => (0 : UInt16)
+      | Option.some low => (prim bit_or high low : UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: mix16,
+  parameters: [memory : (Map UInt64 UInt8), place : UInt64, salt : UInt16],
+  result: (Option ((Map UInt64 UInt8) * UInt16)),
+  body: (match (load16 memory place)
+    | Option.none => (ctor Option.none [((Map UInt64 UInt8) * UInt16)])
+    | Option.some old => (match (store16 memory place (prim bit_xor (turn16 old) salt : UInt16))
+    | Option.none => (ctor Option.none [((Map UInt64 UInt8) * UInt16)])
+    | Option.some written => (ctor Option.some [((Map UInt64 UInt8) * UInt16)] (written, old)))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: lockSpec,
+  parameters: [memory : (Map UInt64 UInt8), lock : UInt64],
+  result: (Option (Map UInt64 UInt8)),
+  body: (store32 memory lock (1 : UInt32)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: unlockSpec,
+  parameters: [memory : (Map UInt64 UInt8), lock : UInt64],
+  result: (Option (Map UInt64 UInt8)),
+  body: (store32 memory lock (0 : UInt32)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: guardedAdd,
+  parameters: [memory : (Map UInt64 UInt8), lock : UInt64, place : UInt64, amount : UInt32],
+  result: (Option ((Map UInt64 UInt8) * UInt32)),
+  body: (match (lockSpec memory lock)
+    | Option.none => (ctor Option.none [((Map UInt64 UInt8) * UInt32)])
+    | Option.some held => (match (load32 held place)
+    | Option.none => (ctor Option.none [((Map UInt64 UInt8) * UInt32)])
+    | Option.some value => (let sum : UInt32 := (wrapAdd32 value amount); (match (store32 held place sum)
+    | Option.none => (ctor Option.none [((Map UInt64 UInt8) * UInt32)])
+    | Option.some written => (match (unlockSpec written lock)
+    | Option.none => (ctor Option.none [((Map UInt64 UInt8) * UInt32)])
+    | Option.some released => (ctor Option.some [((Map UInt64 UInt8) * UInt32)] (released, sum))))))),
+  axioms: [Quot.sound, propext]
+}
+\end{semanticmodule}
+\end{lexlean}

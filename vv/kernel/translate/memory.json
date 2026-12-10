@@ -1,0 +1,14 @@
+{
+ "note": "The eight load and store definitions over one threaded memory, by the content address of each declaration as translate.py computes it. If a definition is edited its address changes and the translator refuses.",
+ "compiler_semantics_id": "blake3:f16b3c6634a3e2dc8852a10dde7b5c3c65994eee1d59cfa4c2f06d53cd2936e0",
+ "operations": {
+  "load8": "sha256:6eefe1cec9ca135cdec6306ef6c901d6f8d3403d9a87965712ecf93f1eb1d917",
+  "load16": "sha256:e22dd8446e5945f638e5ead359a1d7d73a11de7d07df02c5f0abda4513d66161",
+  "load32": "sha256:27fefff7317ace0a3b2e507563df9500f0a7f2a3778385b6bd286bf53161a0d9",
+  "load64": "sha256:ae220a0a302277fd635c9a300148f5303c3d620dcf3e50f48be4d10842cca216",
+  "store8": "sha256:7a784376fc194e4cde535f02b6d07b39dbbc625500fd7982657ee1015d48c577",
+  "store16": "sha256:efed96624a51fffd8413daa524cc8e31f30ab03846c706c85d8bf35e0549aeb7",
+  "store32": "sha256:b077232fdf3c25ab52017b35edc43d8014d35bfa8f277503881db9f430eff44b",
+  "store64": "sha256:81fd71567476fe89fd097f9dd1eb804d5a28e7aa24c82e4d41574f02c2aab857"
+ }
+}
