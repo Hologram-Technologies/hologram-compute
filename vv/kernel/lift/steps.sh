@@ -57,4 +57,45 @@ assert found["f0"] == [((0xe7,), ("m>n",), "e7")], found["f0"]
 assert found["f1"] == [((1,), (), "e1")], found["f1"]
 PY
 echo "steps: a recorded call's entry is read by position, not by its look"
+# The κ store, when this job built `kappa`: a result bound to a key comes back, an unbound key
+# misses, and a built tree goes in without its source and comes back joined to it.
+if [ -n "${KAPPA_BIN:-}" ]; then
+  export KAPPA_ROOT="$work/kappa"
+  mkdir -p "$KAPPA_ROOT"
+  python3 - "$here" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import kstore
+assert kstore.ON
+import hashlib, json
+one = kstore.step("stand-in", "t@1", {"a": kstore.of_bytes(b"a"), "b": kstore.of_bytes(b"b")})
+two = kstore.step("stand-in", "t@1", {"a": kstore.of_bytes(b"b"), "b": kstore.of_bytes(b"a")})
+assert one and two and one != two, (one, two)
+# The shared layout's key: the κ of the compact, sorted JSON, which is BLAKE3 of those bytes.
+text = json.dumps({"spec": kstore.SPEC, "step": "stand-in", "inputs": {"a": kstore.of_bytes(b"a"), "b": kstore.of_bytes(b"b")}, "tool": "t@1"},
+                  sort_keys=True, separators=(",", ":"))
+assert one == kstore.of_bytes(text.encode())
+assert kstore.look(one) is None
+assert kstore.keep(one, b"the verdict")
+assert kstore.look(one) == b"the verdict"
+assert kstore.look(two) is None
+import os
+memo = os.path.join(kstore.ROOT, "memo", one.replace(":", "-", 1))
+assert json.load(open(memo))["outputs"]["result"].startswith("blake3:")
+PY
+  rm -rf linux && git clone -q source linux
+  ( cd linux && echo object > lib/f.o && touch -d '2000-01-01' lib/f.o && echo 'CONFIG_X=y' > .config )
+  key=$("$KAPPA_BIN" of linux/.config)
+  sh "$here/kappa.sh" tree-get "$key" back 2>/dev/null && { echo "a tree came back before it was put"; exit 1; }
+  sh "$here/kappa.sh" tree-put "$key" linux
+  TREE_SOURCE="file://$work/source" sh "$here/kappa.sh" tree-get "$key" back
+  test -f back/lib/f.o && test -f back/lib/f.c && test -f back/.config && test ! -e back/.git
+  test ! back/lib/f.c -nt back/lib/f.o
+  # A κ is BLAKE3 of the bytes, as b3sum says: the same in Rust, Python and shell.
+  printf 'abc' > b3
+  test "$("$KAPPA_BIN" of b3)" = "blake3:$(b3sum --no-names b3)"
+  echo "steps: the κ store binds a result to its key, and a built tree goes in and comes back"
+else
+  echo "steps: no kappa built here; the κ store is not proved in this job"
+fi
 echo "steps: all passed"

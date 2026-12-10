@@ -1,0 +1,85 @@
+"""The lane's work named by κ, in hologram-compute's own file-per-κ store (crates/hologram-store,
+FileKappaStore, through its `kappa` example). A step of work is named by the kernel track's shared
+key: the κ of compact JSON naming the step, its tool and the κ of every input; its result is stored
+by its own κ and recorded in memo/<key>. A step whose memo is there, with its outputs, is not done
+again.
+
+Off unless KAPPA_BIN (the built `kappa`) and KAPPA_ROOT (the store's folder) are both set: on the
+owner's machine the store is /__w/_kappa and outlives the job; nothing in it leaves that machine.
+Every call that fails is a miss, never an error: the store only saves time."""
+
+import json
+import os
+import subprocess
+import tempfile
+import zlib
+
+BIN, ROOT = os.environ.get("KAPPA_BIN"), os.environ.get("KAPPA_ROOT")
+SPEC = "hologram/kernel-step/1"
+ON = bool(BIN and ROOT and os.path.isfile(BIN) and os.path.isdir(ROOT))
+
+
+def _run(*words):
+    done = subprocess.run([BIN, *words], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def of_file(path):
+    return _run("of", path) if ON else None
+
+
+def of_bytes(data):
+    if not ON:
+        return None
+    with tempfile.NamedTemporaryFile(delete=False) as handle:
+        handle.write(data)
+    try:
+        return of_file(handle.name)
+    finally:
+        os.unlink(handle.name)
+
+
+def step(name, tool, inputs):
+    """The key of a step, in the kernel track's shared layout: the κ of compact JSON with sorted
+    keys, {"inputs":{role:κ},"spec":"hologram/kernel-step/1","step":name,"tool":tool}."""
+    if not ON or not all(inputs.values()):
+        return None
+    text = json.dumps({"spec": SPEC, "step": name, "inputs": inputs, "tool": tool}, sort_keys=True, separators=(",", ":"))
+    return of_bytes(text.encode())
+
+
+def look(work, role="result"):
+    """The stored output `role` of the step keyed `work`, as bytes; None if not done."""
+    if not ON or not work:
+        return None
+    said = _run("recall", ROOT, work)
+    if not said:
+        return None
+    found = json.loads(said).get("outputs", {}).get(role)
+    if not found:
+        return None
+    with tempfile.NamedTemporaryFile(delete=False) as handle:
+        pass
+    try:
+        if _run("get", ROOT, found, handle.name) is None:
+            return None
+        with open(handle.name, "rb") as data:
+            packed = data.read()
+        return zlib.decompress(packed)
+    except zlib.error:
+        return None
+    finally:
+        os.unlink(handle.name)
+
+
+def keep(work, data, role="result"):
+    """Store `data`, compressed, as the step's output `role`, then the step's memo."""
+    if not ON or not work:
+        return False
+    with tempfile.NamedTemporaryFile(delete=False) as handle:
+        handle.write(zlib.compress(data, 6))
+    try:
+        stored = _run("put", ROOT, handle.name)
+        return bool(stored) and _run("memo", ROOT, work, "%s=%s" % (role, stored)) is not None
+    finally:
+        os.unlink(handle.name)

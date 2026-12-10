@@ -1370,6 +1370,13 @@ def harness(lift, symbol, cases):
         if which == "store":
             extent[param] = max(extent.get(param, 0), offset + width // 8)
     declared, setup, call_a, call_b = [], [], [], []
+    # A function of numbers alone whose inputs together are at most EVERY_BITS bits is given every
+    # input once, each case's bits laid out across the arguments: the comparison is then complete.
+    bits = None if any(p["type"] == "ptr" for p in f.params) else sum(int(p["type"][1:]) for p in f.params)
+    every = bits is not None and bits <= EVERY_BITS
+    if every:
+        cases = 1 << bits
+    shift = 0
     for at, param in enumerate(f.params):
         if param["type"] == "ptr":
             size = max(extent.get(at, 0), 1) + 16
@@ -1381,7 +1388,11 @@ def harness(lift, symbol, cases):
             width = int(param["type"][1:])
             kind = "bool" if width == 1 else rust_type(width, param["signed"])
             declared.append("a%d: %s" % (at, kind))
-            value = "(pick(case, &mut state) & 1) != 0" if width == 1 else "(pick(case, &mut state) & %#x) as %s" % (ones(width), kind)
+            if every:
+                value = "((case >> %d) & 1) != 0" % shift if width == 1 else "((case >> %d) & %#x) as %s" % (shift, ones(width), kind)
+                shift += width
+            else:
+                value = "(pick(case, &mut state) & 1) != 0" if width == 1 else "(pick(case, &mut state) & %#x) as %s" % (ones(width), kind)
             setup.append("        let a%d: %s = %s;" % (at, kind, value))
             call_a.append("a%d" % at)
             call_b.append("a%d" % at)
@@ -1396,7 +1407,12 @@ def harness(lift, symbol, cases):
               + " | model answered {two:?}" + "".join("; " + w[1] for w in written))
     return (HARNESS.replace("@SYMBOL@", symbol).replace("@DECLARED@", ", ".join(declared)).replace("@RESULT@", result)
             .replace("@SETUP@", NL.join(setup)).replace("@A@", ", ".join(call_a)).replace("@B@", ", ".join(call_b))
-            .replace("@SAME@", same).replace("@CASES@", str(cases)).replace("@DETAIL@", detail))
+            .replace("@SAME@", same).replace("@CASES@", str(cases)).replace("@DETAIL@", detail)
+            .replace("@EVERY@", "true" if every else "false"))
+
+
+# Inputs of at most this many bits in all are compared on every value (2^24 cases at most).
+EVERY_BITS = 24
 
 
 HARNESS = '''
@@ -1434,6 +1450,7 @@ fn fill(bytes: &mut [u8], case: u64, state: &mut u64) {
 
 #[cfg(host)]
 fn main() {
+    #[allow(unused_mut, unused_variables)]
     let mut state: u64 = 0x1234_5678_9ABC_DEF1;
     let (mut compared, mut differ) = (0u64, 0u64);
     for case in 0..@CASES@u64 {
@@ -1452,6 +1469,9 @@ fn main() {
         compared += 1;
     }
     println!("cases compared: {compared}; differing: {differ}");
+    if @EVERY@ {
+        println!("every input compared: {compared}");
+    }
     if differ != 0 {
         std::process::exit(1);
     }
@@ -1504,6 +1524,10 @@ def judge(module, name):
     try:
         function = Function(module, name)
         row["key"], row["body"] = function.key, function.body_key
+        # The bits of all its inputs when they are numbers alone (no pointer): at most EVERY_BITS
+        # and the comparison can take every input.
+        if all(p["type"] != "ptr" for p in function.params):
+            row["bits"] = sum(int(p["type"][1:]) for p in function.params)
         lifted = Lift(function)
         if not function.causes:
             lifted.check()

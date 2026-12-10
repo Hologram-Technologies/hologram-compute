@@ -1,0 +1,71 @@
+#!/bin/sh
+# The κ store for a job: hologram-compute's file-per-κ store (crates/hologram-store) through its
+# `kappa` example, built from this checkout. Used only where the runner keeps a store across jobs
+# (the owner's machine: _kappa beside the job folders); elsewhere the lane runs as before.
+#
+#   sh kappa.sh setup REPO          build `kappa` if a store is present; say so in GITHUB_ENV
+#   sh kappa.sh tree-key TREE       the step key of a built tree: commit, configuration, compiler
+#   sh kappa.sh tree-get KEY TREE   a built tree, stored under KEY, into the empty folder TREE
+#   sh kappa.sh tree-put KEY TREE   the built tree TREE, without its source, stored under KEY
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+what=$1
+shift
+case "$what" in
+  setup)
+    repo=$1
+    root=${KAPPA_ROOT:-$(dirname "$(dirname "$GITHUB_WORKSPACE")")/_kappa}
+    if [ ! -d "$root" ]; then
+      echo "κ store: none on this runner; nothing is skipped by κ"
+      exit 0
+    fi
+    # clang is the only compiler and linker in the lane's images.
+    ( cd "$repo" && CC=clang CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang \
+        cargo build -q --release --locked -p hologram-store --example kappa --features file )
+    bin=$(cd "$repo" && pwd)/target/release/examples/kappa
+    echo "KAPPA_BIN=$bin" >> "$GITHUB_ENV"
+    echo "KAPPA_ROOT=$root" >> "$GITHUB_ENV"
+    echo "κ store at $root: $(du -sh "$root" | cut -f1), $(ls "$root/names" 2>/dev/null | wc -l) names bound"
+    ;;
+  tree-key)
+    # The step "build": the tree (kernel commit and the κ of its .config) and the compiler.
+    tree=$1
+    commit=$(cat "$tree/.hologram-commit" 2>/dev/null || git -C "$tree" rev-parse HEAD)
+    python3 - "$here" "$commit" "$tree/.config" <<'PY'
+import json, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import kstore
+tree = kstore.of_bytes(json.dumps({"commit": sys.argv[2].strip(), "config": kstore.of_file(sys.argv[3])}, sort_keys=True, separators=(",", ":")).encode())
+compiler = subprocess.run(["clang", "--version"], stdout=subprocess.PIPE, text=True).stdout.splitlines()[0]
+print(kstore.step("build", compiler, {"tree": tree}))
+PY
+    ;;
+  tree-get)
+    key=$1 tree=$2
+    said=$("$KAPPA_BIN" recall "$KAPPA_ROOT" "$key") || exit 1
+    found=$(printf '%s' "$said" | python3 -c 'import json, sys; print(json.load(sys.stdin)["outputs"]["tree"])') || exit 1
+    packed=$(mktemp)
+    "$KAPPA_BIN" get "$KAPPA_ROOT" "$found" "$packed" || { rm -f "$packed"; exit 1; }
+    mkdir -p "$tree"
+    tar -I zstd -xf "$packed" -C "$tree"
+    rm -f "$packed"
+    sh "$here/tree.sh" join "$tree"
+    echo "the built tree, from the κ store: $found"
+    ;;
+  tree-put)
+    key=$1 tree=$2
+    copy=$(mktemp -d) && packed=$(mktemp)
+    cp -a "$tree/." "$copy/"
+    sh "$here/tree.sh" keep "$copy"
+    tar -I 'zstd -T0 -3' -cf "$packed" -C "$copy" .
+    rm -rf "$copy"
+    stored=$("$KAPPA_BIN" put "$KAPPA_ROOT" "$packed")
+    "$KAPPA_BIN" memo "$KAPPA_ROOT" "$key" "tree=$stored"
+    echo "the built tree, into the κ store: $stored, $(du -h "$packed" | cut -f1) compressed"
+    rm -f "$packed"
+    ;;
+  *)
+    echo "usage: kappa.sh setup REPO | tree-key TREE | tree-get KEY TREE | tree-put KEY TREE" >&2
+    exit 2
+    ;;
+esac
