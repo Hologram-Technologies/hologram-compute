@@ -679,15 +679,6 @@ def tested(tree, out, size, limit, shard=0, of=1):
     kept_at = os.path.join(out, "rows")
     os.makedirs(kept_at, exist_ok=True)
     KEPT = ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "seconds", "inputs")
-    tools = os.environ.get("LANE_TOOLS")
-
-    def verdict_key(folder):
-        """The verdict's name in the κ store: the model, the program beside the original, the
-        original alone, and the tools (lane code and LexLean release)."""
-        if not tools:
-            return None
-        return kstore.step("verdict", tools, {role: kstore.of_file(os.path.join(work, folder, part))
-                                              for role, part in (("model", "parts.json"), ("entry", "differ.rs"), ("original", "original.ll"))})
 
     def address(folder):
         """What a verdict depends on, besides the tools: the model's text, the program that runs
@@ -704,13 +695,9 @@ def tested(tree, out, size, limit, shard=0, of=1):
     todo, reused = [], 0
     for folder in order:
         path = os.path.join(kept_at, address(folder) + ".json")
-        stored = None if os.path.isfile(path) else kstore.look(verdict_key(folder))
         if os.path.isfile(path):
             with open(path, encoding="utf-8") as handle:
                 by_folder[folder].update({k: v for k, v in json.load(handle).items() if k in KEPT})
-            reused += 1
-        elif stored is not None:
-            by_folder[folder].update({k: v for k, v in json.loads(stored).items() if k in KEPT})
             reused += 1
         else:
             todo.append(folder)
@@ -731,7 +718,6 @@ def tested(tree, out, size, limit, shard=0, of=1):
             if row.get("checked") == "kernel-checked" and re.fullmatch(r"\d+ compared, \d+ differ", row.get("differential", "")):
                 with open(os.path.join(kept_at, address(folder) + ".json"), "w", encoding="utf-8") as handle:
                     json.dump(dict({k: row[k] for k in KEPT if k in row}, symbol=row["symbol"], source=row["source"]), handle)
-                kstore.keep(verdict_key(folder), json.dumps({k: row[k] for k in KEPT if k in row}).encode())
         for name in os.listdir(work):
             if name.startswith("bundle-") and os.path.isdir(os.path.join(work, name)):
                 shutil.rmtree(os.path.join(work, name), ignore_errors=True)

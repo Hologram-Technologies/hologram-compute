@@ -81,7 +81,16 @@ assert kstore.look(one) == b"the verdict"
 assert kstore.look(two) is None
 import os
 memo = os.path.join(kstore.ROOT, "memo", one.replace(":", "-", 1))
-assert json.load(open(memo))["outputs"]["result"].startswith("blake3:")
+stored = json.load(open(memo))["outputs"]["result"]
+assert stored.startswith("blake3:")
+# A changed object under a real κ: the read computes the κ again and refuses it.
+blob = os.path.join(kstore.ROOT, "blobs", stored.replace(":", "-", 1))
+os.chmod(blob, 0o644)
+with open(blob, "wb") as handle:
+    handle.write(b"not what the name says")
+assert kstore.look(one) is None
+import subprocess
+assert subprocess.run([kstore.BIN, "get", kstore.ROOT, stored, os.devnull]).returncode == 3
 PY
   rm -rf linux && git clone -q source linux
   ( cd linux && echo object > lib/f.o && touch -d '2000-01-01' lib/f.o && echo 'CONFIG_X=y' > .config )
