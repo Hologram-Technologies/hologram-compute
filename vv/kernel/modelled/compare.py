@@ -100,7 +100,7 @@ def run(work, folder, label):
             print("| `%s` | 0 | - | - | - | - | - | no calls |" % name)
             continue
         judged_calls = good["agree"] + good["differ"]
-        verdict = "agrees" if good["differ"] == 0 and good["agree"] > 0 else "DIFFERS" if good["differ"] else "nothing judged"
+        verdict = "agrees" if good["differ"] == 0 and good["agree"] > 0 else "DIFFERS" if good["differ"] else "%d call%s recorded, not judged" % (lines, "" if lines == 1 else "s")
         if good["differ"] == 0 and good["agree"] > 0 and defect["differ"] == 0:
             verdict = "agrees, but the planted defect was NOT CAUGHT"
         bad = bad or good["differ"] > 0 or (judged_calls > 0 and defect["differ"] == 0)
