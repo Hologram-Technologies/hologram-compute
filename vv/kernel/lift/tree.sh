@@ -25,7 +25,7 @@ case "$what" in
   join)
     commit=$(cat .hologram-commit)
     git init -q
-    git fetch -q --depth 1 https://github.com/torvalds/linux.git "$commit"
+    git fetch -q --depth 1 "${TREE_SOURCE:-https://github.com/torvalds/linux.git}" "$commit"
     git checkout -q -f FETCH_HEAD
     test "$(git rev-parse HEAD)" = "$commit"
     # What the build made is newer than every source, as it was when it was made.

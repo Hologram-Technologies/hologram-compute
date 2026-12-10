@@ -1,0 +1,46 @@
+#!/bin/sh
+# The lane's own steps on a stand-in, in seconds, before any long build: the tree's trim and
+# rejoin (tree.sh) and the results store's write and read (keep.py). A stand-in "kernel" is a
+# git repository of three files made here; nothing is fetched and nothing is pushed.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+
+# A source repository with one commit, and a tree built from it.
+git init -q source
+( cd source && mkdir -p lib include/sub && echo 'int f(void) { return 1; }' > lib/f.c \
+  && echo '#define X 1' > include/sub/x.h && echo 'top' > Makefile \
+  && git add . && git -c user.name=t -c user.email=t@t commit -q -m one )
+commit=$(git -C source rev-parse HEAD)
+git clone -q source linux
+( cd linux && echo object > lib/f.o && mkdir -p include/generated && echo made > include/generated/autoconf.h \
+  && mkdir -p empty/inner && touch -d '2000-01-01' lib/f.o include/generated/autoconf.h )
+
+# Trim: only what the build made stays, with the commit's name; no .git, no empty folders.
+sh "$here/tree.sh" keep linux
+test ! -e linux/lib/f.c && test ! -e linux/Makefile && test ! -e linux/.git && test ! -e linux/empty
+test -f linux/lib/f.o && test -f linux/include/generated/autoconf.h
+test "$(cat linux/.hologram-commit)" = "$commit"
+echo "steps: trim keeps only the build's files"
+
+# Rejoin: the source by commit, the build's files newer than every source.
+TREE_SOURCE="file://$work/source" sh "$here/tree.sh" join linux
+test -f linux/lib/f.c && test -f linux/Makefile && test ! -e linux/.git
+test linux/lib/f.o -nt linux/lib/f.c || test ! linux/lib/f.c -nt linux/lib/f.o
+test ! linux/lib/f.c -nt linux/include/generated/autoconf.h
+echo "steps: rejoin brings the source back and leaves the build up to date"
+
+# The store: a settled row is written once, read back, and a row of other tools is not read.
+mkdir rows store
+printf '{"checked": "kernel-checked", "differential": "200000 compared, 0 differ", "defect": "caught: 1 of 200000 differ", "seconds": 3.5, "symbol": "f", "source": "lib/f.c"}' > rows/aa.json
+printf '{"checked": "LLV7013: no", "differential": "not run"}' > rows/bb.json
+code=$(python3 "$here/keep.py" code "$here")
+python3 "$here/keep.py" save store "$code" v0 rows 1 | grep -q "rows written: 1"
+python3 "$here/keep.py" save store "$code" v0 rows 2 | grep -q "rows written: 0"
+python3 "$here/keep.py" load store "$code" v0 back | grep -q "rows from the store: 1"
+python3 "$here/keep.py" load store other v0 none | grep -q "rows from the store: 0"
+python3 -c 'import json, sys; row = json.load(open(sys.argv[1])); assert row["symbol"] == "f" and row["seconds"] == 3.5, row' back/aa.json
+echo "steps: the store writes a settled row once and reads it back"
+echo "steps: all passed"

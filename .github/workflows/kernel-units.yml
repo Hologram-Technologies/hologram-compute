@@ -308,15 +308,17 @@ jobs:
           ls -l vmlinux.o vmlinux.a lib/lib.a arch/x86/lib/lib.a .vmlinux.objs Module.symvers
           rm -f vmlinux arch/x86/boot/bzImage arch/x86/boot/vmlinux.bin arch/x86/boot/compressed/vmlinux
           du -sh .
-          # Only what the build made goes to the cache: the source is fetched again by commit
-          # where the tree is read (vv/kernel/lift/tree.sh join), so the cache is smaller and
-          # holds none of the kernel's own text.
-          commit=$(git rev-parse HEAD)
-          git ls-files -z | xargs -0 rm -f
-          rm -rf .git
-          find . -type d -empty -delete
-          echo "$commit" > .hologram-commit
-          du -sh .
+      # Only what the build made goes to the cache: the source is fetched again by commit where
+      # the tree is read, so the cache is smaller and holds none of the kernel's own text. The
+      # same script the kernel lift workflow proves on a stand-in before any long build.
+      - uses: actions/checkout@v6
+        if: steps.need.outputs.build == 'true'
+        with:
+          path: repo
+          sparse-checkout: vv/kernel/lift
+      - name: The tree without its source
+        if: steps.need.outputs.build == 'true'
+        run: sh repo/vv/kernel/lift/tree.sh keep linux
       - uses: actions/cache/save@v4
         if: steps.need.outputs.build == 'true'
         with:

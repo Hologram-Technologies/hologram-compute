@@ -77,9 +77,19 @@ jobs:
           set -eu
           echo "functions=$(cut -d' ' -f1 vv/kernel/lift/selftest.expect | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')" >> "$GITHUB_OUTPUT"
 
+  # The lane's own steps on a stand-in, in seconds: the tree's trim and rejoin, the results
+  # store's write and read. Nothing long starts until they pass.
+  steps:
+    name: The lane's steps on a stand-in
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - run: sh vv/kernel/lift/steps.sh
+
   functions:
     name: The lane on its own test functions
-    needs: own
+    needs: [own, steps]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
