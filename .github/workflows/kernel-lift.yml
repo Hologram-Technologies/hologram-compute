@@ -21,7 +21,10 @@ on:
         default: false
       bundle:
         description: "tested: functions a LexLean project."
-        default: "40"
+        default: "8"
+      at_once:
+        description: "tested: LexLean projects run side by side in one part (bounded by memory; the log gives the peak)."
+        default: "2"
       shards:
         description: "tested: runners to spread the bodies over."
         default: "1"
@@ -672,6 +675,7 @@ jobs:
       - name: Lift, LexLean in bundles, side by side
         env:
           BUNDLE: ${{ inputs.bundle }}
+          LANE_BUNDLES_AT_ONCE: ${{ inputs.at_once }}
           LIMIT: ${{ inputs.limit }}
           SHARD: ${{ matrix.shard }}
           OF: ${{ inputs.shards }}
@@ -683,7 +687,7 @@ jobs:
           LANE_RUN_SECONDS: "600"
         run: |
           set -eu
-          python3 repo/vv/kernel/lift/kernel.py tested linux tested "${BUNDLE:-40}" "${LIMIT:-0}" "$SHARD" "${OF:-1}" > tested.md || status=$?
+          python3 repo/vv/kernel/lift/kernel.py tested linux tested "${BUNDLE:-8}" "${LIMIT:-0}" "$SHARD" "${OF:-1}" > tested.md || status=$?
           cat tested.md | tee -a "$GITHUB_STEP_SUMMARY"
           mkdir -p report && cp tested.md tested/survey.tsv tested/tested.tsv report/ || true
           sha256sum report/*.tsv || true
@@ -1010,8 +1014,18 @@ jobs:
           key: lift-rows-${{ env.LEXLEAN_TAG }}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/lane.py') }}-files-${{ github.run_id }}
           restore-keys: |
             lift-rows-${{ env.LEXLEAN_TAG }}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/lane.py') }}-
+      # Each LexLean project's verified output, kept by the κ of its exact inputs in a store of its
+      # own, and taken back only after LexLean's verify-artifact accepts it again (lane.py).
+      - uses: actions/cache/restore@v4
+        with:
+          path: /tmp/kernel-lexlean-projects
+          key: kernel-lexlean-projects-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            kernel-lexlean-projects-${{ matrix.shard }}-
       - name: The listed files, lifted, checked and run beside their originals
         env:
+          LANE_PROJECT_ROOT: /tmp/kernel-lexlean-projects
+          LANE_BUNDLES_AT_ONCE: ${{ inputs.at_once }}
           BUNDLE: ${{ inputs.bundle }}
           ASKED: ${{ inputs.batches }}
           LIMIT: ${{ inputs.limit }}
@@ -1019,6 +1033,8 @@ jobs:
           LIFT_SECONDS: "9900"
         run: |
           set -eu
+          mkdir -p "$LANE_PROJECT_ROOT"
+          echo "LexLean projects kept: $(du -sh "$LANE_PROJECT_ROOT" | cut -f1), $(ls "$LANE_PROJECT_ROOT/memo" 2>/dev/null | wc -l) memos"
           cat repo/vv/kernel/lift/files-b.txt repo/vv/kernel/lift/files-b2.txt > lift-files.txt
           export LIFT_FILES="$PWD/lift-files.txt"
           # Units' intermediate code stays out of this job's store: only certified files leave it.
@@ -1042,13 +1058,19 @@ jobs:
             export LIFT_FILES="$PWD/outline/picked.txt" ;;
           esac
           status=0
-          python3 repo/vv/kernel/lift/kernel.py tested linux tested "${BUNDLE:-40}" "${LIMIT:-0}" "${{ matrix.shard }}" "${{ strategy.job-total }}" > files.md || status=$?
+          python3 repo/vv/kernel/lift/kernel.py tested linux tested "${BUNDLE:-8}" "${LIMIT:-0}" "${{ matrix.shard }}" "${{ strategy.job-total }}" > files.md || status=$?
           cat files.md | tee -a "$GITHUB_STEP_SUMMARY"
           # A line a function, names and verdicts only, to the log: which function stood where.
           cut -f2,3,5,6,7,8,17 tested/tested.tsv | head -3000
           grep -v "lifted" tested/survey.tsv | cut -f2,3,5,6 | head -1500
           date +%s > /tmp/t-save
+          echo "LexLean projects kept now: $(du -sh "$LANE_PROJECT_ROOT" | cut -f1)"
           exit "$status"
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: /tmp/kernel-lexlean-projects
+          key: kernel-lexlean-projects-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
       # Verdicts for the results branch: names, addresses and verdicts only (one day).
       - uses: actions/upload-artifact@v4
         if: always()
