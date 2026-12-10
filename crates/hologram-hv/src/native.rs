@@ -168,6 +168,16 @@ impl<E: Engine> Machine for NativeMachine<E> {
         self.awake()?.run_cmd(command, cwd, timeout)
     }
 
+    fn commands(
+        &mut self,
+        window: Window,
+    ) -> Result<Option<crate::agent_proto::Commands>, MachineError> {
+        if self.life.check(window, Call::Run)? == Answer::WakeFirst {
+            self.wake(window, None)?;
+        }
+        Ok(self.awake()?.commands())
+    }
+
     fn type_keys(&mut self, window: Window, bytes: &[u8]) -> Result<(), MachineError> {
         if self.life.check(window, Call::Type)? == Answer::WakeFirst {
             self.wake(window, None)?;
