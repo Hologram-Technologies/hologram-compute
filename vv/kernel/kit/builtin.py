@@ -32,6 +32,7 @@ import tomllib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lift"))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "translate"))  # the translator, for the third column
 import kernel  # noqa: E402
 import step_store as kstore  # noqa: E402  (not the lane's kstore.py, which has its own calls)
 import lane  # noqa: E402
@@ -168,10 +169,12 @@ def recheck(out, files, row, earlier):
     original, side by side, and the planted defect: this run's own check. True when it agrees."""
     code, said = lane.run(["clang", "-O2", "-c", "original.ll", "-o", "original.o", "-Wno-override-module"], cwd=out)
     if code != 0:
+        row["not_reused"] = "the original did not compile here: " + said.strip()[-200:]
         return False
     log = []
     counted, problem = lane.side_by_side(out, files["projected"], "differ", log)
     if problem or not counted or counted[1] != 0:
+        row["not_reused"] = "beside the original here: " + (problem or ("%d compared, %d differ" % counted if counted else "nothing compared"))[:200]
         return False
     row.update({"checked": "kernel-checked", "differential": "%d compared, 0 differ" % counted[0], "defect": "not caught",
                 "lockstep": "not run", "inputs": earlier.get("inputs", "-")})
@@ -185,6 +188,7 @@ def recheck(out, files, row, earlier):
             if os.path.abspath(files["defect"]) != os.path.abspath(os.path.join(out, "defect_model.rs")):
                 shutil.copy(files["defect"], os.path.join(out, "defect_model.rs"))
     if not row["defect"].startswith("caught"):
+        row["not_reused"] = "the planted defect was not caught here"
         return False  # the planted defect must be caught here too
     if os.path.abspath(files["projected"]) != os.path.abspath(os.path.join(out, "lifted_model.rs")):
         shutil.copy(files["projected"], os.path.join(out, "lifted_model.rs"))
@@ -353,6 +357,7 @@ def lane_part(waiting, modules, work, known, take, full, rows):
             row.update({"checked": rows[first].get("checked", "-"), "differential": "not run",
                         "same_model_as": first})
             return row, "same model as " + first
+        print(f"{symbol}: same model as {first}, but not taken: {row.get('stopped') or row.get('not_reused') or 'no reason given'}", flush=True)
         return None, None
 
     def after_bundle(at, group):
