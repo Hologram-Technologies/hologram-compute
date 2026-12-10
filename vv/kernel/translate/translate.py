@@ -811,10 +811,12 @@ class Translator:
                 given = self.rust_type(p["type"], name)
                 if widths is not None:
                     # The model holds every argument in 64 bits, zero above its true width.
-                    if not widths or p["type"]["kind"] != "uint64" or widths[0] not in (8, 16, 32, 64):
+                    if not widths or p["type"]["kind"] != "uint64" or widths[0] not in (1, 8, 16, 32, 64):
                         refuse("entry-widths-do-not-fit-the-model", name)
-                    given = "u%d" % widths.pop(0)
-                    passed.append("(%s as u64)" % ident(p["name"]))
+                    width = widths.pop(0)
+                    # A C bool comes in the low byte; only its lowest bit is the value.
+                    given = "u8" if width == 1 else "u%d" % width
+                    passed.append("((%s as u64) & 1)" % ident(p["name"]) if width == 1 else "(%s as u64)" % ident(p["name"]))
                 else:
                     passed.append(ident(p["name"]))
                 parameters.append("%s: %s" % (ident(p["name"]), given))
@@ -830,9 +832,9 @@ class Translator:
             owner = shape["value"]["member"]["name"]
             returned, trapped = self.carrier(owner)
             bits = row.get("returns", 64)
-            if bits not in (0, 8, 16, 32, 64):
+            if bits not in (0, 1, 8, 16, 32, 64):
                 refuse("entry-widths-do-not-fit-the-model", name)
-            value = "()" if bits == 0 else "(value as u%d)" % bits
+            value = "()" if bits == 0 else "((value & 1) as u8)" if bits == 1 else "(value as u%d)" % bits
             zero = "()" if bits == 0 else "0"
             # A trap in the model is the function's own trap: the machine stops, as it does
             # where the model says nothing.
@@ -840,7 +842,7 @@ class Translator:
                     % (unwrap, owner, returned, value, owner, trapped, zero if self.defect == "trapped-returns-zero" else "stop()"))
             return ("/// `%s`, from the checked model's `%s` (translator's own hash %s, not a LexLean declaration ID).\n#[no_mangle]\npub unsafe extern \"C\" fn %s(%s)%s {\n"
                     "    let memory = Memory(());\n    let _ = &memory;\n    %s\n}" % (symbol, name, self.model.identity(name), symbol, ", ".join(parameters),
-                                                                                     "" if bits == 0 else " -> u%d" % bits, body))
+                                                                                     "" if bits == 0 else " -> u8" if bits == 1 else " -> u%d" % bits, body))
         if shape["kind"] == "option":
             unwrap = "(match %s { Some(value) => value, None => stop() })" % unwrap
             shape = shape["value"]
