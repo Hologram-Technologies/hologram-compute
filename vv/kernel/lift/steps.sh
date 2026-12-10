@@ -102,7 +102,12 @@ PY
   test ! back/lib/f.c -nt back/lib/f.o
   # A κ is BLAKE3 of the bytes, as b3sum says: the same in Rust, Python and shell.
   printf 'abc' > b3
-  test "$("$KAPPA_BIN" of b3)" = "blake3:$(b3sum --no-names b3)"
+  if command -v b3sum >/dev/null; then
+    test "$("$KAPPA_BIN" of b3)" = "blake3:$(b3sum --no-names b3)"
+  else
+    # BLAKE3("abc"), from the algorithm's published test values.
+    test "$("$KAPPA_BIN" of b3)" = "blake3:6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+  fi
   echo "steps: the κ store binds a result to its key, and a built tree goes in and comes back"
 else
   echo "steps: no kappa built here; the κ store is not proved in this job"
