@@ -42,17 +42,34 @@ else
   echo "steps: no b3sum here; the tree's κ is not proved in this job"
 fi
 
+# The results store needs kappa, its one encoder (rows and keys are CIDs and DAG-CBOR blocks).
+if [ -n "${KAPPA_BIN:-}" ]; then
+# kappa against Hologram's own encoder, byte for byte (vectors from Hologram's pull request 301).
+python3 "$here/kappa_vectors.py" "$KAPPA_BIN"
 # The store: a settled row is written once, read back, and a row of other tools is not read.
 mkdir rows store
-printf '{"checked": "kernel-checked", "differential": "200000 compared, 0 differ", "defect": "caught: 1 of 200000 differ", "seconds": 3.5, "symbol": "f", "source": "lib/f.c"}' > rows/aa.json
-printf '{"checked": "LLV7013: no", "differential": "not run"}' > rows/bb.json
+a=$("$KAPPA_BIN" cid "blake3:$(printf 'aa%.0s' $(seq 32))" dag-cbor)
+b=$("$KAPPA_BIN" cid "blake3:$(printf 'bb%.0s' $(seq 32))" dag-cbor)
+printf '{"checked": "kernel-checked", "differential": "200000 compared, 0 differ", "defect": "caught: 1 of 200000 differ", "seconds": 3.5, "symbol": "f", "source": "lib/f.c"}' > "rows/$a.json"
+printf '{"checked": "LLV7013: no", "differential": "not run"}' > "rows/$b.json"
 code=$(python3 "$here/keep.py" code "$here")
+python3 "$here/keep.py" reuse "$here" > rows/reuse.json
 python3 "$here/keep.py" save store "$code" v0 rows 1 | grep -q "rows written: 1"
 python3 "$here/keep.py" save store "$code" v0 rows 2 | grep -q "rows written: 0"
 python3 "$here/keep.py" load store "$code" v0 back | grep -q "rows from the store: 1"
 python3 "$here/keep.py" load store other v0 none | grep -q "rows from the store: 0"
-python3 -c 'import json, sys; row = json.load(open(sys.argv[1])); assert row["symbol"] == "f" and row["seconds"] == 3.5, row' back/aa.json
-echo "steps: the store writes a settled row once and reads it back"
+python3 -c 'import json, sys; row = json.load(open(sys.argv[1])); assert row["symbol"] == "f" and row["seconds"] == 3.5, row' "back/$a.json"
+row=$(find store/lane -name '*.cbor')
+case "$(basename "$row")" in bafyr4i*) ;; *) echo "a row not named by its dag-cbor CID: $row"; exit 1 ;; esac
+test "$("$KAPPA_BIN" block-of "$row")" = "$(basename "$row" .cbor)"
+# A row whose bytes changed on the branch is refused, not read.
+python3 - "$row" <<'PY'
+import sys
+data = bytearray(open(sys.argv[1], "rb").read()); data[-3] ^= 1
+open(sys.argv[1], "wb").write(bytes(data))
+PY
+python3 "$here/keep.py" load store "$code" v0 refused 2>/dev/null | grep -q "rows from the store: 0"
+echo "steps: the store writes a settled row once as a DAG-CBOR block named by its CID, reads it back, and refuses a changed one"
 # One input changed, and an earlier row is a miss: each tool's version, the configuration, the
 # lifter's text; and each of the three files a verdict rests on.
 for change in RUST_VERSION=0 LEAN_TOOLCHAIN=x LEXLEAN_BIN_SHA256=x DEBIAN_SNAPSHOT=x LANE_CONFIG_SHA256=x LEXLEAN_TAG=x; do
@@ -61,7 +78,8 @@ for change in RUST_VERSION=0 LEAN_TOOLCHAIN=x LEXLEAN_BIN_SHA256=x DEBIAN_SNAPSH
   python3 "$here/keep.py" load store "$other" v0 miss | grep -q "rows from the store: 0"
 done
 mkdir lifter && cp "$here/lift.py" "$here/lane.py" lifter/ && echo "# one byte more" >> lifter/lift.py
-test "$(python3 "$here/keep.py" code lifter)" != "$code"
+othercode=$(python3 "$here/keep.py" code lifter)
+test "$othercode" != "$code"
 mkdir -p folder && printf m > folder/parts.json && printf d > folder/differ.rs && printf o > folder/original.ll
 first=$(python3 "$here/keep.py" address folder "$code")
 for part in parts.json differ.rs original.ll; do
@@ -69,8 +87,11 @@ for part in parts.json differ.rs original.ll; do
   test "$(python3 "$here/keep.py" address changed "$code")" != "$first" || { echo "changing $part left the address the same"; exit 1; }
   rm -rf changed
 done
-test "$(python3 "$here/keep.py" address folder other)" != "$first"
+test "$(python3 "$here/keep.py" address folder "$othercode")" != "$first"
 echo "steps: any changed tool, configuration, lifter or verdict file makes an earlier row a miss"
+else
+  echo "steps: no kappa built here; the results store is not proved in this job"
+fi
 # A recorded call is read by position: hex values shaped like an entry's name (e7, e9, e15) in the
 # arguments, the bytes or the result must not be taken for the entry.
 printf 'ffff e7 e9 e15  e7 e0 e7,e1,2,3,4,5 m>n\nffff e1 0 0 e15 e1 e1 1,2,3,4,5,6\nshort e0\n' > calls
@@ -99,20 +120,20 @@ import hashlib, json
 one = kstore.step("stand-in", "t@1", {"a": kstore.of_bytes(b"a"), "b": kstore.of_bytes(b"b")})
 two = kstore.step("stand-in", "t@1", {"a": kstore.of_bytes(b"b"), "b": kstore.of_bytes(b"a")})
 assert one and two and one != two, (one, two)
-# The shared layout's key: the κ of the compact, sorted JSON, which is BLAKE3 of those bytes.
-text = json.dumps({"spec": kstore.SPEC, "step": "stand-in", "inputs": {"a": kstore.of_bytes(b"a"), "b": kstore.of_bytes(b"b")}, "tool": "t@1"},
-                  sort_keys=True, separators=(",", ":"))
-assert one == kstore.of_bytes(text.encode())
+# The shared layout's key: the CID of a DAG-CBOR block; the same inputs give the same key.
+assert one.startswith("bafyr4i") and one == kstore.step("stand-in", "t@1", {"b": kstore.of_bytes(b"b"), "a": kstore.of_bytes(b"a")}), one
 assert kstore.look(one) is None
 assert kstore.keep(one, b"the verdict")
 assert kstore.look(one) == b"the verdict"
 assert kstore.look(two) is None
 import os
-memo = os.path.join(kstore.ROOT, "memo", one.replace(":", "-", 1))
-stored = json.load(open(memo))["outputs"]["result"]
-assert stored.startswith("blake3:")
+import subprocess
+label = lambda k: subprocess.run([kstore.BIN, "label", k], stdout=subprocess.PIPE, text=True).stdout.strip()
+assert os.path.isfile(os.path.join(kstore.ROOT, "memo", label(one).replace(":", "-", 1)))
+stored = json.loads(subprocess.run([kstore.BIN, "recall", kstore.ROOT, one], stdout=subprocess.PIPE, text=True).stdout)["outputs"]["result"]
+assert stored.startswith("bafkr4i"), stored
 # A changed object under a real κ: the read computes the κ again and refuses it.
-blob = os.path.join(kstore.ROOT, "blobs", stored.replace(":", "-", 1))
+blob = os.path.join(kstore.ROOT, "blobs", label(stored).replace(":", "-", 1))
 os.chmod(blob, 0o644)
 with open(blob, "wb") as handle:
     handle.write(b"not what the name says")
@@ -138,10 +159,10 @@ PY
   # A κ is BLAKE3 of the bytes, as b3sum says: the same in Rust, Python and shell.
   printf 'abc' > b3
   if command -v b3sum >/dev/null; then
-    test "$("$KAPPA_BIN" of b3)" = "blake3:$(b3sum --no-names b3)"
+    test "$("$KAPPA_BIN" label "$("$KAPPA_BIN" of b3)")" = "blake3:$(b3sum --no-names b3)"
   else
     # BLAKE3("abc"), from the algorithm's published test values.
-    test "$("$KAPPA_BIN" of b3)" = "blake3:6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+    test "$("$KAPPA_BIN" label "$("$KAPPA_BIN" of b3)")" = "blake3:6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
   fi
   # The oracle's way: a key from the build's inputs alone, then the tree and out/ together.
   printf 'recipe-commit-snapshot-config' > inputs

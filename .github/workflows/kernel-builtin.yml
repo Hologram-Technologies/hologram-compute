@@ -64,7 +64,16 @@ jobs:
           # Reuse of a certified function: one changed input (LexLean, Lean, Rust, clang's snapshot,
           # the .config, the lifter, the lane, or the model, program or original) means a re-check.
           command -v b3sum > /dev/null || sudo apt-get install -y -q b3sum > /dev/null
-          python3 vv/kernel/kit/builtin.py planted
+          # Keys and addresses are made only by kappa (UOR Containers forms): built here, in a
+          # store of the job's own, for this check alone.
+          if ! command -v cargo > /dev/null && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+            curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+            sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain "$RUST_VERSION"
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mkdir -p "$RUNNER_TEMP/kappa"
+          GITHUB_ENV="$RUNNER_TEMP/kappa.env" KAPPA_ROOT="$RUNNER_TEMP/kappa" sh vv/kernel/lift/kappa.sh setup .
+          KAPPA_BIN=$(sed -n 's/^KAPPA_BIN=//p' "$RUNNER_TEMP/kappa.env") python3 vv/kernel/kit/builtin.py planted
           all=$(python3 vv/kernel/kit/builtin.py names vv/kernel/builtin/queue.toml)
           if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps(os.environ["ASKED"].split()))'); fi
           # A push runs the queue's last batch alone: one kernel link and one set of boots at a time.
@@ -324,11 +333,13 @@ jobs:
           # read with the same code key that wrote them; their files come from the κ store by step
           # "certify", each read checked. A function with no row or no files goes through the lane.
           export LANE_CONFIG_SHA256=$(sha256sum linux/.config | cut -d' ' -f1)
-          export LANE_CODE=$(python3 repo/vv/kernel/lift/keep.py code repo/vv/kernel/lift)
-          export LANE_TOOLS="lane:$LANE_CODE"
+          # The code key is the CID of a block kappa writes; without kappa there is no reuse.
+          LANE_CODE=$(python3 repo/vv/kernel/lift/keep.py code repo/vv/kernel/lift) || LANE_CODE=
+          export LANE_CODE
+          if [ -n "$LANE_CODE" ]; then export LANE_TOOLS="lane:$LANE_CODE"; else echo "no code key (kappa missing): every function goes through the lane"; fi
           code=$LANE_CODE
           echo "code key: $LANE_CODE; LexLean $LEXLEAN_TAG; configuration $LANE_CONFIG_SHA256"
-          if git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" kernel-rows; then
+          if [ -n "$code" ] && git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" kernel-rows; then
             python3 repo/vv/kernel/lift/keep.py load kernel-rows "$code" "$LEXLEAN_TAG" work/certified-rows || true
             export CERTIFIED_ROWS="$PWD/work/certified-rows"
           fi
@@ -358,6 +369,7 @@ jobs:
           mkdir -p described && cp work/batch.json work/linked.addresses described/ && cp -r work/rows described/rows
           # The proof of concept's record: hashes and counts only.
           if [ -e work/provenance.json ]; then cp work/provenance.json described/; fi
+          if [ -e work/provenance.cbor ]; then cp work/provenance.cbor described/; fi
       # Names, hashes, counts, causes and verdicts. No model, no intermediate code, no object.
       - name: Disk and memory, as measured here
         if: always()

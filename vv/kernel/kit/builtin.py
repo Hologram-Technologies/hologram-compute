@@ -158,7 +158,7 @@ def reused(module, symbol, out, known):
         return None  # certified means a planted defect caught; without its defect it cannot be caught here
     if not recheck(out, files, row, earlier):
         return None
-    row["certified_by"] = "results/kernel-rows " + address[:16]
+    row["certified_by"] = "results/kernel-rows " + address
     print(f"{symbol}: certified by its row, checked here again: {row['differential']}, defect {row['defect']}", flush=True)
     return row
 
@@ -936,9 +936,10 @@ def translated_chunk(translate, snapshot, memory, chunk, work, unit, rustc):
 
 
 def provenance(work, tree, rows, entries, kernel_path, again_path, objects=(), relink=None):
-    """The proof-of-concept kernel's record: hashes and counts only. Named by its own BLAKE3."""
+    """The proof-of-concept kernel's record: hashes and counts only. One canonical DAG-CBOR block
+    (provenance.cbor), named by its CID; provenance.json is the same record as DAG-JSON to read."""
     def b3(path):
-        return "blake3:" + kernel.sh(["b3sum", "--no-names", path]).strip() if path and os.path.isfile(path) else None
+        return kstore.link(kstore.b3_file(path)) if path and os.path.isfile(path) else None
     commit = None
     try:
         commit = kernel.sh(["git", "rev-parse", "HEAD"], cwd=tree).strip()
@@ -961,7 +962,7 @@ def provenance(work, tree, rows, entries, kernel_path, again_path, objects=(), r
         "config": b3(os.path.join(tree, ".config")),
         "packages": sorted({rows[s].get("lexlean_id") for s in entries if rows[s].get("lexlean_id", "not read") != "not read"}),
         "packages_note": "LexLean declaration IDs where a build gave them; the lane's projection bundles are not kept, so their attestations are not listed",
-        "objects": sorted({kstore.b3_file(o) for o in objects if o and os.path.isfile(o)}),
+        "objects": [kstore.link(k) for k in sorted({kstore.b3_file(o) for o in objects if o and os.path.isfile(o)})],
         "relink_step": relink,
         "counts": {"modelled_and_tested": len(entries), "translated": translated, "certified": certified, "trusted_base": 0},
         "counts_note": "modelled and tested: functions linked from a model after their test beside the compiled original; "
@@ -971,7 +972,7 @@ def provenance(work, tree, rows, entries, kernel_path, again_path, objects=(), r
     path = os.path.join(work, "provenance.json")
     with open(path, "wb") as handle:
         handle.write(data)
-    name = b3(path)
+    name = kstore.record(record, os.path.join(work, "provenance.cbor"))
     print("provenance record " + name + ": " + data.decode(), flush=True)
     return name
 

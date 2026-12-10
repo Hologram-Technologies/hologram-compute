@@ -1,7 +1,8 @@
 """The lane's work named by κ, in hologram-compute's own file-per-κ store (crates/hologram-store,
 FileKappaStore, through its `kappa` example). A step of work is named by the kernel track's shared
-key: the κ of compact JSON naming the step, its tool and the κ of every input; its result is stored
-by its own κ and recorded in memo/<key>. A step whose memo is there, with its outputs, is not done
+key: the CID of a DAG-CBOR block naming the step, its tool and the κ of every input; its result is stored
+by its own κ and recorded in memo/<key>. Every κ is a CIDv1 over BLAKE3 (raw for files, dag-cbor
+for blocks), all made by `kappa`. A step whose memo is there, with its outputs, is not done
 again.
 
 What may be kept: inputs a run then checks for itself (a unit's intermediate code, a built
@@ -17,6 +18,7 @@ Every call that fails is a miss, never an error: the store only saves time."""
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import zlib
 
@@ -26,7 +28,10 @@ ON = bool(BIN and ROOT and os.path.isfile(BIN) and os.path.isdir(ROOT))
 
 
 def _run(*words):
-    done = subprocess.run([BIN, *words], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    done = subprocess.run([BIN, *words], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    # "recall" and "get" answer 1 for "not there", an ordinary miss; anything else is said.
+    if done.returncode != 0 and not (words[0] in ("recall", "get") and done.returncode == 1):
+        print("kappa %s: exit %d: %s" % (words[0], done.returncode, done.stderr.strip()[:300]), file=sys.stderr, flush=True)
     return done.stdout.strip() if done.returncode == 0 else None
 
 
@@ -46,12 +51,12 @@ def of_bytes(data):
 
 
 def step(name, tool, inputs):
-    """The key of a step, in the kernel track's shared layout: the κ of compact JSON with sorted
-    keys, {"inputs":{role:κ},"spec":"hologram/kernel-step/1","step":name,"tool":tool}."""
+    """The key of a step, in the kernel track's shared layout: the CID of the canonical DAG-CBOR
+    block {"inputs":{role:link},"spec":"hologram/kernel-step/1","step":name,"tool":tool}, made by
+    `kappa step-key`, the one encoder every lane and reader shares."""
     if not ON or not all(inputs.values()):
         return None
-    text = json.dumps({"spec": SPEC, "step": name, "inputs": inputs, "tool": tool}, sort_keys=True, separators=(",", ":"))
-    return of_bytes(text.encode())
+    return _run("step-key", name, tool, *("%s=%s" % pair for pair in sorted(inputs.items())))
 
 
 # Memo reads this process made: found, and asked for but not there.

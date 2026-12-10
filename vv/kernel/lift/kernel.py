@@ -579,6 +579,14 @@ def survey(tree, out, keep=None):
     what stops the rest, by how many it stops. Lifting is a translation; nothing here is checked
     or run, and the survey says so."""
     import multiprocessing
+    saved = os.environ.get("SURVEY_SAVED")
+    if saved and os.path.isfile(saved):
+        # The survey made once for this tree, lifter and file list (the build-once job), its
+        # folders already in KEEP: read back, not compiled again.
+        with open(saved, encoding="utf-8") as handle:
+            rows, sources = json.load(handle)
+        print("survey: %d functions read back from %s" % (len(rows), saved), file=sys.stderr, flush=True)
+        return summarize_survey(rows, sources, out)
     jobs = [job[:4] + (keep,) for job in survey_sources(tree)]
     if kstore.ON:
         # What every unit's code depends on besides its command: the tree's commit, its
@@ -601,6 +609,13 @@ def survey(tree, out, keep=None):
                 seen.add(mark)
                 rows.append(row)
     rows.sort(key=lambda r: (r["source"], r["symbol"]))
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, "survey-rows.json"), "w", encoding="utf-8") as handle:
+        json.dump([rows, sources], handle, sort_keys=True, default=lambda o: sorted(o) if isinstance(o, (set, frozenset)) else str(o))
+    return summarize_survey(rows, sources, out)
+
+
+def summarize_survey(rows, sources, out):
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "survey.tsv"), "w", encoding="utf-8", newline=NL) as handle:
         handle.write(TAB.join(["key", "symbol", "source", "in", "lift", "causes", "model words", "memory places"]) + NL)
@@ -653,6 +668,10 @@ def survey(tree, out, keep=None):
     return rows
 
 
+# Certified bodies' files put into the κ store this run: stored, failed, or missing a file.
+CERTIFIED_PUT = {"stored": 0, "failed": 0, "no files": 0}
+
+
 def measured_bundles():
     """Once a job, after the first bundle's build: what LexLean left in the project, by its top
     folders, in files and MB, to stderr, so the part that is the same in every project (a
@@ -693,6 +712,10 @@ def tested(tree, out, size, limit, shard=0, of=1):
     taken = [r for r in rows if r["lift"] == "lifted" and r.get("folder")]
     # vmlinux first, then modules; a fixed order so a limit cuts the same functions each time.
     taken.sort(key=lambda r: (r["where"] != "vmlinux", r["source"], r["symbol"]))
+    only = os.environ.get("LANE_ONLY")
+    if only:
+        # One function, or a few by name, alone: to see whether a refusal follows it out of its bundle.
+        taken = [r for r in taken if r["symbol"] in only.split(",")]
     if limit:
         taken = taken[:limit]
     # One model a body: functions that are the same code under other names share its row.
@@ -753,13 +776,20 @@ def tested(tree, out, size, limit, shard=0, of=1):
             # A certified body's projection, for a run that links it into a kernel (the built-in
             # swap): step "certify" over the files its verdict rests on. Such a run takes the
             # verdict from the results branch and runs the side-by-side test again itself.
-            if tools and row.get("checked") == "kernel-checked" and re.fullmatch(r"\d+ compared, 0 differ", row.get("differential", "")):
+            # Certified: checked, agreeing, and its planted defect caught; a body with no defect
+            # planted, or one not caught, is not certified and its files are not kept.
+            if tools and row.get("checked") == "kernel-checked" and re.fullmatch(r"\d+ compared, 0 differ", row.get("differential", "")) \
+                    and str(row.get("defect", "")).startswith("caught"):
                 here = os.path.join(work, folder)
                 outputs = {role: os.path.join(here, name) for role, name in
                            (("projected", "lifted_model.rs"), ("defect", "defect_model.rs"), ("boundary", "boundary.rs"))
                            if os.path.isfile(os.path.join(here, name))}
                 if "projected" in outputs and "boundary" in outputs:
-                    kstore.keep_files(certify_key(folder), outputs)
+                    stored = kstore.keep_files(certify_key(folder), outputs)
+                    CERTIFIED_PUT["stored" if stored else "failed"] += 1
+                else:
+                    CERTIFIED_PUT["no files"] += 1
+                    print("certify: %s has %s" % (folder, sorted(outputs)), file=sys.stderr, flush=True)
             if row.get("checked") == "kernel-checked" and re.fullmatch(r"\d+ compared, \d+ differ", row.get("differential", "")):
                 with open(os.path.join(kept_at, address(folder) + ".json"), "w", encoding="utf-8") as handle:
                     json.dump(dict({k: row[k] for k in KEPT if k in row}, symbol=row["symbol"], source=row["source"]), handle)
@@ -799,7 +829,9 @@ def tested(tree, out, size, limit, shard=0, of=1):
           + (f" **{unreached} were not reached in the time allowed and read `not run`: the next run takes them up.**" if unreached else "") + NL)
     print(f"- Reuse by κ in this part: {reused} of {len(order)} bodies from settled rows ({100 * reused // max(1, len(order))}%); "
           f"{len(taken) - len(order)} functions took a row of another name's same body; "
-          f"memo reads {kstore.READS['hit']} found, {kstore.READS['miss']} not there." + NL)
+          f"memo reads {kstore.READS['hit']} found, {kstore.READS['miss']} not there; "
+          f"certified files into the store: {CERTIFIED_PUT['stored']} stored, {CERTIFIED_PUT['failed']} failed, "
+          f"{CERTIFIED_PUT['no files']} without their files (store {'on' if kstore.ON else 'off'}, tools {'set' if tools else 'unset'})." + NL)
 
     def ranked(title, values):
         counts = {}
@@ -981,6 +1013,9 @@ def main(argv):
                int(argv[6]) if len(argv) > 6 else 0, int(argv[7]) if len(argv) > 7 else 1)
     elif len(argv) == 4 and argv[1] == "survey":
         survey(argv[2], argv[3])
+    elif len(argv) == 4 and argv[1] == "survey-keep":
+        # The survey with its lifted folders kept in OUT/work, and its rows in OUT/survey-rows.json.
+        survey(argv[2], argv[3], keep=os.path.join(argv[3], "work"))
     elif len(argv) == 3 and argv[1] == "names":
         with open(argv[2], "rb") as handle:
             print(json.dumps([b["name"] for b in tomllib.load(handle).get("batch", [])]))

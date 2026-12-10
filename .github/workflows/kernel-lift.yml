@@ -28,6 +28,9 @@ on:
       limit:
         description: "tested: take only this many functions (0: all)."
         default: "0"
+      only:
+        description: "files: only these functions, by name, comma-separated (empty: all)."
+        default: ""
       part:
         description: "tested: run only this part of the shards (blank: every part). Its kept rows are read as before."
         default: ""
@@ -45,7 +48,7 @@ permissions:
 concurrency:
   # The recording job alone is its own group: it is small, and must neither cancel a long run on
   # this branch nor wait for it. A new branch could not read this branch's cached oracle.
-  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'toolchain' && '-toolchain' || '' }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || (inputs.batches == 'files' || inputs.batches == 'outline') && '-files' || inputs.batches == 'tree' && '-tree' || startsWith(inputs.batches, 'steps') && '-steps' || '' }}${{ inputs.limit && inputs.limit != '0' && format('-small-{0}', github.run_id) || '' }}
+  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'toolchain' && '-toolchain' || '' }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || (inputs.batches == 'files' || inputs.batches == 'outline') && '-files' || inputs.batches == 'tree' && '-tree' || startsWith(inputs.batches, 'steps') && '-steps' || '' }}${{ ((inputs.limit && inputs.limit != '0') || inputs.only) && format('-small-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
@@ -106,6 +109,10 @@ jobs:
           KAPPA_ROOT="$RUNNER_TEMP/kappa" sh vv/kernel/lift/kappa.sh setup .
       - run: command -v b3sum || sudo apt-get install -y -q b3sum || true
       - run: sh vv/kernel/lift/steps.sh
+      # Every variable the kernel workflows' scripts read is defined where it can come from.
+      - run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages -q pyyaml==6.0.2
+          PYTHONIOENCODING=utf-8 python3 vv/kernel/lift/envcheck.py .github/workflows/kernel-*.yml
       # GitHub's cache by κ, as the certifying parts write it and the linking job reads it: a small
       # file saved under its key, restored to the same path, its bytes the same.
       - uses: actions/setup-node@v4
@@ -182,6 +189,7 @@ jobs:
           sh elan-init.sh -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          "$HOME/.elan/bin/elan" default "$LEAN_TOOLCHAIN"
           curl -sSfL https://sh.rustup.rs -o rustup-init.sh
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -369,6 +377,7 @@ jobs:
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
           sh elan-init.sh -y --default-toolchain none
           "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          "$HOME/.elan/bin/elan" default "$LEAN_TOOLCHAIN"
           curl -sSfL https://sh.rustup.rs -o rustup-init.sh
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
@@ -623,6 +632,7 @@ jobs:
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
           sh elan-init.sh -y --default-toolchain none
           "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          "$HOME/.elan/bin/elan" default "$LEAN_TOOLCHAIN"
           curl -sSfL https://sh.rustup.rs -o rustup-init.sh
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
@@ -638,6 +648,11 @@ jobs:
       # Rows settled by any earlier run, from the branch results/kernel-rows (shared with the
       # modelled lane): a cache eviction costs a rebuild of the tree, never a verdict.
       # Names, addresses and verdicts only.
+      # kappa, the one encoder of rows and keys (CIDs, DAG-CBOR blocks); a store of this job only.
+      - name: kappa
+        run: |
+          mkdir -p "$RUNNER_TEMP/kappa"
+          KAPPA_ROOT="$RUNNER_TEMP/kappa" sh repo/vv/kernel/lift/kappa.sh setup repo
       - name: Rows already settled, from the results branch
         run: |
           set -eu
@@ -648,6 +663,7 @@ jobs:
           echo "LANE_CODE=$code" >> "$GITHUB_ENV"
           # The job that writes rows has no tree: it takes the code key from here.
           mkdir -p tested/rows && echo "$code" > tested/rows/code.txt
+          python3 repo/vv/kernel/lift/keep.py reuse repo/vv/kernel/lift > tested/rows/reuse.json
           if git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" store; then
             python3 repo/vv/kernel/lift/keep.py load store "$code" "$LEXLEAN_TAG" tested/rows
           else
@@ -711,6 +727,10 @@ jobs:
           pattern: rows-*
           path: rows
           merge-multiple: true
+      - name: kappa, the one encoder of rows
+        run: |
+          mkdir -p "$RUNNER_TEMP/kappa"
+          KAPPA_ROOT="$RUNNER_TEMP/kappa" sh repo/vv/kernel/lift/kappa.sh setup repo
       - name: Add the rows, and push
         run: |
           set -eu
@@ -753,6 +773,8 @@ jobs:
     outputs:
       key: ${{ steps.key.outputs.key }}
       kappa: ${{ steps.kappa.outputs.kappa }}
+      survey: ${{ steps.key.outputs.survey }}
+      survey_kappa: ${{ steps.kappa.outputs.survey }}
     container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
     timeout-minutes: 120
     env:
@@ -811,12 +833,21 @@ jobs:
       # Named by what the build is made from: the kernel's commit, configuration B's commit,
       # Debian's snapshot (clang) and the way the tree is kept.
       - id: key
-        run: echo "key=kernel-b-tree-$LINUX_COMMIT-$CONFIGURATION_COMMIT-$DEBIAN_SNAPSHOT-boot-${{ hashFiles('repo/vv/kernel/lift/tree.sh') }}" | tee -a "$GITHUB_OUTPUT"
+        run: |
+          tree=kernel-b-tree-$LINUX_COMMIT-$CONFIGURATION_COMMIT-$DEBIAN_SNAPSHOT-boot-${{ hashFiles('repo/vv/kernel/lift/tree.sh') }}
+          echo "key=$tree" | tee -a "$GITHUB_OUTPUT"
+          # The survey of B's listed files: the tree, the lifter, the survey's code and the lists.
+          echo "survey=kernel-b-survey-${tree#kernel-b-tree-}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/kernel.py', 'repo/vv/kernel/lift/files-b.txt', 'repo/vv/kernel/lift/files-b2.txt') }}" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: built
         with:
           path: built
           key: ${{ steps.key.outputs.key }}
+      - uses: actions/cache/restore@v4
+        id: surveyed
+        with:
+          path: survey
+          key: ${{ steps.key.outputs.survey }}
       - name: Build B and keep what the build made
         if: steps.built.outputs.cache-hit != 'true'
         run: |
@@ -832,20 +863,42 @@ jobs:
           echo "modules built: $(find . -name '*.ko' | wc -l)"
           df -h . | tail -1
           cd ..
+          echo "build B: $(( $(date +%s) - start )) s"
+      # Every listed file through the lifter, once for all parts: its rows and lifted folders.
+      - name: The survey of B's listed files, once
+        if: steps.surveyed.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          start=$(date +%s)
+          if [ ! -d linux ]; then cp -a built linux && sh repo/vv/kernel/lift/tree.sh join linux; fi
+          cat repo/vv/kernel/lift/files-b.txt repo/vv/kernel/lift/files-b2.txt > lift-files.txt
+          LIFT_FILES="$PWD/lift-files.txt" KAPPA_IR=0 python3 repo/vv/kernel/lift/kernel.py survey-keep linux survey > survey.md
+          head -5 survey.md
+          echo "survey: $(( $(date +%s) - start )) s"
+      - name: Keep what the build made
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
           sh repo/vv/kernel/lift/tree.sh keep linux
           mv linux built
-          echo "build B: $(( $(date +%s) - start )) s"
       - id: kappa
         run: |
           set -eu
           kappa=$(sh repo/vv/kernel/lift/tree.sh kappa built)
           echo "the kept tree's κ: $kappa"
           echo "kappa=$kappa" >> "$GITHUB_OUTPUT"
+          survey=$(sh repo/vv/kernel/lift/tree.sh kappa survey)
+          echo "the survey's κ: $survey"
+          echo "survey=$survey" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/save@v4
         if: steps.built.outputs.cache-hit != 'true'
         with:
           path: built
           key: ${{ steps.key.outputs.key }}
+      - uses: actions/cache/save@v4
+        if: steps.surveyed.outputs.cache-hit != 'true'
+        with:
+          path: survey
+          key: ${{ steps.key.outputs.survey }}
       # The tree's κ where another workflow can read it: a one-line file, its own cache entry.
       - run: echo "${{ steps.kappa.outputs.kappa }}" > /tmp/kernel-b-tree-kappa
       - uses: actions/cache/save@v4
@@ -912,6 +965,7 @@ jobs:
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
           sh elan-init.sh -y --default-toolchain none
           "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          "$HOME/.elan/bin/elan" default "$LEAN_TOOLCHAIN"
           curl -sSfL https://sh.rustup.rs -o rustup-init.sh
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
@@ -940,6 +994,18 @@ jobs:
           date +%s > /tmp/t-lane
       - uses: actions/cache/restore@v4
         with:
+          path: survey
+          key: ${{ needs.files-tree.outputs.survey }}
+          fail-on-cache-miss: true
+      - name: The survey, its κ checked, read back
+        run: |
+          set -eu
+          got=$(sh repo/vv/kernel/lift/tree.sh kappa survey)
+          if [ "$got" != "${{ needs.files-tree.outputs.survey_kappa }}" ]; then echo "the restored survey is not the one made: κ $got"; exit 1; fi
+          mkdir -p tested && mv survey/work tested/work
+          echo "SURVEY_SAVED=$PWD/survey/survey-rows.json" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v4
+        with:
           path: tested/rows
           key: lift-rows-${{ env.LEXLEAN_TAG }}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/lane.py') }}-files-${{ github.run_id }}
           restore-keys: |
@@ -949,6 +1015,7 @@ jobs:
           BUNDLE: ${{ inputs.bundle }}
           ASKED: ${{ inputs.batches }}
           LIMIT: ${{ inputs.limit }}
+          LANE_ONLY: ${{ inputs.only }}
           LIFT_SECONDS: "9900"
         run: |
           set -eu
@@ -961,6 +1028,11 @@ jobs:
           export LANE_CODE=$(python3 repo/vv/kernel/lift/keep.py code repo/vv/kernel/lift)
           export LANE_TOOLS="lane:$LANE_CODE"
           mkdir -p tested/rows && echo "$LANE_CODE" > tested/rows/code.txt
+          python3 repo/vv/kernel/lift/keep.py reuse repo/vv/kernel/lift > tested/rows/reuse.json
+          # Rows settled by any earlier run of this code and release: those bodies are not run again.
+          if git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" store; then
+            python3 repo/vv/kernel/lift/keep.py load store "$LANE_CODE" "$LEXLEAN_TAG" tested/rows
+          fi
           case " $ASKED " in *" outline "*)
             # The build in outline (what its functions call; which files the lifter takes whole),
             # and the next batch chosen from it: about 2,000 functions, the first batch left out.
@@ -1285,6 +1357,7 @@ jobs:
           sh elan-init.sh -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          "$HOME/.elan/bin/elan" default "$LEAN_TOOLCHAIN"
           curl -sSfL https://sh.rustup.rs -o rustup-init.sh
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
