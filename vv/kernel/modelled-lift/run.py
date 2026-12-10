@@ -600,8 +600,13 @@ def survey():
         for mark in takes:
             record = by_mark[mark]
             inside = [m for m in closure([mark]) if m != mark]
+            # symbol, unit, source, globals named (it and its callees), callees, then what an
+            # entry needs: argument count, each argument's width (64 for a pointer), the width
+            # returned (0 for void), which arguments are pointers, and the entry definition
             line = TAB.join([record["symbol"], str(mark[0]), source_of[mark[0]], str(len(record.get("globals", []))),
-                             ",".join(f"{m[1]}@{m[0]}" for m in inside)])
+                             ",".join(f"{m[1]}@{m[0]}" for m in inside), str(record["arguments"]),
+                             ",".join(str(width) for width in record["widths"]), str(record["returns"]),
+                             ",".join(str(at) for at in record["pointers"]), record["name"]])
             handle.write(line + NL)
             print("TRANSLATABLE" + TAB + line)
     out.append(f"The translator takes today (no call through a pointer, no made-up address, in the function or its callees): {len(takes):,} of {len(lifted_final):,} "
