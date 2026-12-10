@@ -1625,6 +1625,112 @@ class Function:
         raise Refuse("a block that ends in something the reader does not understand")
 
     # -- the whole function --
+    def origins(self):
+        """Where each load and store reaches, by where its address came from: an argument's
+        region, a named global, constant data, a pointer read from memory, the function's own
+        stack, a pointer a callee returned; several of those is "mixed", none (a number) is
+        "computed". Read from the text alone, so the model's text is unchanged by it.
+
+        Returns (each access in order as [load|store|copy|assembly, origin], the origins of the
+        pointers passed to callees)."""
+        def source(token):
+            if token.startswith("@"):
+                name = token[1:].strip('"')
+                if name in self.module.functions or name in self.module.declared:
+                    return set()
+                line = self.module.globals.get(name, "")
+                return {"constant" if re.search(r"\bconstant\b", line.partition(" = ")[2]) else "global"}
+            return None
+
+        def operands(tokens):
+            return [token for token in tokens if token.startswith("%") or token.startswith("@")]
+
+        known = {"%" + name: {"argument"} for name, kind in self.arguments if self.layout.resolve(kind)[0] == "ptr"}
+        steps = [tokens for label in self.reach for tokens in self.blocks[label]]
+
+        def of(token):
+            fixed = source(token)
+            return fixed if fixed is not None else known.get(token, set())
+
+        def value_after(tokens, at):
+            """The value a `ptr` at `at` introduces, past any attributes; None for a type alone."""
+            depth = 0
+            for token in tokens[at + 1:]:
+                if token in ("(", "["):
+                    depth += 1
+                elif token in (")", "]"):
+                    if depth == 0:
+                        return None
+                    depth -= 1
+                elif depth == 0 and token == ",":
+                    return None
+                elif depth == 0 and (token.startswith("%") or token.startswith("@") or token in ("null", "undef", "poison") or re.fullmatch(r"-?\d+", token) and tokens[tokens.index(token) - 1] not in ("align", "dereferenceable")):
+                    return token
+            return None
+
+        def pointer_values(tokens):
+            return [found for found in (value_after(tokens, at) for at, token in enumerate(tokens) if token == "ptr") if found is not None]
+
+        def after_ptr(tokens, last=False):
+            found = pointer_values(tokens)
+            return (found[-1] if last else found[0]) if found else None
+
+        for _ in range(len(steps) + 1):
+            changed = False
+            for tokens in steps:
+                if len(tokens) < 3 or tokens[1] != "=":
+                    continue
+                target, word, rest = tokens[0], tokens[2], tokens[3:]
+                if word == "alloca":
+                    found = {"stack"}
+                elif word in ("load", "atomicrmw", "cmpxchg"):
+                    found = {"loaded"}
+                elif word in ("call", "tail", "musttail", "notail", "invoke", "callbr"):
+                    found = {"returned"}
+                elif word == "getelementptr":
+                    base = after_ptr(rest)
+                    found = of(base) if base else set()
+                elif word in ("phi", "select", "bitcast", "addrspacecast", "inttoptr", "ptrtoint", "freeze", "add", "sub", "or", "and", "xor"):
+                    found = set().union(*[of(token) for token in operands(rest)]) if operands(rest) else set()
+                else:
+                    continue
+                if found - known.get(target, set()):
+                    known[target] = known.get(target, set()) | found
+                    changed = True
+            if not changed:
+                break
+
+        def label(origins):
+            return "computed" if not origins else next(iter(origins)) if len(origins) == 1 else "mixed"
+
+        accesses, passes = [], set()
+        for tokens in steps:
+            body = tokens[2:] if len(tokens) > 2 and tokens[1] == "=" else tokens
+            word = body[0] if body else ""
+            if word in ("load", "atomicrmw", "cmpxchg"):
+                place = after_ptr(body[1:])
+                accesses.append(["load" if word == "load" else "update", label(of(place)) if place else "computed"])
+            elif word == "store":
+                place = after_ptr(body[1:], last=True)
+                accesses.append(["store", label(of(place)) if place else "computed"])
+            elif word in ("call", "tail", "musttail", "notail"):
+                text = " ".join(body)
+                if re.search(r"@llvm\.(lifetime|dbg|assume|experimental\.noalias|prefetch|invariant)", text):
+                    continue
+                opened = [at for at, token in enumerate(body) if token == "("]
+                quoted = [at for at, token in enumerate(body) if token.startswith('"')]
+                if " asm " in " " + text + " " and len(quoted) >= 2:
+                    opened = [at for at in opened if at > quoted[1]]
+                inner = body[opened[0] + 1:] if opened else []
+                pointers = pointer_values(inner)
+                if " asm " in " " + text + " " or "@llvm.mem" in text:
+                    for place in pointers:
+                        accesses.append(["assembly" if " asm " in " " + text + " " else "copy", label(of(place))])
+                else:
+                    for place in pointers:
+                        passes |= of(place) or {"computed"}
+        return accesses, sorted(passes)
+
     def lift(self):
         self.analyse()
         definitions = []
@@ -1680,6 +1786,7 @@ class Function:
         parameters = [f"{TAKES}memory : {MEMORY}", f"callbacks : {CALLBACKS}", "fuel : Nat"] + registers
         definitions.append("definition{" + NL + f"  name: {self.name}," + NL + f"  parameters: [{', '.join(parameters)}]," + NL + "  result: (Option Ran)," + NL
                            + f"  body: {opening}({self.block_name(self.entry)}{GIVES} {placed} callbacks fuel{terms}){closing}," + NL + "  axioms: [Quot.sound, propext]" + NL + "}" + NL)
+        tagged = self.origins()
         return {
             "symbol": self.symbol,
             "name": self.name,
@@ -1699,6 +1806,9 @@ class Function:
             "internal": self.internal,
             # the globals this function itself names: [parameter, symbol, whether the symbol is its file's own]
             "templates": sorted(self.templates),
+            # each load and store in order, tagged by where its address came from (see origins)
+            "accesses": tagged[0],
+            "passes": tagged[1],
             "globals_own": sorted([parameter, symbol, internal] for parameter, (symbol, internal) in self.named_symbols.items()),
             "calls": sorted(set(self.calls)),
             "defect": self.planted,

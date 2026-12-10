@@ -357,6 +357,12 @@ def survey():
         for fact in facts:
             fact_of[(index, fact["name"])] = fact
     final, held, holds = lift.assemble(records)
+    # the hand-written base, as if given: each routine stands in for the kernel's, by name and
+    # number of arguments; nothing of its text is needed to count what it releases
+    BASE = {"kfree": 1, "mutex_lock": 1}
+    stand_ins = [{"unit": -1, "symbol": symbol, "name": "base_" + symbol, "internal": False, "calls": [], "arguments": count, "text": "",
+                  "globals_own": [], "accesses": [], "passes": []} for symbol, count in BASE.items()]
+    with_base = [record for record in lift.assemble(records + stand_ins)[0] if record["unit"] != -1]
     final_marks = {(record["unit"], record["symbol"]): record for record in final}
 
     # the census's own rule for one function seen in many sources
@@ -597,6 +603,36 @@ def survey():
         out.append(f"| {note} | {count:,} |")
     out.append(f"| has a loop (fuel is the caller's; no bound is claimed) | {sum(1 for m in lifted_final if by_mark[m]['loops']):,} |")
     out.append("")
+    # where memory accesses reach, by the origin of their address (lift.py, Function.origins)
+    by_record = {(record["unit"], record["symbol"]): record for record in final}
+    alone_only = {}
+    for record in final:  # callees come first
+        mine = all(origin == "argument" for _, origin in record["accesses"]) and set(record["passes"]) <= {"argument"}
+        callees = [by_record.get((record["unit"], symbol)) or next((r for r in final if r["symbol"] == symbol and not r["internal"]), None) for symbol, _ in record["calls"]]
+        alone_only[(record["unit"], record["symbol"])] = mine and all(callee is not None and alone_only.get((callee["unit"], callee["symbol"])) for callee in callees)
+    tally = {}
+    for record in final:
+        for kind, origin in record["accesses"]:
+            tally[origin] = tally.get(origin, 0) + 1
+    touching = [m for m in lifted_final if any(by_record[m]["accesses"]) or by_record[m]["calls"]]
+    untouched = [m for m in lifted_final if m not in touching]
+    inside = [m for m in touching if alone_only.get(m)]
+    out.append("")
+    out.append(f"Where the memory accesses of the {len(lifted_final):,} functions that lift with everything they call reach, by where each address came from. "
+               "A function fits an in-place parameter when it and everything it calls touch memory only through its arguments' own regions." + NL)
+    out.append("| Of the functions that lift with everything they call | Functions | Lines |" + NL + "|---|---|---|")
+    out.append(f"| touch no memory and call nothing | {len(untouched):,} | {sum(fact_of[m]['lines'] for m in untouched):,} |")
+    out.append(f"| touch memory only through their arguments' regions, callees included | {len(inside):,} | {sum(fact_of[m]['lines'] for m in inside):,} |")
+    out.append(f"| reach anything else (a global, the stack, a loaded pointer, constant data) | {len(touching) - len(inside):,} | {sum(fact_of[m]['lines'] for m in touching if m not in inside):,} |")
+    out.append("")
+    out.append("| Accesses, by where the address came from | Loads and stores |" + NL + "|---|---|")
+    for origin, count in sorted(tally.items(), key=lambda item: -item[1]):
+        out.append(f"| {origin} | {count:,} |")
+    out.append("")
+    marks_base = {(record["unit"], record["symbol"]) for record in with_base}
+    released = [m for m in kept_marks if m in marks_base and m not in set(lifted_final)]
+    out.append(f"With hand-written `kfree` and `mutex_lock` given (by name and number of arguments), {len(released):,} more functions "
+               f"({sum(fact_of[m]['lines'] for m in released):,} lines) lift with everything they call: {len(lifted_final) + len(released):,} in all." + NL)
     out.append("| Functions that name a global variable (its address a parameter, its bytes in memory) | Functions | Lines |" + NL + "|---|---|---|")
     for label, marks in (("lift on their own", lifted_alone), ("lift with everything they call", lifted_final)):
         named = [m for m in marks if m in alone and alone[m].get("globals_own")]

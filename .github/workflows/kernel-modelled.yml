@@ -295,6 +295,14 @@ jobs:
           python3 -W ignore repo/vv/kernel/modelled-lift/eight.py "$RUNNER_TEMP/eight" translator/vv/kernel/translate > "$RUNNER_TEMP/eight.md" 2>&1 || status=$?
           cat "$RUNNER_TEMP/eight.md" | tee -a "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      - name: The hand-written base (kfree, mutex_lock) checked, and held to its described behaviour
+        run: |
+          set -eu
+          cd repo/vv/kernel/modelled-lift
+          status=0
+          { python3 -W ignore base_check.py "$RUNNER_TEMP/base" && python3 -W ignore base_test.py; } > "$RUNNER_TEMP/base.md" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/base.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - name: The same through compiled Lean, with planted defects
         run: |
           set -eu
