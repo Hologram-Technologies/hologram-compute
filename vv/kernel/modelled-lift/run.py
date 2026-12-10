@@ -36,6 +36,7 @@ ROUNDS = 8
 WORDS = "modelled, agrees with the kernel's compiled function on generated inputs"
 
 
+FIRST_DIFFER = {}  # mark -> the line of its first differing call, from the last run_bundle
 MODEL_SECONDS = int(os.environ.get("MODEL_SECONDS", "120"))
 
 
@@ -54,6 +55,25 @@ def measured(texts, record, calls_path):
     worker = multiprocessing.get_context("fork").Process(target=child)
     worker.start()
     answer = reader.recv() if reader.poll(footprint.SECONDS + 30) else "not measured: out of time"
+    worker.kill()
+    worker.join()
+    return answer
+
+
+def diagnosed(texts, record, calls_path, number):
+    """diagnose.diagnose in a child process with a hard limit, as for the footprint."""
+    import diagnose
+    reader, writer = multiprocessing.Pipe(duplex=False)
+
+    def child():
+        try:
+            writer.send(diagnose.diagnose(texts, record, calls_path, number))
+        except BaseException as error:  # noqa: BLE001 - said in the cell
+            writer.send(f"not diagnosed: {type(error).__name__}")
+
+    worker = multiprocessing.get_context("fork").Process(target=child)
+    worker.start()
+    answer = reader.recv() if reader.poll(60) else "not diagnosed: out of time"
     worker.kill()
     worker.join()
     return answer
@@ -1021,6 +1041,8 @@ def run_bundle(work, name, records, entries):
                 print(f"out of time: {record_name} after {MODEL_SECONDS} s", flush=True)
                 continue
             found = re.search(r"calls (\d+) agree (\d+) differ (\d+) no-claim (\d+) trapped (\d+)", done.stdout)
+            first = re.search(r"first differing call: line (\d+)", done.stdout)
+            FIRST_DIFFER[mark] = int(first.group(1)) if first else None
             counts[mark] = tuple(int(part) for part in found.groups()) if found else None
     shutil.rmtree(folder, ignore_errors=True)
     return code == 0, counts
@@ -1147,7 +1169,7 @@ def tested():
         for line in open(kept_path, encoding="utf-8"):
             cells = line.rstrip(NL).split(TAB)
             if len(cells) >= 5:
-                known[cells[0]] = cells + [""] * (13 - len(cells))
+                known[cells[0]] = cells + [""] * (14 - len(cells))
     # The results branch: one file a finished row, named by its key, which a cache eviction
     # cannot take. Rows only: keys, a symbol, counts and a verdict.
     store = os.environ.get("ROWS_STORE")
@@ -1158,7 +1180,7 @@ def tested():
                 if name.endswith(".tsv"):
                     cells = open(os.path.join(folder, name), encoding="utf-8").read().rstrip(NL).split(TAB)
                     if len(cells) >= 5:
-                        known[cells[0]] = cells + [""] * (13 - len(cells))
+                        known[cells[0]] = cells + [""] * (14 - len(cells))
     stored = set(known)
     keys = {mark: row_key(mark) for mark in mine}
     twins_of = {mark: twin_key(mark) for mark in mine}
@@ -1168,7 +1190,7 @@ def tested():
             kept_row = kstore.get("modelled", keys[mark])
             if kept_row:
                 cells = kept_row.decode("utf-8").rstrip(NL).split(TAB)
-                known[cells[0]] = cells + [""] * (13 - len(cells))
+                known[cells[0]] = cells + [""] * (14 - len(cells))
 
     def own(cells, mark):
         """A row answered for a key, said of this function: the key covers the bodies of it and
@@ -1226,6 +1248,7 @@ def tested():
     if current:
         bundles.append(current)
     true_counts, caught, planted_any, prints = {}, {}, {}, {}
+    firsts, why_differs = {}, {}
 
     def row_of(mark):
         counts = true_counts.get(mark)
@@ -1253,7 +1276,8 @@ def tested():
                 verdict = "agrees, defect not caught"
             cells = [str(part_) for part_ in counts] + [str(caught.get(mark, 0)), ""]
         # the twelfth cell is why it was not run; the thirteenth, where its accesses land (footprint.py)
-        return [keys[mark], fact_of[mark]["key"][:32], mark[1], str(fact_of[mark]["lines"]), verdict] + cells + [prints.get(mark, "")]
+        # the fourteenth, for a function that differs, what differs on its first differing call
+        return [keys[mark], fact_of[mark]["key"][:32], mark[1], str(fact_of[mark]["lines"]), verdict] + cells + [prints.get(mark, ""), why_differs.get(mark, "")]
 
     def save():
         for mark in twins:
@@ -1295,15 +1319,25 @@ def tested():
             continue
         inside = closure(bundle)
         entries = [(mark, by_mark[mark]["name"], direct[mark][0]) for mark in bundle]
+        FIRST_DIFFER.clear()
         ok, counts = run_bundle(work, f"t{at}", [by_mark[m] for m in inside], entries)
         if not ok and len(bundle) > 1:
             # one function the build refuses must not take its neighbours with it
             for mark in bundle:
                 ok_one, counts_one = run_bundle(work, f"t{at}s", [by_mark[m] for m in closure([mark])], [(mark, by_mark[mark]["name"], direct[mark][0])])
                 true_counts[mark] = counts_one.get(mark) if ok_one else "refused"
+                firsts[mark] = FIRST_DIFFER.get(mark)
         else:
             for mark in bundle:
                 true_counts[mark] = counts.get(mark) if ok else "refused"
+        if ok or len(bundle) == 1:
+            for mark in bundle:
+                firsts[mark] = FIRST_DIFFER.get(mark)
+        # what differs, on each differing function's first differing call (diagnose.py)
+        for mark in bundle:
+            counts = true_counts.get(mark)
+            if isinstance(counts, tuple) and counts[2] > 0 and firsts.get(mark):
+                why_differs[mark] = diagnosed([by_mark[m]["text"] for m in closure([mark])], by_mark[mark], direct[mark][0], firsts[mark])
         good = [mark for mark in bundle if isinstance(true_counts.get(mark), tuple) and true_counts[mark][2] == 0 and true_counts[mark][1] > 0]
         for which in range(DEFECT_ROUNDS):
             pending = [mark for mark in good if mark not in caught]

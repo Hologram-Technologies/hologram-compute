@@ -74,7 +74,7 @@ def main():
         for line in open(path, encoding="utf-8"):
             cells = line.rstrip(NL).split(TAB)
             if len(cells) >= 5:
-                rows.append(cells + [""] * (13 - len(cells)))
+                rows.append(cells + [""] * (14 - len(cells)))
     tallies = {}
     for cells in rows:
         entry = tallies.setdefault(cells[4], [0, 0, 0, 0, 0, 0])
@@ -102,6 +102,19 @@ def main():
     for said, (count, size) in sorted(causes.items(), key=lambda item: -item[1][0])[:20]:
         out.append(f"| {said} | {count:,} | {size:,} |")
     out += footprints(rows)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import diagnose
+    kinds = {}
+    for cells in rows:
+        if cells[4] == "differs":
+            kind = diagnose.kind_of(cells[13]) or "not diagnosed (a row from before the diagnosis)"
+            entry = kinds.setdefault(kind, [0, 0])
+            entry[0] += 1
+            entry[1] += int(cells[3] or 0)
+    if kinds:
+        out += ["", "| What differs on a differing function's first differing call (diagnose.py) | Functions | Lines |", "|---|---|---|"]
+        for kind, (count, size) in sorted(kinds.items(), key=lambda item: -item[1][0]):
+            out.append(f"| {kind} | {count:,} | {size:,} |")
     differing = sorted(cells[2] for cells in rows if cells[4] == "differs")
     loose = sorted(cells[2] for cells in rows if cells[4] == "agrees, defect not caught")
     out += ["", f"Functions where a call differs ({len(differing)}): " + (", ".join(f"`{name}`" for name in differing[:300]) or "none") + ".",
