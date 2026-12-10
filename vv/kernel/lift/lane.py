@@ -520,6 +520,9 @@ def through(rows, lifted, out, size=40, workers=4):
                 return
             counted, problem = side_by_side(folder, library, "differ", log)
             row["differential"] = problem or "%d compared, %d differ" % counted
+            if counted and counted[1] > 0:
+                first = [line for line in log[-1].splitlines() if line.startswith("first difference")]
+                print("differs from its original: %s in %s; %s" % (row["symbol"], row["source"], (first or ["-"])[0][:3000]), file=sys.stderr, flush=True)
             if changed.get(ident):
                 row["defect"] = "not caught"
                 for other in changed[ident]:
