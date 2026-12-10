@@ -45,7 +45,7 @@ permissions:
 concurrency:
   # The recording job alone is its own group: it is small, and must neither cancel a long run on
   # this branch nor wait for it. A new branch could not read this branch's cached oracle.
-  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || (inputs.batches == 'files' || inputs.batches == 'outline') && '-files' || inputs.batches == 'steps' && '-steps' || '' }}
+  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'toolchain' && '-toolchain' || '' }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || (inputs.batches == 'files' || inputs.batches == 'outline') && '-files' || inputs.batches == 'steps' && '-steps' || '' }}
   cancel-in-progress: true
 
 env:
@@ -104,11 +104,34 @@ jobs:
           KAPPA_ROOT="$RUNNER_TEMP/kappa" sh vv/kernel/lift/kappa.sh setup .
       - run: sh vv/kernel/lift/steps.sh
 
+  # The toolchain image, built once on the owner's runner and kept in its local registry by digest:
+  # every container job there runs that digest (repository variable KERNEL_TOOLCHAIN_IMAGE) and
+  # installs nothing. Input word: toolchain. Nothing kernel-derived is in it.
+  toolchain:
+    name: The toolchain image, kept by digest
+    if: ${{ inputs.batches == 'toolchain' }}
+    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: vv/kernel/toolchain
+      - run: |
+          set -eu
+          tag=$(cat vv/kernel/toolchain/Dockerfile | sha256sum | cut -c1-16)-$DEBIAN_SNAPSHOT
+          image=localhost:5000/hologram-kernel-toolchain:$tag
+          began=$(date +%s)
+          docker build --build-arg DEBIAN_SNAPSHOT="$DEBIAN_SNAPSHOT" -t "$image" vv/kernel/toolchain
+          docker push "$image"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$image")
+          echo "built and kept in $(( $(date +%s) - began )) seconds; $(docker image inspect --format '{{.Size}}' "$image" | awk '{printf "%.0f MB", $1/1e6}')"
+          echo "the image, by digest: $digest" | tee -a "$GITHUB_STEP_SUMMARY"
+
   functions:
     name: The lane on its own test functions
     needs: [own, steps]
     # Input word steps: the stand-in alone, to prove a runner or a changed step in minutes.
-    if: ${{ inputs.batches != 'steps' }}
+    if: ${{ inputs.batches != 'steps' && inputs.batches != 'toolchain' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -694,7 +717,7 @@ jobs:
     if: ${{ needs.queue.outputs.files == 'true' }}
     # One job: the owner's machine when the repository names it, where the κ store outlives the job.
     runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
-    container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
+    container: ${{ vars.KERNEL_LOCAL_RUNNER && vars.KERNEL_TOOLCHAIN_IMAGE || 'debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0' }}
     timeout-minutes: 240
     env:
       LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
@@ -703,6 +726,7 @@ jobs:
       - name: Debian's archive at one instant, and the toolchain
         run: |
           set -eu
+          if [ "$(cat /etc/hologram-toolchain 2>/dev/null)" = "$DEBIAN_SNAPSHOT" ]; then echo "toolchain image: nothing to install"; exit 0; fi
           rm -f /etc/apt/sources.list.d/*
           # Downloaded packages kept in the job folders' shared place: the snapshot never changes,
           # and apt checks every kept package against the signed index before using it.

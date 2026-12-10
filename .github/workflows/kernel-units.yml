@@ -161,7 +161,8 @@ jobs:
     # The owner's own machine when the repository names it (one job at a time, about 7 GB of
     # memory, 26 GB of disk); GitHub's runner otherwise.
     runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
-    container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
+    # The toolchain image by digest on the owner's runner (KERNEL_TOOLCHAIN_IMAGE), Debian's otherwise.
+    container: ${{ vars.KERNEL_LOCAL_RUNNER && vars.KERNEL_TOOLCHAIN_IMAGE || 'debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0' }}
     outputs:
       oracle_key: ${{ steps.keys.outputs.oracle }}
       tree_key: ${{ steps.keys.outputs.tree }}
@@ -173,6 +174,8 @@ jobs:
       - name: Debian's archive at one instant
         run: |
           set -eu
+          # The toolchain image (vv/kernel/toolchain) has it all, from this same snapshot.
+          if [ "$(cat /etc/hologram-toolchain 2>/dev/null)" = "$DEBIAN_SNAPSHOT" ]; then echo "toolchain image: nothing to install"; exit 0; fi
           rm -f /etc/apt/sources.list.d/*
           # Downloaded packages kept in the job folders' shared place: the snapshot never changes,
           # and apt checks every kept package against the signed index before using it.
@@ -223,9 +226,11 @@ jobs:
         if: steps.need.outputs.build == 'true'
         run: |
           set -eu
-          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
-            python3 perl xz-utils b3sum zstd tar
+          if [ "$(cat /etc/hologram-toolchain 2>/dev/null)" != "$DEBIAN_SNAPSHOT" ]; then
+            DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+              clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+              python3 perl xz-utils b3sum zstd tar
+          fi
           clang --version | head -1
           ld.lld --version
       - name: Fetch the kernel by commit
