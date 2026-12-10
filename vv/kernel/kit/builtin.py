@@ -335,6 +335,17 @@ def other_changes(ours, theirs, batch, objects=()):
                   and n not in batch and n[len("__pfx_"):] not in batch and n not in inside)
 
 
+def tree_commit(tree):
+    """The tree's kernel commit, read as the lane reads it, so every lane names the same tree κ."""
+    try:
+        with open(os.path.join(tree, ".hologram-commit"), encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        said = subprocess.run(["git", "-C", tree, "rev-parse", "HEAD"], stdout=subprocess.PIPE, text=True)
+        found = re.search(r"[0-9a-f]{40}", said.stdout if said.returncode == 0 else os.environ.get("ORACLE_KEY", ""))
+        return found.group(0) if found else "unknown"
+
+
 def modelled_part(spec, tree, work, eight_snapshot):
     """The modelled lifter's functions (Phase 1), lifted again in this job at a pinned commit from
     a names-only list, checked by the released LexLean, translated into one object. Returns
@@ -356,9 +367,16 @@ def modelled_part(spec, tree, work, eight_snapshot):
     order = os.path.join(work, "modelled-order")
     open(order, "w").close()
     run_py = os.path.join(lifter, "vv", "kernel", "modelled-lift", "run.py")
-    if not os.path.isfile(listed):
-        surveyed = os.path.join(work, "modelled-survey")
-        os.makedirs(surveyed, exist_ok=True)
+    # Both steps keyed as Phase 1 keys them: tree = κ{commit, config}; tool names the lifter and LexLean.
+    lifter_tool = "modelled-lifter@%s+lexlean@0.4.6" % spec["commit"]
+    tree_kappa = kstore.tree(tree_commit(tree), os.path.join(tree, ".config"))
+    surveyed = os.path.join(work, "modelled-survey")
+    os.makedirs(surveyed, exist_ok=True)
+    translatable = os.path.join(surveyed, "translatable.tsv")
+    survey_key = kstore.step_key("survey", {"tree": tree_kappa}, lifter_tool)
+    if not os.path.isfile(listed) and kstore.recall(survey_key, {"list": translatable}):
+        print("the modelled lifter's survey: settled before (step %s)" % survey_key, flush=True)
+    elif not os.path.isfile(listed):
         started = time.time()
         said = subprocess.run([sys.executable, run_py, "survey", order, os.path.join(surveyed, "scratch"),
                                os.path.join(surveyed, "survey.md"), os.path.join(surveyed, "modelled.tsv")],
@@ -368,9 +386,10 @@ def modelled_part(spec, tree, work, eight_snapshot):
         print("the modelled lifter's survey: exit %d after %d s; %s" % (said.returncode, time.time() - started,
               said.stdout.strip().splitlines()[-1][:300] if said.stdout.strip() else ""), flush=True)
         shutil.rmtree(os.path.join(surveyed, "scratch"), ignore_errors=True)
-        translatable = os.path.join(surveyed, "translatable.tsv")
         if said.returncode != 0 or not os.path.isfile(translatable):
             raise RuntimeError("the modelled lifter's survey made no list")
+        kstore.settle(survey_key, {"list": translatable})
+    if not os.path.isfile(listed):
         kept_lines = 0
         with open(translatable, encoding="utf-8") as source, open(listed, "w", encoding="utf-8", newline=NL) as target:
             for line in source:
@@ -382,13 +401,23 @@ def modelled_part(spec, tree, work, eight_snapshot):
                     target.write(line)
                     kept_lines += 1
         print("the modelled list, made here: %d functions with no global and at most six arguments" % kept_lines, flush=True)
-    started = time.time()
-    said = subprocess.run([sys.executable, run_py, "emit", order, listed, out],
-                          cwd=tree, env=pool_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    print("the modelled lifter at %s: exit %d after %d s; %s" % (spec["commit"][:8], said.returncode, time.time() - started,
-                                                                said.stdout.strip().splitlines()[-1][:300] if said.stdout.strip() else ""), flush=True)
-    if said.returncode != 0:
-        raise RuntimeError("the modelled lifter did not emit the listed functions")
+    emit_key = kstore.step_key("emit", {"tree": tree_kappa, "list": kstore.b3_file(listed)}, lifter_tool)
+    os.makedirs(out, exist_ok=True)
+    emitted = {"lifted": os.path.join(out, "Lifted.lex.tex"), "records": os.path.join(out, "records.json"),
+               "entries": os.path.join(out, "entries.tsv")}
+    if kstore.recall(emit_key, emitted):
+        print("the modelled lifter's emit: settled before (step %s)" % emit_key, flush=True)
+    else:
+        # The lifter makes its own folder: leave none behind from the look-up.
+        shutil.rmtree(out, ignore_errors=True)
+        started = time.time()
+        said = subprocess.run([sys.executable, run_py, "emit", order, listed, out],
+                              cwd=tree, env=pool_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        print("the modelled lifter at %s: exit %d after %d s; %s" % (spec["commit"][:8], said.returncode, time.time() - started,
+                                                                    said.stdout.strip().splitlines()[-1][:300] if said.stdout.strip() else ""), flush=True)
+        if said.returncode != 0:
+            raise RuntimeError("the modelled lifter did not emit the listed functions")
+        kstore.settle(emit_key, emitted)
     sys.path.insert(0, os.path.join(lifter, "vv", "kernel", "modelled-lift"))
     import run as modelled_run
     with open(os.path.join(out, "Lifted.lex.tex"), encoding="utf-8") as handle:
@@ -1043,14 +1072,7 @@ def batch(queue, name, tree, work, register):
             built_other = {}
 
             relinks = {}
-            # The tree's commit, read as the lane reads it, so both name the same tree κ.
-            try:
-                with open(os.path.join(tree, ".hologram-commit"), encoding="utf-8") as handle:
-                    base_commit = handle.read().strip()
-            except OSError:
-                said_commit = subprocess.run(["git", "-C", tree, "rev-parse", "HEAD"], stdout=subprocess.PIPE, text=True)
-                found = re.search(r"[0-9a-f]{40}", said_commit.stdout if said_commit.returncode == 0 else os.environ.get("ORACLE_KEY", ""))
-                base_commit = found.group(0) if found else "unknown"
+            base_commit = tree_commit(tree)
 
             def linked(chosen, label):
                 taken = {}
