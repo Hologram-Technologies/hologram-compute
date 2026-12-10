@@ -490,6 +490,47 @@ mod screen {
         v[((v.len() - 1) as f64 * q).round() as usize]
     }
 
+    /// Of the tiles a stretch of looks changed, how many were a picture already seen (by name).
+    #[derive(Default)]
+    struct Repeats {
+        /// Each name, and the count of tiles seen when it was last seen.
+        last: HashMap<[u8; 32], u64>,
+        seen: u64,
+        counted: u64,
+        /// Seen again within 256 tiles, within 4096, ever.
+        again: [u64; 3],
+    }
+
+    impl Repeats {
+        fn see(&mut self, names: &[[u8; 32]], count: bool) {
+            for name in names {
+                self.seen += 1;
+                let before = self.last.insert(*name, self.seen);
+                if !count {
+                    continue;
+                }
+                self.counted += 1;
+                if let Some(at) = before {
+                    let ago = self.seen - at;
+                    self.again[0] += u64::from(ago <= 256);
+                    self.again[1] += u64::from(ago <= 4096);
+                    self.again[2] += 1;
+                }
+            }
+        }
+
+        fn say(&self, what: &str) {
+            println!(
+                "tiles_{what}_changed {}\ntiles_{what}_seen_in_last_256 {}\ntiles_{what}_seen_in_last_4096 {}\ntiles_{what}_seen_ever {}\ntiles_{what}_distinct {}",
+                self.counted,
+                self.again[0],
+                self.again[1],
+                self.again[2],
+                self.last.len(),
+            );
+        }
+    }
+
     /// Look at the screen for `secs` while `act` drives it, and print what the looks cost.
     fn measure(m: &Vm, canvas: &mut Canvas, name: &str, secs: f64, mut act: impl FnMut(&Vm, f64)) {
         let d = m.display();
@@ -811,6 +852,15 @@ key_to_rects_ms_p95 {:.3}",
             // The same looks as tiles in one buffer kept across looks: what a look costs then.
             let mut tiles = Vec::new();
             let (mut cost, mut held) = (Vec::new(), 0usize);
+            // Each changed tile named, and how many were a picture already seen: among the 256
+            // tiles changed before it, the 4096 before it, or ever. What is on the screen now
+            // is seen first and not counted, so a tile that goes back to it counts.
+            let mut names = Vec::new();
+            let mut repeats = Repeats::default();
+            let _ = m.look_tiles(true, &mut tiles);
+            hologram_hv::virtio::gpu::name_tiles(&mut tiles, &mut names);
+            repeats.see(&names, false);
+            let mut naming = Vec::new();
             for i in 0..tries {
                 let code = keys[i % keys.len()];
                 m.send_input(Input::Key { code, down: true });
@@ -825,6 +875,10 @@ key_to_rects_ms_p95 {:.3}",
                     if !tiles.is_empty() {
                         cost.push(c.elapsed().as_secs_f64() * 1e3);
                         held = held.max(tiles.capacity());
+                        let c = Instant::now();
+                        hologram_hv::virtio::gpu::name_tiles(&mut tiles, &mut names);
+                        naming.push(c.elapsed().as_secs_f64() * 1e3);
+                        repeats.see(&names, true);
                     }
                 }
             }
@@ -837,6 +891,14 @@ tiles_buffer_bytes {held}",
                 pick(&mut cost, 0.5),
                 pick(&mut cost, 0.95),
             );
+            if !naming.is_empty() {
+                println!(
+                    "tiles_name_ms_median {:.3}\ntiles_name_ms_p95 {:.3}",
+                    pick(&mut naming, 0.5),
+                    pick(&mut naming, 0.95),
+                );
+            }
+            repeats.say("typing");
             // The canvas missed those looks: take the screen whole again.
             canvas.apply(&m.look(true));
 
@@ -892,6 +954,32 @@ tiles_buffer_bytes {held}",
             });
             // Still held: the window is wherever the drag left it.
             save(png_prefix, "dragging", &canvas);
+            // Three more seconds of the same drag looked at as tiles, each named: how many of
+            // the tiles a moving window changes are a picture already seen.
+            {
+                let (mut tiles, mut names) = (Vec::new(), Vec::new());
+                let mut repeats = Repeats::default();
+                let _ = m.look_tiles(true, &mut tiles);
+                hologram_hv::virtio::gpu::name_tiles(&mut tiles, &mut names);
+                repeats.see(&names, false);
+                let (t, mut sent) = (Instant::now(), 0usize);
+                while t.elapsed() < Duration::from_secs(3) {
+                    let now = t.elapsed().as_secs_f64();
+                    while (sent as f64) * 0.008 < now {
+                        m.send_input(at(now, 0.1));
+                        sent += 1;
+                    }
+                    if !d.wait(Duration::from_millis(1)) {
+                        continue;
+                    }
+                    let _ = m.look_tiles(false, &mut tiles);
+                    hologram_hv::virtio::gpu::name_tiles(&mut tiles, &mut names);
+                    repeats.see(&names, true);
+                }
+                repeats.say("drag");
+                // The canvas missed those looks: take the screen whole again.
+                canvas.apply(&m.look(true));
+            }
             m.send_input(Input::Button {
                 code: 0x110,
                 down: false,

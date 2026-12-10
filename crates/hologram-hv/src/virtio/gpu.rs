@@ -77,6 +77,37 @@ const EVENT_DISPLAY: u32 = 1;
 /// What one tile takes in the buffer [`Display::look_tiles`] fills: four `u32`, then its pixels.
 pub const TILE_BYTES: usize = 16 + (TILE * TILE) as usize * BPP;
 
+/// Names the tiles [`Display::look_tiles`] wrote, in place: `names` is emptied and given one name
+/// a tile, in the buffer's order. A tile's name is the plain BLAKE3 of its pixels as they are
+/// left here: exactly `TILE` rows of `TILE` pixels (16384 bytes), in the screen's own byte order,
+/// the fourth byte of every pixel of the picture set to 255 (a screen is opaque, whatever the
+/// guest left there), the padding of an edge tile all zero, fourth bytes too. Where the tile is
+/// on the screen is not in its name, so the same picture anywhere has one name. Whoever is given
+/// a tile's pixels and its name can check one against the other; a part of the buffer that is
+/// not a whole tile is left alone and named nothing.
+///
+/// A plain name of plain pixels tells whoever holds it whether a known picture is on the screen:
+/// these names are for this device, and a name that leaves it is first made a keyed one by its
+/// sender.
+pub fn name_tiles(tiles: &mut [u8], names: &mut Vec<[u8; 32]>) {
+    names.clear();
+    const ROW: usize = TILE as usize * BPP;
+    for tile in tiles.as_chunks_mut::<TILE_BYTES>().0 {
+        let side = |at: usize| {
+            let v = u32::from_le_bytes([tile[at], tile[at + 1], tile[at + 2], tile[at + 3]]);
+            v.min(TILE) as usize
+        };
+        let (wide, high) = (side(8), side(12));
+        let pixels = &mut tile[16..];
+        for row in pixels.as_chunks_mut::<ROW>().0.iter_mut().take(high) {
+            for px in row.as_chunks_mut::<BPP>().0.iter_mut().take(wide) {
+                px[3] = 255;
+            }
+        }
+        names.push(*blake3::hash(pixels).as_bytes());
+    }
+}
+
 /// A rectangle of the screen, in pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
@@ -1011,6 +1042,55 @@ mod tests {
         let room = out.capacity();
         let _ = d.look_tiles(&mem, false, &mut out);
         assert!(out.is_empty() && out.capacity() == room);
+    }
+
+    #[test]
+    fn a_tile_is_named_by_its_picture_and_not_by_its_place() {
+        // Two tiles a look could write: the same picture at two places, the guest's fourth
+        // bytes differing; and an edge tile, 16 by 8, with the same first pixels.
+        let tile = |x: u32, y: u32, w: u32, h: u32, fourth: u8| {
+            let mut t = vec![0u8; TILE_BYTES];
+            for (i, v) in [x, y, w, h].iter().enumerate() {
+                t[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            for py in 0..h as usize {
+                for px in 0..w as usize {
+                    let at = 16 + (py * TILE as usize + px) * BPP;
+                    t[at..at + 4].copy_from_slice(&[px as u8, py as u8, 7, fourth]);
+                }
+            }
+            t
+        };
+        let mut all = [
+            tile(0, 0, 64, 64, 0),
+            tile(640, 128, 64, 64, 9),
+            tile(0, 0, 16, 8, 0),
+        ]
+        .concat();
+        all.extend_from_slice(&[1, 2, 3]);
+        let mut names = vec![[1u8; 32]; 9];
+        name_tiles(&mut all, &mut names);
+        assert_eq!(names.len(), 3, "the three whole tiles and not the rest");
+        assert_eq!(names[0], names[1], "one picture, one name, wherever it is");
+        assert_ne!(names[0], names[2]);
+        assert_eq!(all[all.len() - 3..], [1, 2, 3]);
+        // The name is the plain BLAKE3 of the pixels as they now stand: a reader checks it so.
+        for (t, name) in all.as_chunks::<TILE_BYTES>().0.iter().zip(&names) {
+            assert_eq!(blake3::hash(&t[16..]).as_bytes(), name);
+        }
+        // The picture is opaque and the padding is zero, fourth bytes too.
+        let edge = &all[2 * TILE_BYTES + 16..3 * TILE_BYTES];
+        let px = |x: usize, y: usize| &edge[(y * TILE as usize + x) * BPP..][..4];
+        assert_eq!(*px(15, 7), [15, 7, 7, 255]);
+        assert_eq!(*px(16, 7), [0, 0, 0, 0]);
+        assert_eq!(*px(0, 8), [0, 0, 0, 0]);
+        // Against a value worked out apart from this code: a tile of zeros made opaque.
+        let mut flat = tile(0, 0, 64, 64, 0);
+        flat[16..].fill(0);
+        name_tiles(&mut flat, &mut names);
+        let mut by_hand = vec![0u8; 16384];
+        by_hand.iter_mut().skip(3).step_by(4).for_each(|b| *b = 255);
+        assert_eq!(names, [*blake3::hash(&by_hand).as_bytes()]);
     }
 
     #[test]
