@@ -123,9 +123,9 @@ hand = "vv/kernel/translate/hand"
 # The modelled lifter's functions (Phase 1): its list is made in the run (the path is under the
 # job's work folder), lifted again at this commit and translated. Left out, with its cause, if
 # any step fails.
-# At b6fe9f4a (phase1/modelled-drop) the survey drops every function whose comparison row says it
+# At e047bbbe (phase1/modelled-drop) the survey drops every function whose comparison row says it
 # differs from the kernel, and its callers, given the rows in MODELLED_ROWS.
-modelled = { commit = "b6fe9f4abe9921bd26a2cc44ee5a1b3b296c85aa", list = "kernel-modelled.tsv" }
+modelled = { commit = "e047bbbe9deca03feaba69c4ea3cf2ddd575d773", list = "kernel-modelled.tsv" }
 # The kernel-units session's certified functions: its lane at this commit (lane/lift's head,
 # merged here too) over its first whole-file list, run again in this job.
 certified = { commit = "7e154d4109979c0427d45d1f480611e51b483ab2", lists = ["files-b.txt"] }
