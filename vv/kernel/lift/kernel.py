@@ -699,6 +699,11 @@ def tested(tree, out, size, limit, shard=0, of=1):
     checked = [r for r in taken if r["checked"] == "kernel-checked"]
     agree = [r for r in checked if re.fullmatch(r"\d+ compared, 0 differ", r["differential"])]
     caught = [r for r in agree if r["defect"].startswith("caught")]
+    # Which function did not pass, by name, to the log: names and verdicts, nothing of the code.
+    for r in taken:
+        if r not in agree and r["checked"] != "not run":
+            print("did not pass: %s in %s: %s; %s" % (r["symbol"], r["source"], r["checked"][:120], r["differential"][:60]), file=sys.stderr, flush=True)
+    caught = [r for r in agree if r["defect"].startswith("caught")]
     with open(os.path.join(out, "tested.tsv"), "w", encoding="utf-8", newline=NL) as handle:
         handle.write(TAB.join(["key", "symbol", "source", "in", "lift", "checked", "side by side", "planted defect", "lockstep",
                                "model words", "projected lines", "unsafe projected", "entry lines", "unsafe entry", "raw pointers", "body", "same body as"]) + NL)
