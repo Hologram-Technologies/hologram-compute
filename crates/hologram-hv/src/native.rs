@@ -108,6 +108,16 @@ impl<E: Engine> NativeMachine<E> {
     }
 }
 
+/// How long a wake waits for the guest to take the time of day.
+const CLOCK_LIMIT: Duration = Duration::from_secs(5);
+
+/// The guest's command that sets its time of day to `unix` seconds since 1970 (UTC). `date`'s
+/// `@seconds` form is read alike by GNU's and BusyBox's.
+#[must_use]
+pub fn clock_command(unix: u64) -> String {
+    format!("date -u -s @{unix}")
+}
+
 impl<E: Engine> Machine for NativeMachine<E> {
     fn state(&self) -> State {
         self.life.state()
@@ -143,6 +153,17 @@ impl<E: Engine> Machine for NativeMachine<E> {
                 self.asleep_ws_dirty = false;
                 self.running = Some(m);
                 self.life.on(Event::Ready);
+                // A machine that slept wakes with its clocks where they stopped, so its time of
+                // day is behind by as long as it slept: it is told the host's. Left as it is
+                // when the guest does not answer; nothing else of a wake depends on it.
+                if self.label.is_some() {
+                    if let (Some(m), Ok(now)) = (
+                        self.running.as_mut(),
+                        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH),
+                    ) {
+                        let _ = m.run_cmd(&clock_command(now.as_secs()), "", CLOCK_LIMIT);
+                    }
+                }
                 Ok(Woke {
                     restored: self.label.is_some(),
                     ms: t0.elapsed().as_millis() as u64,
@@ -378,5 +399,15 @@ impl<E: Engine> Machine for NativeMachine<E> {
             self.life.on(Event::Slept);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::clock_command;
+
+    #[test]
+    fn the_time_of_day_is_given_as_seconds_since_1970() {
+        assert_eq!(clock_command(1_796_774_400), "date -u -s @1796774400");
     }
 }
