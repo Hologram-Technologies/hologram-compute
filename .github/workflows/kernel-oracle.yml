@@ -108,7 +108,7 @@ jobs:
     name: Build the oracle (${{ matrix.leg }})
     needs: configuration
     runs-on: ubuntu-24.04
-    container: debian:trixie-slim
+    container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
     strategy:
       fail-fast: false
       matrix:
@@ -380,7 +380,7 @@ jobs:
     name: Build the unit from its model
     needs: [build, projection, configuration]
     runs-on: ubuntu-24.04
-    container: debian:trixie-slim
+    container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
     steps:
       - name: Debian's archive at one instant, and the toolchain
         run: |
@@ -592,7 +592,7 @@ jobs:
       - name: The first program's shell, from Debian's snapshot
         run: |
           set -eu
-          docker run --rm -v "$PWD/busybox:/out" -e DEBIAN_SNAPSHOT debian:trixie-slim sh -euc '
+          docker run --rm -v "$PWD/busybox:/out" -e DEBIAN_SNAPSHOT debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 sh -euc '
             rm -f /etc/apt/sources.list.d/*
             echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
             apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update -q

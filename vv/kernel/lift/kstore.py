@@ -78,6 +78,20 @@ def look(work, role="result"):
         os.unlink(handle.name)
 
 
+def keep_files(work, files):
+    """Store each file as it is (no packing, so a reader takes it straight from the store), then
+    the step's memo naming them all by role."""
+    if not ON or not work:
+        return False
+    pairs = []
+    for role, path in sorted(files.items()):
+        stored = _run("put", ROOT, path)
+        if not stored:
+            return False
+        pairs.append("%s=%s" % (role, stored))
+    return _run("memo", ROOT, work, *pairs) is not None
+
+
 def keep(work, data, role="result"):
     """Store `data`, compressed, as the step's output `role`, then the step's memo."""
     if not ON or not work:

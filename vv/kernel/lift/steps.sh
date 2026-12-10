@@ -43,6 +43,24 @@ python3 "$here/keep.py" load store "$code" v0 back | grep -q "rows from the stor
 python3 "$here/keep.py" load store other v0 none | grep -q "rows from the store: 0"
 python3 -c 'import json, sys; row = json.load(open(sys.argv[1])); assert row["symbol"] == "f" and row["seconds"] == 3.5, row' back/aa.json
 echo "steps: the store writes a settled row once and reads it back"
+# One input changed, and an earlier row is a miss: each tool's version, the configuration, the
+# lifter's text; and each of the three files a verdict rests on.
+for change in RUST_VERSION=0 LEAN_TOOLCHAIN=x LEXLEAN_BIN_SHA256=x DEBIAN_SNAPSHOT=x LANE_CONFIG_SHA256=x LEXLEAN_TAG=x; do
+  other=$(env "$change" python3 "$here/keep.py" code "$here")
+  test "$other" != "$code" || { echo "changing $change left the code key the same"; exit 1; }
+  python3 "$here/keep.py" load store "$other" v0 miss | grep -q "rows from the store: 0"
+done
+mkdir lifter && cp "$here/lift.py" "$here/lane.py" lifter/ && echo "# one byte more" >> lifter/lift.py
+test "$(python3 "$here/keep.py" code lifter)" != "$code"
+mkdir -p folder && printf m > folder/parts.json && printf d > folder/differ.rs && printf o > folder/original.ll
+first=$(python3 "$here/keep.py" address folder "$code")
+for part in parts.json differ.rs original.ll; do
+  cp -r folder changed && printf x >> "changed/$part"
+  test "$(python3 "$here/keep.py" address changed "$code")" != "$first" || { echo "changing $part left the address the same"; exit 1; }
+  rm -rf changed
+done
+test "$(python3 "$here/keep.py" address folder other)" != "$first"
+echo "steps: any changed tool, configuration, lifter or verdict file makes an earlier row a miss"
 # A recorded call is read by position: hex values shaped like an entry's name (e7, e9, e15) in the
 # arguments, the bytes or the result must not be taken for the entry.
 printf 'ffff e7 e9 e15  e7 e0 e7,e1,2,3,4,5 m>n\nffff e1 0 0 e15 e1 e1 1,2,3,4,5,6\nshort e0\n' > calls
@@ -91,6 +109,13 @@ with open(blob, "wb") as handle:
 assert kstore.look(one) is None
 import subprocess
 assert subprocess.run([kstore.BIN, "get", kstore.ROOT, stored, os.devnull]).returncode == 3
+# Several files as they are, under one step: each read back by its own κ.
+for name, text in (("p.rs", b"fn f() {}"), ("b.rs", b"// entry")):
+    open(name, "wb").write(text)
+three = kstore.step("certify", "t@1", {"model": kstore.of_bytes(b"m")})
+assert kstore.keep_files(three, {"projected": "p.rs", "boundary": "b.rs"})
+outputs = json.loads(subprocess.run([kstore.BIN, "recall", kstore.ROOT, three], stdout=subprocess.PIPE, text=True).stdout)["outputs"]
+assert sorted(outputs) == ["boundary", "projected"] and outputs["projected"] == kstore.of_file("p.rs"), outputs
 PY
   rm -rf linux && git clone -q source linux
   ( cd linux && echo object > lib/f.o && touch -d '2000-01-01' lib/f.o && echo 'CONFIG_X=y' > .config )
@@ -108,6 +133,22 @@ PY
     # BLAKE3("abc"), from the algorithm's published test values.
     test "$("$KAPPA_BIN" of b3)" = "blake3:6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
   fi
+  # The oracle's way: a key from the build's inputs alone, then the tree and out/ together.
+  printf 'recipe-commit-snapshot-config' > inputs
+  okey=$(sh "$here/kappa.sh" step-key oracle kit-recipe-2 "inputs=$("$KAPPA_BIN" of inputs)")
+  test -n "$okey"
+  sh "$here/kappa.sh" dirs-get "$okey" tree=t1 out=o1 2>/dev/null && { echo "an oracle came back before it was put"; exit 1; }
+  mkdir -p out1 && echo oracle > out1/kappa.txt
+  cp -a linux kept && sh "$here/tree.sh" keep kept
+  sh "$here/kappa.sh" dirs-put "$okey" tree=kept out=out1
+  sh "$here/kappa.sh" dirs-get "$okey" tree=t1 out=o1
+  test "$(cat o1/kappa.txt)" = oracle && test -f t1/lib/f.o
+  # Only part of what is asked: nothing is unpacked.
+  sh "$here/kappa.sh" dirs-get "$okey" tree=t2 other=o2 2>/dev/null && { echo "a part was taken for the whole"; exit 1; }
+  test ! -e t2
+  # The tree's memo also serves a tree-get, which joins the source back.
+  TREE_SOURCE="file://$work/source" sh "$here/kappa.sh" tree-get "$okey" t3
+  test -f t3/lib/f.c
   echo "steps: the κ store binds a result to its key, and a built tree goes in and comes back"
 else
   echo "steps: no kappa built here; the κ store is not proved in this job"

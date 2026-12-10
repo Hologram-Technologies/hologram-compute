@@ -168,7 +168,7 @@ jobs:
     outputs:
       oracle_key: ${{ steps.keys.outputs.oracle }}
       tree_key: ${{ steps.keys.outputs.tree }}
-      tree_kappa: ${{ steps.kappa.outputs.key }}
+      tree_kappa: ${{ steps.kfirst.outputs.key }}
       debian_snapshot: ${{ steps.keys.outputs.snapshot }}
       linux_commit: ${{ steps.keys.outputs.linux_commit }}
       model_ref: ${{ steps.keys.outputs.model_ref }}
@@ -185,7 +185,7 @@ jobs:
           echo 'Dir::Cache::Archives "/__w/_apt/archives/";' > /etc/apt/apt.conf.d/90hologram-archives
           echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
           apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
-          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends zstd tar ca-certificates
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends zstd tar ca-certificates curl
       - uses: actions/download-artifact@v4
         with:
           name: configuration
@@ -202,24 +202,63 @@ jobs:
           echo "the oracle's inputs: $inputs"
           echo "their content address: $(printf '%s' "$inputs" | sha256sum | cut -d' ' -f1)"
           echo "tree=kit-tree-$inputs" | tee -a "$GITHUB_OUTPUT"
+          echo "inputs=$inputs" >> "$GITHUB_OUTPUT"
           echo "snapshot=$DEBIAN_SNAPSHOT" >> "$GITHUB_OUTPUT"
           echo "linux_commit=$LINUX_COMMIT" >> "$GITHUB_OUTPUT"
           echo "model_ref=$MODEL_REF" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      # On a runner that keeps a κ store (the owner's machine), the oracle and its tree come from
+      # there first, every read checked against its κ; GitHub's cache only on a miss, and what it
+      # gives is put in the store after. The key is the step "oracle" over the same inputs that
+      # name GitHub's cache, so it is known before anything is read.
+      - name: The oracle from the κ store
+        id: kfirst
+        env:
+          INPUTS: ${{ steps.keys.outputs.inputs }}
+        run: |
+          set -eu
+          root=$(dirname "$(dirname "$GITHUB_WORKSPACE")")/_kappa
+          if [ ! -d "$root" ] || ! command -v clang >/dev/null; then
+            echo "no κ store here (or no compiler to build its tool)"; echo "store=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if ! command -v cargo >/dev/null && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+            curl -sSfL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+            sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain "$RUST_VERSION"
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          KAPPA_ROOT="$root" sh repo/vv/kernel/lift/kappa.sh setup repo
+          export KAPPA_BIN="$PWD/repo/target/release/examples/kappa" KAPPA_ROOT="$root"
+          printf '%s' "$INPUTS" > "$RUNNER_TEMP/oracle-inputs"
+          key=$(sh repo/vv/kernel/lift/kappa.sh step-key oracle "kit-recipe-$KIT_RECIPE" "inputs=$("$KAPPA_BIN" of "$RUNNER_TEMP/oracle-inputs")")
+          echo "store=true" >> "$GITHUB_OUTPUT"
+          echo "key=$key" | tee -a "$GITHUB_OUTPUT"
+          if sh repo/vv/kernel/lift/kappa.sh dirs-get "$key" tree=linux out=out; then
+            echo "hit=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            rm -rf linux out
+          fi
       - uses: actions/cache/restore@v4
         id: built
+        if: steps.kfirst.outputs.hit != 'true'
         with:
           path: out
           key: ${{ steps.keys.outputs.oracle }}
-      # The tree is looked up without being fetched: both must be there for the build to be skipped.
+      # Off the owner's machine the tree is looked up without being fetched: both must be there for
+      # the build to be skipped. With a κ store it is fetched, to be put in the store.
       - uses: actions/cache/restore@v4
         id: tree
+        if: steps.kfirst.outputs.hit != 'true'
         with:
           path: linux
           key: ${{ steps.keys.outputs.tree }}
-          lookup-only: true
+          lookup-only: ${{ steps.kfirst.outputs.store != 'true' }}
       - id: need
         run: |
-          if [ "${{ steps.built.outputs.cache-hit }}" = true ] && [ "${{ steps.tree.outputs.cache-hit }}" = true ]; then
+          if [ "${{ steps.kfirst.outputs.hit }}" = true ]; then
+            echo "build=false" | tee -a "$GITHUB_OUTPUT"
+          elif [ "${{ steps.built.outputs.cache-hit }}" = true ] && [ "${{ steps.tree.outputs.cache-hit }}" = true ]; then
             echo "build=false" | tee -a "$GITHUB_OUTPUT"
           else
             echo "build=true" | tee -a "$GITHUB_OUTPUT"; rm -rf out
@@ -332,28 +371,6 @@ jobs:
       # Only what the build made goes to the cache: the source is fetched again by commit where
       # the tree is read, so the cache is smaller and holds none of the kernel's own text. The
       # same script the kernel lift workflow proves on a stand-in before any long build.
-      - uses: actions/checkout@v6
-        if: steps.need.outputs.build == 'true'
-        with:
-          path: repo
-      # On a runner that keeps a κ store (the owner's machine), the built tree goes in as the step
-      # "build", named by its tree and compiler, and its key is this job's output tree_kappa: a
-      # later job reads it from there, its bytes checked against their κ, before GitHub's cache.
-      - name: The built tree into the κ store
-        id: kappa
-        if: steps.need.outputs.build == 'true'
-        run: |
-          set -eu
-          root=$(dirname "$(dirname "$GITHUB_WORKSPACE")")/_kappa
-          if [ ! -d "$root" ]; then echo "no κ store on this runner"; exit 0; fi
-          curl -sSfL https://sh.rustup.rs -o rustup-init.sh
-          sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION"
-          export PATH="$HOME/.cargo/bin:$PATH"
-          sh repo/vv/kernel/lift/kappa.sh setup repo
-          export KAPPA_BIN=$(grep '^KAPPA_BIN=' "$GITHUB_ENV" | tail -1 | cut -d= -f2-) KAPPA_ROOT="$root"
-          key=$(sh repo/vv/kernel/lift/kappa.sh tree-key linux)
-          sh repo/vv/kernel/lift/kappa.sh tree-put "$key" linux
-          echo "key=$key" | tee -a "$GITHUB_OUTPUT"
       - name: The tree without its source
         if: steps.need.outputs.build == 'true'
         run: sh repo/vv/kernel/lift/tree.sh keep linux
@@ -367,6 +384,11 @@ jobs:
         with:
           path: out
           key: ${{ steps.keys.outputs.oracle }}
+      # Built here or read from GitHub's cache: the tree (without its source) and out/ go into the
+      # κ store together, so the next job on this runner reads them from the disk.
+      - name: The oracle into the κ store
+        if: steps.kfirst.outputs.store == 'true' && steps.kfirst.outputs.hit != 'true'
+        run: sh repo/vv/kernel/lift/kappa.sh dirs-put "${{ steps.kfirst.outputs.key }}" tree=linux out=out
       # Read on every run, built or read back: which oracle this is, and what its configuration
       # makes of the library units that hold no state (a unit is swapped only where it is `m`).
       - name: The oracle's name, and its stateless library units

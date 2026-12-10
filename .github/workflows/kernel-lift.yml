@@ -612,17 +612,17 @@ jobs:
       - name: Rows already settled, from the results branch
         run: |
           set -eu
+          export LANE_CONFIG_SHA256=$(sha256sum linux/.config | cut -d' ' -f1)
           code=$(python3 repo/vv/kernel/lift/keep.py code repo/vv/kernel/lift)
-          echo "code key: $code; LexLean $LEXLEAN_TAG"
+          echo "code key: $code; LexLean $LEXLEAN_TAG; configuration $LANE_CONFIG_SHA256"
+          echo "LANE_CONFIG_SHA256=$LANE_CONFIG_SHA256" >> "$GITHUB_ENV"
+          echo "LANE_CODE=$code" >> "$GITHUB_ENV"
+          # The job that writes rows has no tree: it takes the code key from here.
+          mkdir -p tested/rows && echo "$code" > tested/rows/code.txt
           if git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" store; then
             python3 repo/vv/kernel/lift/keep.py load store "$code" "$LEXLEAN_TAG" tested/rows
           else
             echo "no results branch yet"
-          fi
-          # The earlier single-file store, read once more so its rows are not computed again.
-          old=$(python3 repo/vv/kernel/lift/keep.py oldname repo/vv/kernel/lift "$LEXLEAN_TAG")
-          if git -C repo fetch -q --depth 1 origin results/lane && git -C repo show "FETCH_HEAD:$old" > old.tsv; then
-            python3 repo/vv/kernel/lift/keep.py old old.tsv tested/rows
           fi
       - name: Lift, LexLean in bundles, side by side
         env:
@@ -686,7 +686,8 @@ jobs:
         run: |
           set -eu
           cp repo/vv/kernel/lift/keep.py /tmp/keep.py
-          code=$(python3 /tmp/keep.py code repo/vv/kernel/lift)
+          code=$(cat rows/code.txt 2>/dev/null | head -1)
+          if [ -z "$code" ]; then echo "no part said its code key: nothing kept"; exit 0; fi
           cd repo
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -828,6 +829,10 @@ jobs:
         run: |
           set -eu
           export LIFT_FILES="$PWD/repo/vv/kernel/lift/files-b.txt"
+          # The tools a certified body's projection is kept under in the κ store (step "certify").
+          export LANE_CONFIG_SHA256=$(sha256sum linux/.config | cut -d' ' -f1)
+          export LANE_CODE=$(python3 repo/vv/kernel/lift/keep.py code repo/vv/kernel/lift)
+          export LANE_TOOLS="lane:$LANE_CODE"
           case " $ASKED " in *" outline "*)
             # The build in outline (what its functions call; which files the lifter takes whole),
             # and the next batch chosen from it: about 2,000 functions, the first batch left out.
