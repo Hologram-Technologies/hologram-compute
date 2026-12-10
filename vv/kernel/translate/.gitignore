@@ -1,0 +1,8 @@
+out/
+.lexlean/
+__pycache__/
+# Translated or lifted text made from the kernel stays inside runs.
+*.lex.tex
+*.ll
+translated*.rs
+kernel-*.tsv

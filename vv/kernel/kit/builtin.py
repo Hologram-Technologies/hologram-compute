@@ -346,7 +346,10 @@ def modelled_part(spec, tree, work, eight_snapshot):
     if not os.path.isdir(lifter):
         kernel.sh(["git", "fetch", "--depth", "1", "origin", spec["commit"]], cwd=repo)
         kernel.sh(["git", "worktree", "add", "--detach", lifter, spec["commit"]], cwd=repo)
-    listed = os.path.join(repo, spec["list"])
+    # The list is made inside this run (a machine extraction from the kernel stays in the run).
+    listed = os.path.join(work, spec["list"])
+    if not os.path.isfile(listed):
+        raise RuntimeError("no list at %s: it is made in the run by the modelled lifter's survey, which this job does not run yet" % spec["list"])
     out = os.path.join(work, "modelled")
     order = os.path.join(work, "modelled-order")
     open(order, "w").close()
