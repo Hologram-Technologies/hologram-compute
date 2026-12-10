@@ -102,11 +102,11 @@ def memo_put(key, outputs):
     return labels
 
 
-# a comparison row: the step "modelled-row", its one input the κ of the row's key (the key
+# a comparison row: the step "modelled", its one input the κ of the row's key (the key
 # covers the bodies of the function and everything it calls, with the lifter's files), its
 # output the row's line
 def _row_key(key, tool):
-    return step_key("modelled-row", {"bodies": kappa(key.encode("ascii"))}, tool)
+    return step_key("modelled", {"bodies": kappa(key.encode("ascii"))}, tool)
 
 
 def put(lane, key, data, tool="modelled-lifter"):
