@@ -321,7 +321,7 @@ def survey_one(job):
         if done.returncode != 0:
             return index, source, None, None, None, done.stderr.decode(errors="replace")[-300:]
         text = done.stdout.decode(errors="replace")
-        facts = [{key: record[key] for key in ("name", "file", "line", "lines", "key", "body", "form")} for record in census.read_module(text, source)]
+        facts = [{key: record[key] for key in ("name", "file", "line", "lines", "key", "body", "form", "internal", "wants")} | {"size": sum(record["operations"].values())} for record in census.read_module(text, source)]
         lifted, refused = lift.lift_unit(text, index)
         # inline assembly: which templates each function holds, which one stopped it, and each
         # template in plain words (the text itself stays here)
@@ -609,6 +609,102 @@ def survey():
         for (name, cause), entry in sorted(blocks.items(), key=lambda item: (-item[1][order], item[0]))[:40]:
             out.append(f"| `{name}` ({cause}) | {entry[0]:,} | {entry[1]:,} | {entry[2]:,} | {entry[3]:,} |")
         out.append("")
+    # what blocks each body: the lifter's own first cause in it and in everything it calls,
+    # through the call graph (the lifter's calls where it read the function, the census's call
+    # targets where it refused it). A function stops at its first cause, so a second cause in the
+    # same function is not seen: "would lift" is an upper bound.
+    INTRINSIC_NAMES = {"memcpy", "memmove", "memset"}
+    lifted_record = {(record["unit"], record["symbol"]): record for record in records}
+    exported_any = {}
+    for mark_, fact_ in fact_of.items():
+        if not fact_.get("internal"):
+            exported_any.setdefault(fact_["name"], mark_)
+    NO_BODY = "calls a function with no C body in this kernel"
+
+    def callees_of(mark_):
+        if mark_ in lifted_record:
+            names = [symbol for symbol, _ in lifted_record[mark_]["calls"]]
+        else:
+            names = [name_c for name_c in fact_of[mark_].get("wants", []) if name_c not in INTRINSIC_NAMES]
+        found_ = []
+        for name_c in names:
+            target = (mark_[0], name_c) if (mark_[0], name_c) in fact_of else exported_any.get(name_c)
+            found_.append(target if target else NO_BODY)
+        return found_
+
+    own_of = {}
+    for mark_ in fact_of:
+        if mark_ in own:
+            own_of[mark_] = {own[mark_]}
+        elif mark_ in lifted_record:
+            own_of[mark_] = set()  # lifted on its own; anything holding it comes from what it calls
+        else:
+            own_of[mark_] = {"not read as a function"}
+    edges = {mark_: callees_of(mark_) for mark_ in fact_of}
+    blocked_by = {mark_: set(own_of[mark_]) | {c for c in edges[mark_] if c == NO_BODY} for mark_ in fact_of}
+    changed = True
+    while changed:
+        changed = False
+        for mark_ in fact_of:
+            before = len(blocked_by[mark_])
+            for callee in edges[mark_]:
+                if callee != NO_BODY:
+                    blocked_by[mark_] |= blocked_by[callee]
+            changed |= len(blocked_by[mark_]) != before
+    first_of_body = {}
+    for mark_ in kept_marks:
+        first_of_body.setdefault(fact_of[mark_]["body"], mark_)
+    bodies_c = list(first_of_body.values())
+    lifted_set = set(lifted_final)
+    agree_c = sum(1 for m in bodies_c if (not blocked_by[m]) == (m in lifted_set))
+    by_cause = {}
+    for m in bodies_c:
+        for cause_ in blocked_by[m]:
+            entry = by_cause.setdefault(cause_, [0, 0, 0, 0])
+            entry[0] += 1
+            entry[1] += fact_of[m]["size"]
+            if blocked_by[m] == {cause_}:
+                entry[2] += 1
+                entry[3] += fact_of[m]["size"]
+    widths_c = {}
+    for m in bodies_c:
+        n_c = len(blocked_by[m])
+        widths_c[min(n_c, 5)] = widths_c.get(min(n_c, 5), 0) + 1
+    out.append(f"### What blocks each distinct body ({len(bodies_c):,} bodies)" + NL)
+    out.append("A body is blocked by a cause when the cause is met in it or in anything it calls. Only the first cause the lifter meets in a function is known, so 'lifts if only this were removed' is an upper bound. "
+               f"The graph agrees with the lifter on {agree_c:,} of {len(bodies_c):,} bodies (no cause exactly where it lifted)." + NL)
+    out.append("| Cause | Bodies it blocks | Their instructions | Bodies blocked by it alone (lift if it went) | Their instructions |" + NL + "|---|---|---|---|---|")
+    for cause_, (n_c, size_c, alone_c, alone_size_c) in sorted(by_cause.items(), key=lambda item: -item[1][0]):
+        out.append(f"| {cause_} | {n_c:,} | {size_c:,} | {alone_c:,} | {alone_size_c:,} |")
+    out.append("")
+    out.append("| Causes blocking a body | Bodies |" + NL + "|---|---|")
+    for n_c in sorted(widths_c):
+        out.append(f"| {n_c if n_c < 5 else '5 or more'} | {widths_c[n_c]:,} |")
+    out.append("")
+    edges__c = [0, 10, 25, 50, 100, 250, 1000, 10 ** 9]
+
+    def band_c(size_c):
+        for low_c, high_c in zip(edges__c, edges__c[1:]):
+            if size_c <= high_c:
+                return f"{low_c + 1 if low_c else 0} to {high_c:,}" if high_c < 10 ** 9 else f"over {low_c:,}"
+
+    def median_c(values_c):
+        values_c = sorted(values_c)
+        return values_c[len(values_c) // 2] if values_c else 0
+
+    lifted_sizes = [fact_of[m]["size"] for m in bodies_c if m in lifted_set]
+    other_sizes = [fact_of[m]["size"] for m in bodies_c if m not in lifted_set]
+    out.append(f"Instructions per distinct body (IR instructions): lifted median {median_c(lifted_sizes)}, not lifted median {median_c(other_sizes)}." + NL)
+    out.append("| Instructions | Lifted bodies | Not lifted bodies |" + NL + "|---|---|---|")
+    for low_c, high_c in zip(edges__c, edges__c[1:]):
+        name_c = band_c(high_c)
+        out.append(f"| {name_c} | {sum(1 for s in lifted_sizes if band_c(s) == name_c):,} | {sum(1 for s in other_sizes if band_c(s) == name_c):,} |")
+    out.append("")
+    with open(os.path.join(os.path.dirname(out_path), "causes.tsv"), "w", encoding="utf-8", newline=NL) as handle:
+        handle.write("cause\tbodies blocked\tinstructions\tbodies blocked by it alone_c\tinstructions" + NL)
+        for cause_, (n_c, size_c, alone_c, alone_size_c) in sorted(by_cause.items(), key=lambda item: -item[1][0]):
+            handle.write(TAB.join([cause_, str(n_c), str(size_c), str(alone_c), str(alone_size_c)]) + NL)
+
     # bodies seen more than once: the census key is a hash of a function's normalised body, so
     # two functions with one key are one body under two names; with callees, one closure
     def twins(marks, closed=False):
