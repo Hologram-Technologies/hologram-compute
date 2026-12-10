@@ -11,7 +11,12 @@ What it does, and nothing else:
 - integer operations keep their widths; a checked operation stays checked;
 - a call to a trusted-base primitive, known by content address (a substitution table), is a
   call to the routine it stands for;
-- where the model answers none, the entry stops the machine: the model makes no claim there.
+- where the model answers none, the entry stops the machine: the model makes no claim there;
+- a result type that carries the memory and a value, or says the function trapped, is kept as
+  it is, and at the entry a trap stops the machine;
+- definitions that call each other round in a circle, each call the last thing done, become
+  one loop over a state;
+- a table of functions that is only ever handed on is left out.
 
 Anything not listed in this file is refused with a named cause. Nothing is guessed.
 
@@ -24,6 +29,9 @@ usage: translate.py ids SNAPSHOT
 import hashlib
 import json
 import sys
+import threading
+
+sys.setrecursionlimit(200000)
 
 SNAPSHOT_SPEC = "lexlean/semantic-snapshot/4"
 MODULE_SPEC = "lexlean/semantic-module/3"
@@ -34,7 +42,10 @@ MEMORY = {"kind": "map", "key": {"kind": "uint64"}, "value": {"kind": "uint8"}}
 # Planted defects, for the self-test only: each mistranslates one construct.
 DEFECTS = ("shift-left-as-right", "store32-writes-16", "less-than-as-less-equal", "checked-add-wraps",
            "load16-reads-8", "convert-truncates", "xor-as-or", "drop-unlock", "succ-keeps-fuel", "equal-as-not-equal",
-           "subtract-swapped", "load-big-endian", "if-swapped")
+           "subtract-swapped", "load-big-endian", "if-swapped",
+           "trapped-returns-zero", "fuel-starts-small", "block-arguments-swapped")
+# Declared types that carry the memory, by name. Filled when a model is taken up.
+CARRIERS = set()
 
 
 class Refused(Exception):
@@ -65,6 +76,70 @@ class Model:
                     refuse("name-declared-twice", name)
                 self.declarations[name] = declaration
         self._ids = {}
+        self._groups = None
+
+    def group_of(self, name):
+        """The definitions that call each other round in a circle with this one, in the order
+        they are declared. A definition in no circle, or one that only calls itself, is alone."""
+        if self._groups is None:
+            names = [n for n, d in self.declarations.items() if d["kind"] == "definition"]
+            position = {n: i for i, n in enumerate(names)}
+            edges = {n: [c for c in self.calls(self.declarations[n]) if c in position] for n in names}
+            index, low, on, stack, groups = {}, {}, set(), [], {}
+
+            def visit(n):
+                index[n] = low[n] = len(index)
+                stack.append(n)
+                on.add(n)
+                for c in edges[n]:
+                    if c not in index:
+                        visit(c)
+                        low[n] = min(low[n], low[c])
+                    elif c in on:
+                        low[n] = min(low[n], index[c])
+                if low[n] == index[n]:
+                    members = []
+                    while True:
+                        m = stack.pop()
+                        on.discard(m)
+                        members.append(m)
+                        if m == n:
+                            break
+                    members = tuple(sorted(members, key=position.get))
+                    for m in members:
+                        groups[m] = members
+            for n in names:
+                if n not in index:
+                    visit(n)
+            self._groups = groups
+        return self._groups.get(name, (name,))
+
+    def group_identity(self, members):
+        """One address for a circle of definitions: their lowered forms in the order declared,
+        each call inside the circle named by position, and the addresses of what they call
+        outside it. A member's address is the circle's with its position."""
+        place = {m: i for i, m in enumerate(members)}
+
+        def anonymous(node):
+            if isinstance(node, dict):
+                if node.get("kind") == "call" and node["function"].get("name") in place:
+                    return dict({k: anonymous(v) for k, v in node.items()}, function={"name": "@group:%d" % place[node["function"]["name"]]})
+                return {k: anonymous(v) for k, v in node.items()}
+            if isinstance(node, list):
+                return [anonymous(item) for item in node]
+            return node
+
+        forms, callees = [], {}
+        for m in members:
+            declaration = self.declarations[m]
+            # The label of the circle carries a name; it is left out as the name is.
+            forms.append(anonymous({k: v for k, v in declaration.items() if k not in ("name", "mutual")}))
+            for callee in self.calls(declaration):
+                if callee not in place:
+                    callees[callee] = self.identity(callee)
+        digest = hashlib.sha256(canonical({"group": forms, "calls": callees}).encode()).hexdigest()
+        for m in members:
+            self._ids[m] = "sha256:" + hashlib.sha256(("%s:%d" % (digest, place[m])).encode()).hexdigest()
 
     def calls(self, node, found=None):
         """Every definition a term names, in the order met."""
@@ -89,6 +164,9 @@ class Model:
             return self._ids[name]
         if name not in self.declarations:
             refuse("call-to-undeclared", name)
+        if self.declarations[name]["kind"] == "definition" and len(self.group_of(name)) > 1:
+            self.group_identity(self.group_of(name))
+            return self._ids[name]
         if name in stack:
             refuse("mutual-recursion", name)
         declaration = self.declarations[name]
@@ -116,7 +194,15 @@ def holds_memory(t):
         return holds_memory(t["value"])
     if t["kind"] == "product":
         return holds_memory(t["left"]) or holds_memory(t["right"])
+    if t["kind"] == "named":
+        return t["member"]["name"] in CARRIERS
     return False
+
+
+def dead(t):
+    """A table from address to function: what a call through a pointer would look in. It is
+    accepted only where it is handed on and never looked in, and then it is left out."""
+    return bool(t) and t.get("kind") == "map" and t["value"].get("kind") == "function"
 
 
 class Translator:
@@ -129,6 +215,10 @@ class Translator:
         self.order = []
         self.inductives = []
         self.notes = []
+        CARRIERS.clear()
+        for name, declaration in model.declarations.items():
+            if declaration["kind"] == "inductive" and any(f == MEMORY for c in declaration["constructors"] for f in c["fields"]):
+                CARRIERS.add(name)
         by_id = {model.identity(name): name for name in model.declarations if model.declarations[name]["kind"] == "definition"}
         for operation, pinned in memory_table["operations"].items():
             kind, bits = ("load", int(operation[4:])) if operation.startswith("load") else ("store", int(operation[5:]))
@@ -168,7 +258,7 @@ class Translator:
             self.inductive(name)
             return "T_" + name
         if kind == "map":
-            refuse("map-that-is-not-memory", where)
+            refuse("call-through-a-pointer" if dead(t) else "map-that-is-not-memory", where)
         if kind == "function":
             refuse("function-value", where)
         refuse("type-" + kind, where)
@@ -183,10 +273,15 @@ class Translator:
             refuse("type-with-type-arguments", name)
         self.done[name] = ""
         lines = ["#[derive(Clone, Copy)]", "enum T_%s {" % name]
+        if name in CARRIERS:
+            # One shape only: the function returned, with the memory and a 64-bit value, or
+            # it trapped. Like the memory inside it, it cannot be copied.
+            self.carrier(name)
+            lines = lines[1:]
         for constructor in declaration["constructors"]:
             fields = []
             for field in constructor["fields"]:
-                if holds_memory(field):
+                if holds_memory(field) and name not in CARRIERS:
                     refuse("memory-inside-a-declared-type", name)
                 if field["kind"] == "named" and field["member"]["name"] == name:
                     refuse("recursive-type", name)
@@ -195,6 +290,14 @@ class Translator:
         lines.append("}")
         self.done[name] = "\n".join(lines)
         self.order.append(name)
+
+    def carrier(self, name):
+        """The names of a result type's two cases: (returned, trapped)."""
+        shapes = {tuple(canonical(f) for f in c["fields"]): c["name"] for c in self.model.declarations[name]["constructors"]}
+        wanted = (canonical(MEMORY), canonical({"kind": "uint64"}))
+        if len(self.model.declarations[name]["constructors"]) != 2 or set(shapes) != {wanted, ()}:
+            refuse("memory-inside-a-declared-type", name)
+        return shapes[wanted], shapes[()]
 
     # ---- the type of a term, as far as the translation needs it
     def type_of(self, e, env):
@@ -258,25 +361,17 @@ class Translator:
             refuse("call-to-undeclared", name)
         if declaration["kind"] != "definition":
             refuse("call-to-" + declaration["kind"], name)
+        members = self.model.group_of(name)
+        if len(members) > 1:
+            return self.group(members)
         self.done[name] = ""
-        parameters = declaration["parameters"]
+        parameters, env, writer = self.taken(name)
         result = declaration["result"]
-        writer = holds_memory(result)
-        memories = [p for p in parameters if holds_memory(p["type"])]
-        if len(memories) > 1:
-            refuse("more-than-one-memory", name)
-        if writer and not memories:
-            refuse("memory-from-nowhere", name)
-        for p in memories:
-            if p["type"] != MEMORY:
-                refuse("memory-parameter-inside-another-type", name)
-        env = {p["name"]: p["type"] for p in parameters}
-        self.linear(declaration["body"], env, set(), name)
         fuel = declaration.get("recursive_argument")
         recursive = name in self.model.calls(declaration["body"])
         if recursive and not fuel:
             refuse("recursion-without-fuel", name)
-        if recursive and not self.all_tail(declaration["body"], name, True):
+        if recursive and not self.all_tail(declaration["body"], {name}, True):
             # A call that is not the last thing done needs a stack as deep as the count.
             refuse("recursion-not-in-tail-position", name)
         context = {"name": name, "writer": writer, "loop": recursive, "parameters": [p["name"] for p in parameters]}
@@ -292,10 +387,68 @@ class Translator:
         self.done[name] = text + "}"
         self.order.append(name)
 
+    def taken(self, name):
+        """A definition's parameters as the Rust takes them (a table of functions that is only
+        handed on is left out), the types of all its names, and whether it gives a memory back."""
+        declaration = self.model.declarations[name]
+        parameters = declaration["parameters"]
+        writer = holds_memory(declaration["result"])
+        memories = [p for p in parameters if holds_memory(p["type"])]
+        if len(memories) > 1:
+            refuse("more-than-one-memory", name)
+        if writer and not memories:
+            refuse("memory-from-nowhere", name)
+        for p in memories:
+            if p["type"] != MEMORY:
+                refuse("memory-parameter-inside-another-type", name)
+        env = {p["name"]: p["type"] for p in parameters}
+        self.linear(declaration["body"], env, set(), name)
+        return [p for p in parameters if not dead(p["type"])], env, writer
+
+    def group(self, members):
+        """Definitions that call each other round in a circle, each such call the last thing
+        done: one loop over a state that says which of them runs next, and with what."""
+        first = members[0]
+        result = self.model.declarations[first]["result"]
+        state = "S_" + first
+        place = {m: i for i, m in enumerate(members)}
+        for m in members:
+            self.done[m] = ""
+        kept = {}
+        for m in members:
+            declaration = self.model.declarations[m]
+            if declaration["result"] != result:
+                refuse("circle-with-more-than-one-result-type", m)
+            if not declaration.get("recursive_argument"):
+                refuse("recursion-without-fuel", m)
+            if not self.all_tail(declaration["body"], set(members), True):
+                refuse("recursion-not-in-tail-position", m)
+            parameters, env, writer = self.taken(m)
+            if not writer and any(p["type"] == MEMORY for p in parameters):
+                refuse("circle-that-reads-memory-and-returns-none", m)
+            kept[m] = (parameters, env, writer)
+        types = {m: [self.rust_type(p["type"], m) for p in kept[m][0]] for m in members}
+        variants, arms, wrappers = [], [], []
+        for m in members:
+            parameters, env, writer = kept[m]
+            context = {"name": m, "writer": writer, "loop": True, "parameters": [p["name"] for p in parameters],
+                       "group": place, "state": state, "types": types}
+            body = self.term(self.model.declarations[m]["body"], env, context, tail=True)
+            names = [ident(p["name"]) for p in parameters]
+            variants.append("    B%d(%s)," % (place[m], ", ".join(types[m])))
+            arms.append("            %s::B%d(%s) => { return %s; }" % (state, place[m], ", ".join(names), body))
+            wrappers.append("fn f_%s(%s) -> %s {\n    g_%s(%s::B%d(%s))\n}" % (
+                m, ", ".join("%s: %s" % pair for pair in zip(names, types[m])), self.rust_type(result, m), first, state, place[m], ", ".join(names)))
+        text = "enum %s {\n%s\n}\n\n" % (state, "\n".join(variants))
+        text += "fn g_%s(mut state: %s) -> %s {\n    loop {\n        match state {\n%s\n        }\n    }\n}\n\n" % (
+            first, state, self.rust_type(result, first), "\n".join(arms))
+        self.done[first] = text + "\n\n".join(wrappers)
+        self.order.append(first)
+
     def all_tail(self, e, name, tail):
         kind = e.get("kind")
         if kind == "call":
-            if e["function"]["name"] == name and not tail:
+            if e["function"]["name"] in name and not tail:
                 return False
             return all(self.all_tail(a, name, False) for a in e["arguments"])
         if kind == "if":
@@ -330,6 +483,8 @@ class Translator:
             if len(parameters) != len(e["arguments"]):
                 refuse("call-with-the-wrong-count", callee)
             for parameter, argument in zip(parameters, e["arguments"]):
+                if dead(parameter["type"]):
+                    continue
                 if parameter["type"] == MEMORY and self.reads_memory(callee):
                     if argument["kind"] != "var":
                         refuse("memory-read-of-an-unnamed-value", f"{where}: call of {callee}")
@@ -345,16 +500,25 @@ class Translator:
             if kind == "if":
                 branches = [(e["then_value"], env), (e["else_value"], env)]
             else:
-                branches = [(b["body"], self.bound(e, b, env)) for b in e["branches"]]
-            for body, inner in branches:
-                mine = set(spent)
+                branches = [(b["body"], self.bound(e, b, env), set(b["binders"])) for b in e["branches"]]
+            for branch in branches:
+                body, inner = branch[0], branch[1]
+                # A name bound here hides an outer one of the same name for this branch only.
+                hidden = branch[2] if len(branch) > 2 else set()
+                mine = set(spent) - hidden
                 self.linear(body, inner, mine, where)
-                after |= mine
+                after |= (mine - hidden) | (spent & hidden)
             spent |= after
             return
         if kind == "let":
             self.linear(e["value"], env, spent, where)
-            self.linear(e["body"], dict(env, **{e["binder"]["name"]: e["binder"]["type"]}), spent, where)
+            name = e["binder"]["name"]
+            before = name in spent
+            spent.discard(name)
+            self.linear(e["body"], dict(env, **{name: e["binder"]["type"]}), spent, where)
+            spent.discard(name)
+            if before:
+                spent.add(name)
             return
         for key in ("arguments", "left", "right", "head", "tail"):
             value = e.get(key)
@@ -366,6 +530,9 @@ class Translator:
         kind = e["kind"]
         where = context["name"]
         if kind == "var":
+            if dead(env.get(e["name"])):
+                # Looked in, stored or given to something that is not handing it on.
+                refuse("call-through-a-pointer", f"{where}: {e['name']}")
             return ident(e["name"])
         if kind == "integer":
             representation = e["representation"]
@@ -459,6 +626,10 @@ class Translator:
             refuse("write-in-a-function-that-returns-no-memory", f"{where}: call of {callee}")
         arguments = []
         for parameter, argument in zip(declaration["parameters"], e["arguments"]):
+            if dead(parameter["type"]):
+                if argument["kind"] != "var" or not dead(env.get(argument["name"])):
+                    refuse("call-through-a-pointer", f"{where}: call of {callee}")
+                continue
             text = self.term(argument, env, context)
             if parameter["type"] == MEMORY and reads and context["writer"]:
                 text = "&" + text
@@ -469,6 +640,18 @@ class Translator:
             return "%s%d(%s)" % (op, bits, ", ".join(arguments))
         if callee in self.trusted:
             return self.substituted(callee, declaration, arguments)
+        if callee in context.get("group", ()):
+            if not tail:
+                refuse("recursion-not-in-tail-position", where)
+            if self.defect == "block-arguments-swapped":
+                types = context["types"][callee]
+                same = [(i, j) for i in range(len(types)) for j in range(i + 1, len(types)) if types[i] == types[j] and types[i] != "Memory"]
+                if same:
+                    i, j = same[-1]
+                    arguments[i], arguments[j] = arguments[j], arguments[i]
+            fresh = ["a%d_" % i for i in range(len(arguments))]
+            binds = "".join("let %s = %s; " % pair for pair in zip(fresh, arguments))
+            return "{ %sstate = %s::B%d(%s); continue; }" % (binds, context["state"], context["group"][callee], ", ".join(fresh))
         if callee == context["name"]:
             if not tail:
                 refuse("recursion-not-in-tail-position", where)
@@ -601,18 +784,51 @@ class Translator:
         result = declaration["result"]
         writer = holds_memory(result)
         parameters, passed = [], []
+        widths = list(row["widths"]) if "widths" in row else None
         for p in declaration["parameters"]:
             if p["type"] == MEMORY:
                 passed.append("memory" if writer else "&memory")
+            elif dead(p["type"]):
+                continue
+            elif p["type"]["kind"] == "nat" and p["name"] == row.get("fuel"):
+                # The count that bounds the model's loops. The Rust is given the largest, so it
+                # runs as long as the original would; where the model's count would have run
+                # out the model says nothing, and nothing is claimed.
+                passed.append("(20u64)" if self.defect == "fuel-starts-small" else "u64::MAX")
             elif p["type"]["kind"] in FIXED:
-                parameters.append("%s: %s" % (ident(p["name"]), self.rust_type(p["type"], name)))
-                passed.append(ident(p["name"]))
+                given = self.rust_type(p["type"], name)
+                if widths is not None:
+                    # The model holds every argument in 64 bits, zero above its true width.
+                    if not widths or p["type"]["kind"] != "uint64" or widths[0] not in (8, 16, 32, 64):
+                        refuse("entry-widths-do-not-fit-the-model", name)
+                    given = "u%d" % widths.pop(0)
+                    passed.append("(%s as u64)" % ident(p["name"]))
+                else:
+                    passed.append(ident(p["name"]))
+                parameters.append("%s: %s" % (ident(p["name"]), given))
             else:
                 refuse("entry-argument-that-is-not-a-number", name)
+        if widths:
+            refuse("entry-widths-do-not-fit-the-model", name)
         if len(parameters) > 6:
             refuse("entry-with-more-than-six-arguments", name)
         shape = result
         unwrap = "f_%s(%s)" % (name, ", ".join(passed))
+        if shape["kind"] == "option" and shape["value"]["kind"] == "named" and shape["value"]["member"]["name"] in CARRIERS:
+            owner = shape["value"]["member"]["name"]
+            returned, trapped = self.carrier(owner)
+            bits = row.get("returns", 64)
+            if bits not in (0, 8, 16, 32, 64):
+                refuse("entry-widths-do-not-fit-the-model", name)
+            value = "()" if bits == 0 else "(value as u%d)" % bits
+            zero = "()" if bits == 0 else "0"
+            # A trap in the model is the function's own trap: the machine stops, as it does
+            # where the model says nothing.
+            body = ("match %s { Some(T_%s::C_%s(_memory, value)) => %s, Some(T_%s::C_%s) => %s, None => stop() }"
+                    % (unwrap, owner, returned, value, owner, trapped, zero if self.defect == "trapped-returns-zero" else "stop()"))
+            return ("/// `%s`, from the checked model's `%s` (%s).\n#[no_mangle]\npub unsafe extern \"C\" fn %s(%s)%s {\n"
+                    "    let memory = Memory(());\n    let _ = &memory;\n    %s\n}" % (symbol, name, self.model.identity(name), symbol, ", ".join(parameters),
+                                                                                     "" if bits == 0 else " -> u%d" % bits, body))
         if shape["kind"] == "option":
             unwrap = "(match %s { Some(value) => value, None => stop() })" % unwrap
             shape = shape["value"]
@@ -748,4 +964,15 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    # A function of many blocks is a long chain of definitions: give the walk room.
+    for megabytes in (512, 256, 128, 64, 32):
+        try:
+            threading.stack_size(megabytes * 1024 * 1024)
+            break
+        except ValueError:
+            continue
+    answer = []
+    worker = threading.Thread(target=lambda: answer.append(main(sys.argv)))
+    worker.start()
+    worker.join()
+    sys.exit(answer[0] if answer else 1)

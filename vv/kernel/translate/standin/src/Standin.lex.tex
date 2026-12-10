@@ -3,6 +3,16 @@
 \useglossary{standin.titles@1.0.0}
 \title{Stand-in functions}
 \begin{semanticmodule}
+inductive{
+  name: Ran,
+  type_parameters: [],
+  parameters: [],
+  constructors: [
+    {name: returned, fields: [(Map UInt64 UInt8), UInt64]},
+    {name: trapped, fields: []}
+  ]
+}
+
 definition{
   name: byteOf,
   parameters: [value : UInt64, step : UInt64],
@@ -321,6 +331,122 @@ definition{
     | Option.some written => (match (unlockSpec written lock)
     | Option.none => (ctor Option.none [((Map UInt64 UInt8) * UInt32)])
     | Option.some released => (ctor Option.some [((Map UInt64 UInt8) * UInt32)] (released, sum))))))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: scanDone,
+  parameters: [memory : (Map UInt64 UInt8), callbacks : (Map UInt64 (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) UInt64))))))), fuel : Nat, total : UInt64],
+  result: (Option Ran),
+  body: (ctor Option.some [Ran] (ctor Ran.returned memory total)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: scanHead,
+  parameters: [memory : (Map UInt64 UInt8), callbacks : (Map UInt64 (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) UInt64))))))), fuel : Nat, bytes : UInt64, count : UInt64, index : UInt64, total : UInt64],
+  result: (Option Ran),
+  body: (match fuel
+    | Nat.zero => (ctor Option.none [Ran])
+    | Nat.succ rest => (if (prim equal index count : Bool)
+      then (scanDone memory callbacks rest total)
+      else (scanBody memory callbacks rest bytes count index total))),
+  axioms: [Quot.sound, propext],
+  recursive_argument: fuel,
+  mutual: LscanLoop
+}
+
+definition{
+  name: scanBody,
+  parameters: [memory : (Map UInt64 UInt8), callbacks : (Map UInt64 (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) UInt64))))))), fuel : Nat, bytes : UInt64, count : UInt64, index : UInt64, total : UInt64],
+  result: (Option Ran),
+  body: (match fuel
+    | Nat.zero => (ctor Option.none [Ran])
+    | Nat.succ rest => (match (prim checked_add bytes index : (Option UInt64))
+    | Option.none => (ctor Option.none [Ran])
+    | Option.some place => (match (load8 memory place)
+    | Option.none => (ctor Option.none [Ran])
+    | Option.some byte => (if (prim equal byte (0 : UInt8) : Bool)
+      then (scanDone memory callbacks rest total)
+      else (match (prim checked_add index (1 : UInt64) : (Option UInt64))
+    | Option.none => (ctor Option.none [Ran])
+    | Option.some next => (scanHead memory callbacks rest bytes count next (wide32 (wrapAdd32 (wrapMultiply32 (low32 total) (31 : UInt32)) (low32 (placed byte (0 : UInt64))))))))))),
+  axioms: [Quot.sound, propext],
+  recursive_argument: fuel,
+  mutual: LscanLoop
+}
+
+definition{
+  name: scanRan,
+  parameters: [memory : (Map UInt64 UInt8), callbacks : (Map UInt64 (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) UInt64))))))), fuel : Nat, r0 : UInt64, r1 : UInt64],
+  result: (Option Ran),
+  body: (scanHead memory callbacks fuel r0 (prim bit_and r1 (4294967295 : UInt64) : UInt64) (0 : UInt64) (0 : UInt64)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: spreadHead,
+  parameters: [memory : (Map UInt64 UInt8), callbacks : (Map UInt64 (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) UInt64))))))), fuel : Nat, bytes : UInt64, count : UInt64, index : UInt64, value : UInt64],
+  result: (Option Ran),
+  body: (match fuel
+    | Nat.zero => (ctor Option.none [Ran])
+    | Nat.succ rest => (if (prim equal index count : Bool)
+      then (match (prim checked_add value count : (Option UInt64))
+    | Option.none => (ctor Option.none [Ran])
+    | Option.some sum => (ctor Option.some [Ran] (ctor Ran.returned memory (prim bit_and sum (65535 : UInt64) : UInt64))))
+      else (spreadBody memory callbacks rest bytes count index value))),
+  axioms: [Quot.sound, propext],
+  recursive_argument: fuel,
+  mutual: LspreadLoop
+}
+
+definition{
+  name: spreadBody,
+  parameters: [memory : (Map UInt64 UInt8), callbacks : (Map UInt64 (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) UInt64))))))), fuel : Nat, bytes : UInt64, count : UInt64, index : UInt64, value : UInt64],
+  result: (Option Ran),
+  body: (match fuel
+    | Nat.zero => (ctor Option.none [Ran])
+    | Nat.succ rest => (match (prim checked_add bytes index : (Option UInt64))
+    | Option.none => (ctor Option.none [Ran])
+    | Option.some place => (match (store8 memory place (byteOf value (0 : UInt64)))
+    | Option.none => (ctor Option.none [Ran])
+    | Option.some written => (match (prim checked_add index (1 : UInt64) : (Option UInt64))
+    | Option.none => (ctor Option.none [Ran])
+    | Option.some next => (match (prim checked_multiply value (5 : UInt64) : (Option UInt64))
+    | Option.none => (ctor Option.none [Ran])
+    | Option.some five => (match (prim checked_add five (1 : UInt64) : (Option UInt64))
+    | Option.none => (ctor Option.none [Ran])
+    | Option.some more => (spreadHead written callbacks rest bytes count next (prim bit_and more (255 : UInt64) : UInt64)))))))),
+  axioms: [Quot.sound, propext],
+  recursive_argument: fuel,
+  mutual: LspreadLoop
+}
+
+definition{
+  name: spreadRan,
+  parameters: [memory : (Map UInt64 UInt8), callbacks : (Map UInt64 (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) UInt64))))))), fuel : Nat, r0 : UInt64, r1 : UInt64, r2 : UInt64],
+  result: (Option Ran),
+  body: (let count : UInt64 := (prim bit_and r1 (4294967295 : UInt64) : UInt64); (if (prim less_than (48 : UInt64) count : Bool)
+      then (ctor Option.some [Ran] (ctor Ran.trapped))
+      else (spreadHead memory callbacks fuel r0 count (0 : UInt64) (prim bit_and r2 (255 : UInt64) : UInt64)))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bothRan,
+  parameters: [memory : (Map UInt64 UInt8), callbacks : (Map UInt64 (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) UInt64))))))), fuel : Nat, r0 : UInt64, r1 : UInt64],
+  result: (Option Ran),
+  body: (let count : UInt64 := (prim bit_and r1 (4294967295 : UInt64) : UInt64); (match (spreadRan memory callbacks fuel r0 (prim bit_and count (31 : UInt64) : UInt64) (7 : UInt64))
+    | Option.none => (ctor Option.none [Ran])
+    | Option.some outcomespread => (match outcomespread
+      | Ran.trapped => (ctor Option.some [Ran] (ctor Ran.trapped))
+      | Ran.returned after spread => (match (scanRan after callbacks fuel r0 count)
+    | Option.none => (ctor Option.none [Ran])
+    | Option.some outcometotal => (match outcometotal
+      | Ran.trapped => (ctor Option.some [Ran] (ctor Ran.trapped))
+      | Ran.returned last total => (match (prim checked_add total spread : (Option UInt64))
+    | Option.none => (ctor Option.none [Ran])
+    | Option.some sum => (ctor Option.some [Ran] (ctor Ran.returned last (prim bit_and sum (4294967295 : UInt64) : UInt64))))))))),
   axioms: [Quot.sound, propext]
 }
 \end{semanticmodule}

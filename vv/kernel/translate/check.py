@@ -25,7 +25,28 @@ import translate  # noqa: E402
 STANDIN = os.path.join(HERE, "standin")
 RUSTC = ["rustc", "--edition", "2021", "-C", "opt-level=2", "-C", "panic=abort", "-A", "warnings"]
 MEMORY = translate.MEMORY
-STANDINS = {"digit": "digitValue", "fold": "fold", "bump": "bump", "swap": "swap", "mix16": "mix16", "guarded_add": "guardedAdd"}
+STANDINS = {"digit": "digitValue", "fold": "fold", "bump": "bump", "swap": "swap", "mix16": "mix16", "guarded_add": "guardedAdd",
+            "scan": "scanRan", "spread": "spreadRan", "both": "bothRan"}
+# Cut to this many bits at the entry: the three written in the shape a machine lifter writes.
+RETURNS = {"scan": 32, "spread": 16, "both": 32}
+FUEL = (1 << 64) - 1
+
+
+def given_to(declaration, memory, numbers):
+    """A model's arguments: the memory, an empty table of functions, the largest count, and
+    the numbers in order."""
+    given, at = [], 0
+    for parameter in declaration["parameters"]:
+        if parameter["type"] == MEMORY:
+            given.append(memory)
+        elif translate.dead(parameter["type"]):
+            given.append({})
+        elif parameter["type"]["kind"] == "nat" and parameter["name"] == "fuel":
+            given.append(FUEL)
+        else:
+            given.append(numbers[at])
+            at += 1
+    return given
 
 
 def load(path):
@@ -127,14 +148,7 @@ def compare(snapshot, work, count, timeout=600):
         numbers = [int(a, 16) for a in arguments.split()]
         declaration = model.declarations[STANDINS[name]]
         memory = {base + i: b for i, b in enumerate(as_bytes(before))}
-        given, at = [], 0
-        for parameter in declaration["parameters"]:
-            if parameter["type"] == MEMORY:
-                given.append(memory)
-            else:
-                given.append(numbers[at])
-                at += 1
-        answer = model.call(STANDINS[name], given)
+        answer = model.call(STANDINS[name], given_to(declaration, memory, numbers))
         if isinstance(answer, tuple) and answer[0] == "none":
             row["none"] += 1
             continue
@@ -143,6 +157,12 @@ def compare(snapshot, work, count, timeout=600):
         after, result = memory, "-"
         if isinstance(answer, dict):
             after = answer
+        elif isinstance(answer, tuple) and answer[0] == "ctor" and answer[1] == "Ran.returned":
+            after, result = answer[2][0], "%x" % (answer[2][1] & ((1 << RETURNS[name]) - 1))
+        elif isinstance(answer, tuple) and answer[0] == "ctor":
+            # A trap: the driver is not to make such a call here; the trap has its own test.
+            row["none"] += 1
+            continue
         elif isinstance(answer, tuple) and answer[0] == "pair":
             after, result = answer[1], "%x" % answer[2]
         else:
@@ -155,6 +175,18 @@ def compare(snapshot, work, count, timeout=600):
     for name, row in tally.items():
         table.append((name, row))
         wrong += row["c_rust"] + row["model_rust"] + row["model_c"] + row["none"] + (1 if row["calls"] == 0 else 0)
+    # The trap: the model says the call traps; the C and the translated Rust must each stop.
+    base = 1 << 20
+    answer = model.call("spreadRan", given_to(model.declarations["spreadRan"], {base + i: 0 for i in range(64)}, [base, 49, 3]))
+    traps = {"model": answer == ("some", ("ctor", "Ran.trapped", []))}
+    for side in ("c", "rust"):
+        try:
+            done = subprocess.run([os.path.join(work, "driver.exe"), "trap", side], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+            traps[side] = done.returncode != 0 and b"came back" not in done.stdout
+        except subprocess.TimeoutExpired:
+            traps[side] = False
+    table.append(("trap", {k: ("stops" if v else "DOES NOT STOP") if k != "model" else ("trapped" if v else "NOT TRAPPED") for k, v in traps.items()}))
+    wrong += sum(0 if v else 1 for v in traps.values())
     try:
         done = subprocess.run([os.path.join(work, "constructs.exe")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -232,6 +264,21 @@ def refusals(snapshot, work):
     def define(name, parameters, result, body, **more):
         return dict({"kind": "definition", "name": name, "axioms": [], "parameters": [{"name": n, "type": t} for n, t in parameters], "result": result, "body": body}, **more)
 
+    RAN = {"kind": "named", "arguments": [], "member": {"name": "Ran"}}
+    CALLBACKS = [p["type"] for p in declaration_of(snapshot, "scanRan")[0]["parameters"] if translate.dead(p["type"])][0]
+    HEAD = [("memory", MEMORY), ("callbacks", CALLBACKS), ("fuel", {"kind": "nat"})]
+
+    def circle(changed, counted, wrapped):
+        # Two definitions that call each other; in the first the call is inside another.
+        def body(other, inside):
+            again = call(other, var("rest"), var("value"))
+            return {"kind": "match", "scrutinee": var("fuel"),
+                    "branches": [{"constructor": {"name": "Nat.zero"}, "binders": [], "body": var("value")},
+                                 {"constructor": {"name": "Nat.succ"}, "binders": ["rest"], "body": call("wrapAdd32", again, var("value")) if inside else again}]}
+        more = {"recursive_argument": "fuel"} if counted else {}
+        add(changed, define("probe", [("fuel", {"kind": "nat"}), ("value", u32)], u32, body("probeOther", wrapped), **more))
+        add(changed, define("probeOther", [("fuel", {"kind": "nat"}), ("value", u32)], u32, body("probe", False), **more))
+
     cases = [
         ("the memory definitions were edited", memory_edited, "swap", "memory-operation-not-in-the-model"),
         ("memory used after it was written", swap_reuses_memory, "swap", "memory-used-after-it-was-written"),
@@ -269,6 +316,18 @@ def refusals(snapshot, work):
                           {"constructor": {"name": "Nat.succ"}, "binders": ["rest"], "body": call("wrapAdd32", call("probe", var("rest"), var("value")), var("value"))}]},
             recursive_argument="fuel")), "probe", "recursion-not-in-tail-position"),
         ("a call of something not declared", lambda c: add(c, define("probe", [("value", u32)], u32, call("nowhere", var("value")))), "probe", "call-to-undeclared"),
+        ("a table of functions that is looked at", lambda c: add(c, define("probe", HEAD, option(RAN),
+            {"kind": "let", "binder": {"name": "kept", "type": CALLBACKS}, "value": var("callbacks"), "body": call("scanDone", var("memory"), var("kept"), var("fuel"), {"kind": "integer", "representation": "uint64", "value": "1"})})),
+         "probe", "call-through-a-pointer"),
+        ("a circle whose call is not the last thing done", lambda c: circle(c, True, True), "probe", "recursion-not-in-tail-position"),
+        ("a circle with no count", lambda c: circle(c, False, False), "probe", "recursion-without-fuel"),
+        ("a declared type with memory in another shape", lambda c: (add(c, {"kind": "inductive", "name": "Held", "parameters": [], "type_parameters": [],
+                                                                              "constructors": [{"name": "only", "fields": [MEMORY]}]}),
+                                                                     add(c, define("probe", [("memory", MEMORY)], {"kind": "named", "arguments": [], "member": {"name": "Held"}},
+                                                                                   {"kind": "constructor", "constructor": {"name": "Held.only"}, "arguments": [var("memory")], "type_arguments": []}))),
+         "probe", "memory-inside-a-declared-type"),
+        ("entry widths that do not fit the model", lambda c: None, ("scanRan", {"widths": [64], "returns": 32, "fuel": "fuel"}), "entry-widths-do-not-fit-the-model"),
+        ("a count at the entry that is not named", lambda c: None, ("scanRan", {"widths": [64, 32], "returns": 32}), "entry-argument-that-is-not-a-number"),
         ("an entry that is not declared", lambda c: None, "nowhere", "entry-not-declared"),
         ("an entry whose argument is not a number", lambda c: None, "encU8", "entry-argument-that-is-not-a-number"),
     ]
@@ -277,7 +336,8 @@ def refusals(snapshot, work):
         changed = copy.deepcopy(snapshot)
         change(changed)
         try:
-            _, report = translate.rust(changed, memory, [{"definition": entry, "symbol": "probe"}], copy.deepcopy(trusted))
+            row = dict(entry[1], definition=entry[0], symbol="probe") if isinstance(entry, tuple) else {"definition": entry, "symbol": "probe"}
+            _, report = translate.rust(changed, memory, [row], copy.deepcopy(trusted))
             got = report[0].get("cause", "TRANSLATED")
         except translate.Refused as refused:
             got = str(refused).split(":")[0]
@@ -343,7 +403,7 @@ def main(argv):
                 print("  %-28s caught: %s" % (defect, said.splitlines()[0][:90]))
                 continue
             table, wrong = compare(snapshot, os.path.join(work, "defect"), 400, timeout=60)
-            where = [name for name, row in table if isinstance(row, str) or row.get("model_rust") or row.get("c_rust")]
+            where = [name for name, row in table if isinstance(row, str) or row.get("model_rust") or row.get("c_rust") or "DOES NOT STOP" in row.values()]
             print("  %-28s %s" % (defect, ("caught by " + ", ".join(where)) if wrong else "NOT CAUGHT"))
             missed += 0 if wrong else 1
         print("PASS" if missed == 0 else "FAIL: %d planted defects not caught" % missed)
@@ -356,4 +416,15 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    import threading
+    for megabytes in (512, 256, 128, 64, 32):
+        try:
+            threading.stack_size(megabytes * 1024 * 1024)
+            break
+        except ValueError:
+            continue
+    answer = []
+    worker = threading.Thread(target=lambda: answer.append(main(sys.argv)))
+    worker.start()
+    worker.join()
+    sys.exit(answer[0] if answer else 1)

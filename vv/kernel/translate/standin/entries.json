@@ -23,6 +23,37 @@
   {
    "definition": "guardedAdd",
    "symbol": "standin_guarded_add"
+  },
+  {
+   "definition": "scanRan",
+   "symbol": "standin_scan",
+   "widths": [
+    64,
+    32
+   ],
+   "returns": 32,
+   "fuel": "fuel"
+  },
+  {
+   "definition": "spreadRan",
+   "symbol": "standin_spread",
+   "widths": [
+    64,
+    32,
+    8
+   ],
+   "returns": 16,
+   "fuel": "fuel"
+  },
+  {
+   "definition": "bothRan",
+   "symbol": "standin_both",
+   "widths": [
+    64,
+    32
+   ],
+   "returns": 32,
+   "fuel": "fuel"
   }
  ]
 }

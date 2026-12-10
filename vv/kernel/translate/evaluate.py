@@ -34,12 +34,12 @@ class Evaluator:
                 self.declarations[declaration["name"]] = declaration
 
     def call(self, name, arguments):
-        declaration = self.declarations[name]
         while True:
+            declaration = self.declarations[name]
             env = {p["name"]: a for p, a in zip(declaration["parameters"], arguments)}
             result = self.term(declaration["body"], env, name)
             if isinstance(result, tuple) and result and result[0] == "again":
-                arguments = result[1]
+                name, arguments = result[1], result[2]
                 continue
             return result
 
@@ -93,10 +93,11 @@ class Evaluator:
         if kind == "call":
             name = e["function"]["name"]
             arguments = [self.term(a, env, me, False) for a in e["arguments"]]
-            if name == me and tail:
-                # A call that is the last thing done: go round again, so that a long count
+            if tail:
+                # A call that is the last thing done, of this definition or another: it is
+                # made by the loop in `call`, so that a long count or a long chain of blocks
                 # does not need a deep stack here either.
-                return ("again", arguments)
+                return ("again", name, arguments)
             return self.call(name, arguments)
         if kind == "primitive":
             return self.primitive(e, [self.term(a, env, me, False) for a in e["arguments"]])

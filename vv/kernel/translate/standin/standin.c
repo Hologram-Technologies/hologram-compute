@@ -81,3 +81,35 @@ uint32_t NAME(standin_guarded_add)(uint8_t *lock, uint8_t *place, uint32_t amoun
 	standin_unlock(lock);
 	return sum;
 }
+
+/* 7. Bytes folded up to a zero byte or a count. */
+uint32_t NAME(standin_scan)(const uint8_t *bytes, uint32_t count)
+{
+	uint32_t total = 0;
+	for (uint32_t i = 0; i < count; i++) {
+		if (!bytes[i])
+			break;
+		total = total * 31 + bytes[i];
+	}
+	return total;
+}
+
+/* 8. A run of bytes written, each made from the one before. More than forty-eight is a trap. */
+uint16_t NAME(standin_spread)(uint8_t *bytes, uint32_t count, uint8_t seed)
+{
+	uint8_t value = seed;
+	if (count > 48)
+		__builtin_trap();
+	for (uint32_t i = 0; i < count; i++) {
+		bytes[i] = value;
+		value = (uint8_t)(value * 5 + 1);
+	}
+	return (uint16_t)(value + count);
+}
+
+/* 9. One that calls the other two. */
+uint32_t NAME(standin_both)(uint8_t *bytes, uint32_t count)
+{
+	uint16_t spread = NAME(standin_spread)(bytes, count & 31, 7);
+	return NAME(standin_scan)(bytes, count) + spread;
+}

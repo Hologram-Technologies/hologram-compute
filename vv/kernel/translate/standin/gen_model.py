@@ -20,10 +20,12 @@ def bind(value, name, result, body):
     return f"(match {value}\n    | Option.none => {none(result)}\n    | Option.some {name} => {body})"
 
 
-def definition(name, parameters, result, body, fuel=None):
+def definition(name, parameters, result, body, fuel=None, mutual=None):
     text = "definition{\n  name: " + name + ",\n  parameters: [" + ", ".join(parameters) + "],\n  result: " + result + ",\n  body: " + body + ",\n" + AX
     if fuel:
         text += ",\n  recursive_argument: " + fuel
+    if mutual:
+        text += ",\n  mutual: " + mutual
     return text + "\n}\n"
 
 
@@ -156,6 +158,70 @@ out.append(definition("guardedAdd", [f"memory : {M}", "lock : UInt64", "place : 
               "(let sum : UInt32 := (wrapAdd32 value amount); "
               + bind("(store32 held place sum)", "written", R,
                      bind("(unlockSpec written lock)", "released", R, some(R, "(released, sum)"))) + ")"))))
+
+# 7 to 9. Three in the shape a machine lifter writes: every value held in 64 bits, a result
+# that carries the memory and a value or says the function trapped, a count that bounds the
+# loops, a table of functions that is only handed on, and a loop as blocks that call each
+# other, each call the last thing done.
+out.insert(0, "inductive{\n  name: Ran,\n  type_parameters: [],\n  parameters: [],\n  constructors: [\n"
+              "    {name: returned, fields: [" + M + ", UInt64]},\n    {name: trapped, fields: []}\n  ]\n}\n")
+CB = "(Map UInt64 (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) UInt64)))))))"
+HEAD = [f"memory : {M}", f"callbacks : {CB}", "fuel : Nat"]
+returned = lambda memory, value: some("Ran", f"(ctor Ran.returned {memory} {value})")  # noqa: E731
+TRAPPED = some("Ran", "(ctor Ran.trapped)")
+low = lambda value, mask: f"(prim bit_and {value} ({mask} : UInt64) : UInt64)"  # noqa: E731
+
+
+def step(body):
+    return "(match fuel\n    | Nat.zero => " + none("Ran") + "\n    | Nat.succ rest => " + body + ")"
+
+
+def ran(value, memory, name, body):
+    """Go on with what a called function returned; pass on its trap, or its silence."""
+    return (f"(match {value}\n    | Option.none => {none('Ran')}\n    | Option.some outcome{name} => (match outcome{name}\n"
+            f"      | Ran.trapped => {TRAPPED}\n      | Ran.returned {memory} {name} => {body}))")
+
+
+# 7. Bytes folded up to a zero byte or a count: a loop of two blocks with an early way out.
+out.append(definition("scanDone", HEAD + ["total : UInt64"], "(Option Ran)", returned("memory", "total")))
+out.append(definition("scanHead", HEAD + ["bytes : UInt64", "count : UInt64", "index : UInt64", "total : UInt64"], "(Option Ran)",
+    step("(if (prim equal index count : Bool)\n      then (scanDone memory callbacks rest total)\n      else (scanBody memory callbacks rest bytes count index total))"),
+    fuel="fuel", mutual="LscanLoop"))
+out.append(definition("scanBody", HEAD + ["bytes : UInt64", "count : UInt64", "index : UInt64", "total : UInt64"], "(Option Ran)",
+    step(bind("(prim checked_add bytes index : (Option UInt64))", "place", "Ran",
+              bind("(load8 memory place)", "byte", "Ran",
+                   "(if (prim equal byte (0 : UInt8) : Bool)\n      then (scanDone memory callbacks rest total)\n      else "
+                   + bind("(prim checked_add index (1 : UInt64) : (Option UInt64))", "next", "Ran",
+                          "(scanHead memory callbacks rest bytes count next (wide32 (wrapAdd32 (wrapMultiply32 (low32 total) (31 : UInt32)) (low32 (placed byte (0 : UInt64))))))")
+                   + ")"))),
+    fuel="fuel", mutual="LscanLoop"))
+out.append(definition("scanRan", HEAD + ["r0 : UInt64", "r1 : UInt64"], "(Option Ran)",
+    f"(scanHead memory callbacks fuel r0 {low('r1', 4294967295)} (0 : UInt64) (0 : UInt64))"))
+
+# 8. A run of bytes written, each made from the one before: a loop that writes. A count over
+# forty-eight is the function's own trap.
+out.append(definition("spreadHead", HEAD + ["bytes : UInt64", "count : UInt64", "index : UInt64", "value : UInt64"], "(Option Ran)",
+    step("(if (prim equal index count : Bool)\n      then " + bind("(prim checked_add value count : (Option UInt64))", "sum", "Ran", returned("memory", low("sum", 65535)))
+         + "\n      else (spreadBody memory callbacks rest bytes count index value))"),
+    fuel="fuel", mutual="LspreadLoop"))
+out.append(definition("spreadBody", HEAD + ["bytes : UInt64", "count : UInt64", "index : UInt64", "value : UInt64"], "(Option Ran)",
+    step(bind("(prim checked_add bytes index : (Option UInt64))", "place", "Ran",
+              bind("(store8 memory place (byteOf value (0 : UInt64)))", "written", "Ran",
+                   bind("(prim checked_add index (1 : UInt64) : (Option UInt64))", "next", "Ran",
+                        bind("(prim checked_multiply value (5 : UInt64) : (Option UInt64))", "five", "Ran",
+                             bind("(prim checked_add five (1 : UInt64) : (Option UInt64))", "more", "Ran",
+                                  f"(spreadHead written callbacks rest bytes count next {low('more', 255)})")))))),
+    fuel="fuel", mutual="LspreadLoop"))
+out.append(definition("spreadRan", HEAD + ["r0 : UInt64", "r1 : UInt64", "r2 : UInt64"], "(Option Ran)",
+    f"(let count : UInt64 := {low('r1', 4294967295)}; (if (prim less_than (48 : UInt64) count : Bool)\n      then {TRAPPED}\n"
+    f"      else (spreadHead memory callbacks fuel r0 count (0 : UInt64) {low('r2', 255)})))"))
+
+# 9. One that calls the other two and goes on with what each returned.
+out.append(definition("bothRan", HEAD + ["r0 : UInt64", "r1 : UInt64"], "(Option Ran)",
+    f"(let count : UInt64 := {low('r1', 4294967295)}; "
+    + ran(f"(spreadRan memory callbacks fuel r0 {low('count', 31)} (7 : UInt64))", "after", "spread",
+          ran("(scanRan after callbacks fuel r0 count)", "last", "total",
+              bind("(prim checked_add total spread : (Option UInt64))", "sum", "Ran", returned("last", low("sum", 4294967295))))) + ")"))
 
 text = ("\\begin{lexlean}{Standin}\n\\useglossary{lexlean.std.nat@1.2.0}\n\\useglossary{standin.titles@1.0.0}\n\\title{Stand-in functions}\n"
         "\\begin{semanticmodule}\n" + "\n".join(out) + "\\end{semanticmodule}\n\\end{lexlean}\n")

@@ -15,6 +15,9 @@ extern "C" {
     fn c_standin_swap(left: u64, right: u64);
     fn c_standin_mix16(place: u64, salt: u16) -> u16;
     fn c_standin_guarded_add(lock: u64, place: u64, amount: u32) -> u32;
+    fn c_standin_scan(bytes: u64, count: u32) -> u32;
+    fn c_standin_spread(bytes: u64, count: u32, seed: u8) -> u16;
+    fn c_standin_both(bytes: u64, count: u32) -> u32;
 }
 use standin_translated as t;
 
@@ -46,12 +49,22 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn main() {
+    // `trap c` and `trap rust`: one call the model says traps. The process must not come back.
+    if std::env::args().nth(1).as_deref() == Some("trap") {
+        let mut bytes = [0u8; SIZE];
+        let at = bytes.as_mut_ptr() as u64;
+        let result = unsafe {
+            if std::env::args().nth(2).as_deref() == Some("c") { c_standin_spread(at, 49, 3) } else { t::standin_spread(at, 49, 3) }
+        };
+        println!("came back with {result}");
+        return;
+    }
     let count: usize = std::env::args().nth(1).map(|n| n.parse().unwrap()).unwrap_or(2000);
     let mut arena = vec![0u8; SIZE].into_boxed_slice();
     let base = arena.as_mut_ptr() as u64;
     let mut random = Random(0x9e3779b97f4a7c15);
     let mut out = String::new();
-    let names = ["digit", "fold", "bump", "swap", "mix16", "guarded_add"];
+    let names = ["digit", "fold", "bump", "swap", "mix16", "guarded_add", "scan", "spread", "both"];
     for call in 0..count * names.len() {
         let which = call % names.len();
         let mut before = [0u8; SIZE];
@@ -76,6 +89,16 @@ fn main() {
                 a[0] = base + left; a[1] = base + right;
             }
             4 => { a[0] = base + random.below(SIZE as u64 - 2 + 1); a[1] = (random.word32() & 0xffff) as u64; }
+            6 | 8 => {
+                // Mostly bytes that are not zero, so that the loop runs to its count as well.
+                if random.below(3) != 0 { for b in before.iter_mut() { *b |= 1; } }
+                let at = random.below(SIZE as u64);
+                a[0] = base + at; a[1] = random.below(SIZE as u64 - at + 1);
+            }
+            7 => {
+                let at = random.below(SIZE as u64);
+                a[0] = base + at; a[1] = random.below((SIZE as u64 - at).min(48) + 1); a[2] = random.below(256);
+            }
             _ => {
                 let lock = random.below(SIZE as u64 - 4 + 1);
                 let place = match random.below(4) { 0 => lock, 1 => (lock + random.below(4)).min(SIZE as u64 - 4), _ => random.below(SIZE as u64 - 4 + 1) };
@@ -97,8 +120,14 @@ fn main() {
                     (3, _) => { t::standin_swap(a[0], a[1]); None }
                     (4, 0) => Some(c_standin_mix16(a[0], a[1] as u16) as u64),
                     (4, _) => Some(t::standin_mix16(a[0], a[1] as u16) as u64),
-                    (_, 0) => Some(c_standin_guarded_add(a[0], a[1], a[2] as u32) as u64),
-                    (_, _) => Some(t::standin_guarded_add(a[0], a[1], a[2] as u32) as u64),
+                    (5, 0) => Some(c_standin_guarded_add(a[0], a[1], a[2] as u32) as u64),
+                    (5, _) => Some(t::standin_guarded_add(a[0], a[1], a[2] as u32) as u64),
+                    (6, 0) => Some(c_standin_scan(a[0], a[1] as u32) as u64),
+                    (6, _) => Some(t::standin_scan(a[0], a[1] as u32) as u64),
+                    (7, 0) => Some(c_standin_spread(a[0], a[1] as u32, a[2] as u8) as u64),
+                    (7, _) => Some(t::standin_spread(a[0], a[1] as u32, a[2] as u8) as u64),
+                    (_, 0) => Some(c_standin_both(a[0], a[1] as u32) as u64),
+                    (_, _) => Some(t::standin_both(a[0], a[1] as u32) as u64),
                 }
             };
             results.push((hex(&arena), result.map_or("-".to_string(), |r| format!("{r:x}"))));
