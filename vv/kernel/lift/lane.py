@@ -612,6 +612,45 @@ def project_key(folder):
     return kstore.step("lexlean-project", tool, inputs) if inputs else None
 
 
+class Peak:
+    """The memory of one project's processes, sampled from /proc every second while it runs: the
+    largest one process held and the most all of them held at once, in MB. A process is the
+    project's when its working folder is inside the project's (LexLean, Lake and Lean run there).
+    Nothing where /proc is not."""
+
+    def __init__(self, folder):
+        import threading
+        self.folder, self.one, self.all, self.stop = os.path.abspath(folder), 0, 0, threading.Event()
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+
+    def watch(self):
+        page = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
+        while not self.stop.wait(1.0):
+            total = 0
+            for pid in os.listdir("/proc") if os.path.isdir("/proc") else []:
+                if not pid.isdigit():
+                    continue
+                try:
+                    # bundle-N and its halves (bundle-Na, bundle-Nab, ...), never bundle-N0.
+                    if not re.match(re.escape(self.folder) + r"[ab]*(/|$)", os.readlink("/proc/%s/cwd" % pid)):
+                        continue
+                    with open("/proc/%s/statm" % pid) as handle:
+                        resident = int(handle.read().split()[1]) * page // (1 << 20)
+                except (OSError, ValueError, IndexError):
+                    continue
+                total += resident
+                self.one = max(self.one, resident)
+            self.all = max(self.all, total)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stop.set()
+        self.thread.join()
+
+
 PROJECTS = {"restored": 0, "refused on restore": 0, "kept": 0, "built": 0}
 
 
@@ -635,7 +674,9 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
             # The original alone: no defect roots in the project (they are planted in its Rust).
             members.append(("lifted_f%d" % at, "f%dx_root" % at, parts["shared"], renamed(parts["own"], "f%dx_" % at)))
         began = time.time()
-        got = bundle_or_halves(os.path.join(out, "bundle-%d" % (start // size)), members, log)
+        # The project's folders are bundle-N and its halves: watched by their common prefix.
+        with Peak(os.path.join(out, "bundle-%d" % (start // size))) as peak:
+            got = bundle_or_halves(os.path.join(out, "bundle-%d" % (start // size)), members, log)
         with lock:
             # LexLean's time for the project, shared out evenly: a function's own part is not measured.
             for ident in group:
@@ -685,13 +726,12 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
                     pass
             for heavy in [".lake", ".lexlean"] + [n for n in os.listdir(os.path.join(out, name)) if n.startswith("built-")]:
                 shutil.rmtree(os.path.join(out, name, heavy), ignore_errors=True)
-        try:
-            import resource
-            peak = "; largest LexLean or Lean process so far %d MB" % (resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)
-        except (ImportError, AttributeError):
-            peak = ""
-        print("bundle %d: %d functions, %d projected, %s, %d s%s" % (start // size, len(group), sum(1 for i in group if i in libraries),
-                                                                   sorted({rows[i]["checked"] for i in group}), time.time() - began, peak), flush=True)
+        # This project's own peak, with its functions' names, so the ones that need most are known.
+        for ident in group:
+            rows[ident]["project_peak_mb"] = peak.one
+        print("bundle %d: %d functions, %d projected, %s, %d s; memory: one process at most %d MB, all of the project's at once %d MB; %s"
+              % (start // size, len(group), sum(1 for i in group if i in libraries), sorted({rows[i]["checked"] for i in group}),
+                 time.time() - began, peak.one, peak.all, " ".join(rows[i].get("symbol", i) for i in group)), flush=True)
 
     with concurrent.futures.ThreadPoolExecutor(max(1, at_once)) as pool:
         list(pool.map(project, range(0, len(lifted), size)))
