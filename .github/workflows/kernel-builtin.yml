@@ -91,7 +91,8 @@ jobs:
     runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     container:
       # By digest, the same image as the kit's jobs, so the kept packages are one set.
-      image: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+      # On the owner's machine, the kit's toolchain image from its local registry when set.
+      image: ${{ vars.KERNEL_LOCAL_RUNNER && vars.KERNEL_TOOLCHAIN_IMAGE || 'debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0' }}
       # On the owner's machine (about 7 GB for Linux) a memory limit makes an
       # overrun fail this job instead of stopping the whole Linux layer.
       options: ${{ vars.KERNEL_LOCAL_RUNNER && '--memory=6g --memory-swap=7g' || '' }}
@@ -110,6 +111,8 @@ jobs:
       - name: Debian's archive at one instant, and the toolchain
         run: |
           set -eu
+          # The toolchain image already holds every package from this snapshot.
+          if [ "$(cat /etc/hologram-toolchain 2>/dev/null)" = "$DEBIAN_SNAPSHOT" ]; then exit 0; fi
           rm -f /etc/apt/sources.list.d/*
           echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
           # Packages kept beside the job folders, shared with the kit's jobs: fetched once over
