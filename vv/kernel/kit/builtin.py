@@ -97,20 +97,17 @@ LANE_TOOLS = os.environ.get("LANE_TOOLS") or ""
 
 
 def model_address(out):
-    """The results branch's address of a lifted function: as kernel.py's address() makes it."""
-    import hashlib
-    digest = hashlib.sha256()
-    for part in ("parts.json", "differ.rs", "original.ll"):
-        path = os.path.join(out, part)
-        if os.path.isfile(path):
-            with open(path, "rb") as handle:
-                digest.update(part.encode() + b"\0" + hashlib.sha256(handle.read()).digest())
-    return digest.hexdigest()
+    """The results branch's address of a lifted function, as Kernel units make it (keep.py): the
+    code key (every tool by version, the .config's sha256, the lifter's and lane's whole text)
+    and the model, the side-by-side program and the original IR."""
+    import keep
+    code = os.environ.get("LANE_CODE") or keep.code(os.path.join(os.path.dirname(HERE), "lift"))
+    return keep.verdict_address(out, code)
 
 
 def certify_key_of(out):
-    """Step "certify" as kernel.py keys it: the three files the verdict rests on, under LANE_TOOLS
-    (the lane's code key, which holds LexLean, Lean, Rust, clang's snapshot and the defect rule)."""
+    """Step "certify" as kernel.py keys it: the three files the verdict rests on, under LANE_TOOLS,
+    "lane:<code key>"."""
     return kstore.step_key("certify", {role: kstore.b3_file(os.path.join(out, part)) for role, part in
                                        (("model", "parts.json"), ("entry", "differ.rs"), ("original", "original.ll"))}, LANE_TOOLS)
 
@@ -179,38 +176,49 @@ def reused(module, symbol, out, known):
 
 def planted():
     """The planted test of reuse: the certify key and the row's address must change with every
-    input a verdict depends on, so that one changed input means the function is checked again."""
+    input a verdict depends on (each of keep.TOOLS, the lifter's and lane's text, and the three
+    files), so that one changed input means the function is checked again."""
     import tempfile
     import keep
     lift_dir = os.path.join(os.path.dirname(HERE), "lift")
-    base = {"LEXLEAN_TAG": "v0.4.6", "LEXLEAN_BIN_SHA256": "1" * 64, "LEAN_TOOLCHAIN": "leanprover/lean4:v4.32.2",
-            "RUST_VERSION": "1.97.1", "DEBIAN_SNAPSHOT": "20261201T000000Z"}
-    out = tempfile.mkdtemp()
+    base = {name: "value-of-" + name for name in keep.TOOLS}
+    scratch = tempfile.mkdtemp()
+    out, code_dir = os.path.join(scratch, "out"), os.path.join(scratch, "lift")
+    os.makedirs(out)
+    os.makedirs(code_dir)
+    for part in ("lift.py", "lane.py"):
+        shutil.copy(os.path.join(lift_dir, part), code_dir)
     for part in ("parts.json", "differ.rs", "original.ll"):
         with open(os.path.join(out, part), "w") as handle:
             handle.write(part + " as lifted\n")
 
     def key_and_address(env):
-        os.environ.update(env)
         global LANE_TOOLS
-        LANE_TOOLS = "lane:%s+lexlean@%s" % (keep.code(lift_dir), env["LEXLEAN_TAG"])
+        os.environ.update(env)
+        os.environ["LANE_CODE"] = keep.code(code_dir)
+        LANE_TOOLS = "lane:" + os.environ["LANE_CODE"]
         return certify_key_of(out), model_address(out)
+
+    def changing(path, name):
+        with open(path, "rb") as handle:
+            kept = handle.read()
+        with open(path, "ab") as handle:
+            handle.write(b"\n# changed\n")
+        changed.append((name, key_and_address(base)))
+        with open(path, "wb") as handle:
+            handle.write(kept)
 
     first = key_and_address(base)
     assert first == key_and_address(dict(base)), "the key is not stable"
-    changed = []
-    for name in base:
-        changed.append((name, key_and_address(dict(base, **{name: base[name] + "x"}))))
+    changed = [(name, key_and_address(dict(base, **{name: base[name] + "x"}))) for name in keep.TOOLS]
     key_and_address(base)
+    for part in ("lift.py", "lane.py"):
+        changing(os.path.join(code_dir, part), part)
     for part in ("parts.json", "differ.rs", "original.ll"):
-        with open(os.path.join(out, part), "a") as handle:
-            handle.write("changed\n")
-        changed.append((part, key_and_address(base)))
-        with open(os.path.join(out, part), "w") as handle:
-            handle.write(part + " as lifted\n")
+        changing(os.path.join(out, part), part)
+    assert key_and_address(base) == first, "the inputs were not put back"
     for name, (key, address) in changed:
         assert key != first[0], "changing %s did not change the certify key" % name
-    for name, (key, address) in changed[len(base):]:
         assert address != first[1], "changing %s did not change the row's address" % name
     # With a store that gives back anything, only the key decides what is found.
     real = kstore.recall
@@ -221,7 +229,8 @@ def planted():
             assert not certified_files(key, out), "changing %s still found the certified files" % name
     finally:
         kstore.recall = real
-        shutil.rmtree(out)
+        shutil.rmtree(scratch)
+        os.environ.pop("LANE_CODE", None)
     print("planted: each of %d inputs changed means the function is checked again" % len(changed))
 
 

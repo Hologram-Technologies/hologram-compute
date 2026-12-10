@@ -61,8 +61,8 @@ jobs:
           # A mistake in the tools or the workload costs a kernel link and a boot: find it here.
           python3 -m py_compile vv/kernel/kit/builtin.py vv/kernel/kit/step_store.py vv/kernel/lift/kernel.py vv/kernel/lift/lane.py vv/kernel/lift/lift.py vv/kernel/translate/translate.py
           sh -n vv/kernel/kit/init
-          # Reuse of a certified function: one changed input (the model, the side-by-side program,
-          # the original, LexLean, Lean, Rust or clang's snapshot) must mean it is checked again.
+          # Reuse of a certified function: one changed input (LexLean, Lean, Rust, clang's snapshot,
+          # the .config, the lifter, the lane, or the model, program or original) means a re-check.
           command -v b3sum > /dev/null || sudo apt-get install -y -q b3sum > /dev/null
           python3 vv/kernel/kit/builtin.py planted
           all=$(python3 vv/kernel/kit/builtin.py names vv/kernel/builtin/queue.toml)
@@ -249,8 +249,11 @@ jobs:
           # Functions Kernel units certified: their rows (verdicts of CI runs) from results/kernel-rows,
           # read with the same code key that wrote them; their files come from the κ store by step
           # "certify", each read checked. A function with no row or no files goes through the lane.
-          code=$(python3 repo/vv/kernel/lift/keep.py code repo/vv/kernel/lift)
-          export LANE_TOOLS="lane:$code+lexlean@$LEXLEAN_TAG"
+          export LANE_CONFIG_SHA256=$(sha256sum linux/.config | cut -d' ' -f1)
+          export LANE_CODE=$(python3 repo/vv/kernel/lift/keep.py code repo/vv/kernel/lift)
+          export LANE_TOOLS="lane:$LANE_CODE"
+          code=$LANE_CODE
+          echo "code key: $LANE_CODE; LexLean $LEXLEAN_TAG; configuration $LANE_CONFIG_SHA256"
           if git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" kernel-rows; then
             python3 repo/vv/kernel/lift/keep.py load kernel-rows "$code" "$LEXLEAN_TAG" work/certified-rows || true
             export CERTIFIED_ROWS="$PWD/work/certified-rows"
