@@ -88,8 +88,14 @@ jobs:
     name: Lift and link · ${{ matrix.batch }}
     needs: [base, queue]
     if: ${{ needs.queue.outputs.batches != '[]' }}
-    runs-on: ubuntu-24.04
-    container: debian:trixie-slim
+    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    container:
+      image: debian:trixie-slim
+      # On the owner's machine (about 7 GB for Linux) a memory limit makes an
+      # overrun fail this job instead of stopping the whole Linux layer.
+      options: ${{ vars.KERNEL_LOCAL_RUNNER && '--memory=6g --memory-swap=7g' || '' }}
+    env:
+      KERNEL_JOBS: ${{ vars.KERNEL_LOCAL_RUNNER && '4' || '' }}
     timeout-minutes: 240
     strategy:
       fail-fast: false
@@ -184,7 +190,7 @@ jobs:
     name: Lockstep · ${{ matrix.batch }}
     needs: [base, queue, link]
     if: ${{ needs.queue.outputs.batches != '[]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 300
     strategy:
       fail-fast: false

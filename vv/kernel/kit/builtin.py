@@ -600,7 +600,7 @@ def translated(b, name, tree, work):
         pristine_makefile = handle.read()
     env = dict(os.environ, KBUILD_BUILD_TIMESTAMP="Thu Jan  1 00:00:00 UTC 1970", KBUILD_BUILD_USER="hologram",
                KBUILD_BUILD_HOST="oracle", KBUILD_BUILD_VERSION="1")
-    make = "make LLVM=1 LOCALVERSION= -j%d vmlinux" % (os.cpu_count() or 2)
+    make = "make LLVM=1 LOCALVERSION= -j%d vmlinux" % (int(os.environ.get("KERNEL_JOBS") or 0) or os.cpu_count() or 2)
     unit = "translated_" + ident(name)
     changed = []
 
@@ -715,7 +715,7 @@ def batch(queue, name, tree, work, register):
         pristine_makefile = handle.read()
     env = dict(os.environ, KBUILD_BUILD_TIMESTAMP="Thu Jan  1 00:00:00 UTC 1970", KBUILD_BUILD_USER="hologram",
                KBUILD_BUILD_HOST="oracle", KBUILD_BUILD_VERSION="1")
-    make = "make LLVM=1 LOCALVERSION= -j%d vmlinux" % (os.cpu_count() or 2)
+    make = "make LLVM=1 LOCALVERSION= -j%d vmlinux" % (int(os.environ.get("KERNEL_JOBS") or 0) or os.cpu_count() or 2)
     built = {}
     try:
         # Each source's intermediate code as the kernel's own build made it, and each function

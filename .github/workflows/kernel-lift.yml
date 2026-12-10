@@ -45,7 +45,7 @@ permissions:
 concurrency:
   # The recording job alone is its own group: it is small, and must neither cancel a long run on
   # this branch nor wait for it. A new branch could not read this branch's cached oracle.
-  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || (inputs.batches == 'files' || inputs.batches == 'outline') && '-files' || '' }}
+  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || (inputs.batches == 'files' || inputs.batches == 'outline') && '-files' || inputs.batches == 'steps' && '-steps' || '' }}
   cancel-in-progress: true
 
 env:
@@ -81,15 +81,24 @@ jobs:
   # store's write and read. Nothing long starts until they pass.
   steps:
     name: The lane's steps on a stand-in
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # On the runner the oracle's build goes to, in the same container, so a fault in that runner
+    # shows here in seconds and not after the build.
+    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    container: debian:trixie-slim
+    timeout-minutes: 30
     steps:
+      - run: |
+          apt-get -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends git python3 ca-certificates
+          nproc; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; df -h . | tail -1
       - uses: actions/checkout@v6
       - run: sh vv/kernel/lift/steps.sh
 
   functions:
     name: The lane on its own test functions
     needs: [own, steps]
+    # Input word steps: the stand-in alone, to prove a runner or a changed step in minutes.
+    if: ${{ inputs.batches != 'steps' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
