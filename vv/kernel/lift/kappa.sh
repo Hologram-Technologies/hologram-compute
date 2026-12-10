@@ -19,8 +19,9 @@ case "$what" in
       echo "κ store: none on this runner; nothing is skipped by κ"
       exit 0
     fi
-    # clang is the only compiler and linker in the lane's images.
-    ( cd "$repo" && CC=clang CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang \
+    # clang where it is (the only compiler and linker in the lane's images), cc otherwise.
+    cc=$(command -v clang || command -v cc)
+    ( cd "$repo" && CC=$cc CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=$cc \
         cargo build -q --release --locked -p hologram-store --example kappa --features file )
     bin=$(cd "$repo" && pwd)/target/release/examples/kappa
     echo "KAPPA_BIN=$bin" >> "$GITHUB_ENV"
