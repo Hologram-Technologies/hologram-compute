@@ -17,7 +17,7 @@ on:
         description: "Batches of the queue (vv/kernel/builtin/queue.toml) to run, separated by spaces. Empty: all."
         default: ""
   push:
-    branches: ["lane/builtin-swap", "lane/translator"]
+    branches: ["lane/builtin-swap", "lane/translator", "lane/core-b"]
     paths:
       - ".github/workflows/kernel-builtin.yml"
       - "vv/kernel/kit/builtin.py"
