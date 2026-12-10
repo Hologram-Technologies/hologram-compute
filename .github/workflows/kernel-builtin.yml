@@ -96,6 +96,9 @@ jobs:
       options: ${{ vars.KERNEL_LOCAL_RUNNER && '--memory=6g --memory-swap=7g' || '' }}
     env:
       KERNEL_JOBS: ${{ vars.KERNEL_LOCAL_RUNNER && '4' || '' }}
+      # The owner's machine fetches GitHub's cache at well under 1 MB/s; the default 10 minutes
+      # per segment gave up on the 200 MB tree at 17% (run 48564490984).
+      SEGMENT_DOWNLOAD_TIMEOUT_MINS: 90
     timeout-minutes: 240
     strategy:
       fail-fast: false
@@ -212,6 +215,8 @@ jobs:
       max-parallel: 1
       matrix:
         batch: ${{ fromJSON(needs.queue.outputs.batches) }}
+    env:
+      SEGMENT_DOWNLOAD_TIMEOUT_MINS: 90
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
