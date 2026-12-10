@@ -155,6 +155,7 @@ jobs:
       - name: Each function through the lane, and the kernel linked with the lifted objects
         env:
           SHIPPED_VMLINUX: out/oracle/vmlinux
+          ORACLE_KEY: ${{ needs.base.outputs.oracle_key }}
         run: |
           set -eu
           before=$(b3sum < out/oracle/vmlinux | cut -d' ' -f1)
@@ -175,6 +176,8 @@ jobs:
           if [ -e root/disk.img.zst ]; then cp root/disk.img.zst root/packages.txt work/unit-out/root/; fi
           ls -l work/unit-out || true
           mkdir -p described && cp work/batch.json work/linked.addresses described/ && cp -r work/rows described/rows
+          # The proof of concept's record: hashes and counts only.
+          if [ -e work/provenance.json ]; then cp work/provenance.json described/; fi
       # Names, hashes, counts, causes and verdicts. No model, no intermediate code, no object.
       - name: Disk and memory, as measured here
         if: always()

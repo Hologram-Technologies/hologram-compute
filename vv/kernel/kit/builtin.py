@@ -75,7 +75,7 @@ def hand_part(project, work, unit):
     rustc = os.path.join(os.environ.get("HOME", ""), ".cargo", "bin", "rustc")
     kernel.sh([rustc, "--edition", "2021", "--crate-type", "lib", "--crate-name", unit, "--emit", "obj",
                "--target", "x86_64-unknown-none", "-C", "opt-level=3", "-C", "codegen-units=1", "-C", "panic=abort",
-               "-C", "relocation-model=static", "-C", "code-model=kernel", "-C", "debuginfo=0", "-A", "warnings",
+               "-C", "relocation-model=static", "-C", "code-model=kernel", "-C", "debuginfo=0", "-A", "warnings", "--remap-path-prefix=" + os.path.dirname(os.path.abspath(work)) + "=.",
                "translated.rs", "-o", "translated.o"], cwd=build)
     undefined = kernel.sh(["llvm-nm", "-u", "translated.o"], cwd=build).strip()
     if undefined:
@@ -421,7 +421,7 @@ def translated_chunk(translate, snapshot, memory, chunk, work, unit, rustc):
     started = time.time()
     done = subprocess.run([rustc, "--edition", "2021", "--crate-type", "lib", "--crate-name", unit, "--emit", "obj",
                            "--target", "x86_64-unknown-none", "-C", "opt-level=2", "-C", "codegen-units=1", "-C", "panic=abort",
-                           "-C", "relocation-model=static", "-C", "code-model=kernel", "-C", "debuginfo=0", "-A", "warnings",
+                           "-C", "relocation-model=static", "-C", "code-model=kernel", "-C", "debuginfo=0", "-A", "warnings", "--remap-path-prefix=" + os.path.dirname(os.path.abspath(work)) + "=.",
                            "translated.rs", "-o", "translated.o"], cwd=build, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     print("%s: %d entries, %d lines of Rust, compiled in %d s, exit %d" % (unit, len(chunk), text.count(NL), time.time() - started, done.returncode), flush=True)
     if done.returncode != 0:
@@ -433,6 +433,45 @@ def translated_chunk(translate, snapshot, memory, chunk, work, unit, rustc):
         return None, None, [dict(r, translated=False, cause="the object asks the kernel for a symbol") for r in report]
     kernel.sh(["llvm-objcopy"] + ["--keep-global-symbol=" + r["symbol"] for r in report if r["translated"]] + ["translated.o"], cwd=build)
     return os.path.join(build, "translated.o"), os.path.join(build, "translated.rs"), report
+
+
+def provenance(work, tree, rows, entries, kernel_path, again_path):
+    """The proof-of-concept kernel's record: hashes and counts only. Named by its own BLAKE3."""
+    def b3(path):
+        return "blake3:" + kernel.sh(["b3sum", "--no-names", path]).strip() if path and os.path.isfile(path) else None
+    commit = None
+    try:
+        commit = kernel.sh(["git", "rev-parse", "HEAD"], cwd=tree).strip()
+    except Exception:  # the tree may be a release's files, not a repository
+        found = re.search(r"[0-9a-f]{40}", os.environ.get("ORACLE_KEY", ""))
+        commit = found.group(0) if found else None
+    parts = {}
+    for symbol in entries:
+        part = rows[symbol].get("part", "certified (projected by LexLean)")
+        parts[part] = parts.get(part, 0) + 1
+    certified = sum(n for p, n in parts.items() if p.startswith("certified"))
+    translated = sum(n for p, n in parts.items() if p.startswith("translated"))
+    image, again = b3(kernel_path), b3(again_path)
+    record = {
+        "spec": "hologram/kernel-provenance/1",
+        "kernel_image": image,
+        "rebuilt_image": again,
+        "reproducible": bool(image) and image == again,
+        "source_commit": commit,
+        "config": b3(os.path.join(tree, ".config")),
+        "packages": sorted({rows[s].get("lexlean_id") for s in entries if rows[s].get("lexlean_id", "not read") != "not read"}),
+        "packages_note": "LexLean declaration IDs where a build gave them; the lane's projection bundles are not kept, so their attestations are not listed",
+        "counts": {"modelled_and_tested": len(entries), "translated": translated, "certified": certified, "trusted_base": 0},
+        "counts_note": "modelled and tested: functions linked from a model after their test beside the compiled original; "
+                       "trusted base: routines linked that no model covers (the eight memory operations are inside each object)",
+    }
+    data = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+    path = os.path.join(work, "provenance.json")
+    with open(path, "wb") as handle:
+        handle.write(data)
+    name = b3(path)
+    print("provenance record " + name + ": " + data.decode(), flush=True)
+    return name
 
 
 def whole_files(b, tree):
@@ -615,7 +654,7 @@ def translated(b, name, tree, work):
         rustc = os.path.join(os.environ.get("HOME", ""), ".cargo", "bin", "rustc")
         kernel.sh([rustc, "--edition", "2021", "--crate-type", "lib", "--crate-name", "translated_" + ident(name), "--emit", "obj",
                    "--target", "x86_64-unknown-none", "-C", "opt-level=3", "-C", "codegen-units=1", "-C", "panic=abort",
-                   "-C", "relocation-model=static", "-C", "code-model=kernel", "-C", "debuginfo=0", "-A", "warnings",
+                   "-C", "relocation-model=static", "-C", "code-model=kernel", "-C", "debuginfo=0", "-A", "warnings", "--remap-path-prefix=" + os.path.dirname(os.path.abspath(work)) + "=.",
                    "translated.rs", "-o", "translated.o"], cwd=build)
         undefined = kernel.sh(["llvm-nm", "-u", "translated.o"], cwd=build).strip()
         if undefined:
@@ -1043,6 +1082,12 @@ def batch(queue, name, tree, work, register):
                 changed = dict(objects)
                 changed[flawed] = kernel.kernel_object(os.path.join(work, flawed), os.path.join(work, flawed, "defect_model.rs"), "defect", flawed)
                 linked(changed, "defect")
+            if b.get("core"):
+                # The same link again from the same inputs: the record says whether the image is the same.
+                linked(objects, "model-again")
+                provenance(work, tree, rows, [symbol for _, symbol in good],
+                           os.path.join(work, "unit-out", "model.vmlinux"), os.path.join(work, "unit-out", "model-again.vmlinux"))
+                os.remove(os.path.join(work, "unit-out", "model-again.vmlinux"))
             built = {"entries": [symbol for _, symbol in good], "defect": flawed, "build_warnings": warned, "changed": built_other.get("changed", [])}
             for _, symbol in good:
                 rows[symbol]["lockstep"] = "built"
