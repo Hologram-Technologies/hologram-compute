@@ -21,6 +21,11 @@ class Unknown(Exception):
     pass
 
 
+class TooLong(Exception):
+    """A test may give the evaluator a limit of steps: a model loop of billions of turns is
+    then given up, and the call is not judged."""
+
+
 def within(kind, value):
     low, high = RANGE[kind]
     return ("some", value) if low <= value < high else NONE
@@ -32,9 +37,13 @@ class Evaluator:
         for module in snapshot["modules"]:
             for declaration in module["semantic"]["declarations"]:
                 self.declarations[declaration["name"]] = declaration
+        self.steps, self.limit = 0, None
 
     def call(self, name, arguments):
         while True:
+            self.steps += 1
+            if self.limit and self.steps > self.limit:
+                raise TooLong(name)
             declaration = self.declarations[name]
             env = {p["name"]: a for p, a in zip(declaration["parameters"], arguments)}
             result = self.term(declaration["body"], env, name)
