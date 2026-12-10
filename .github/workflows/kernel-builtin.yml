@@ -215,6 +215,8 @@ jobs:
           ORACLE_KEY: ${{ needs.base.outputs.oracle_key }}
         run: |
           set -eu
+          # The disk used, every 15 seconds, for the peak the last step reports.
+          ( while :; do df -B1M --output=used . | tail -1; sleep 15; done ) > /tmp/disk.samples 2>/dev/null &
           before=$(b3sum < out/oracle/vmlinux | cut -d' ' -f1)
           df -h . | tail -1
           python3 repo/vv/kernel/kit/builtin.py batch repo/vv/kernel/builtin/queue.toml "${{ matrix.batch }}" linux work repo/vv/kernel/lift/register.tsv
@@ -241,6 +243,7 @@ jobs:
         run: |
           # What this job used: the folder's disk, and the most memory its processes held at once.
           df -h . / 2>/dev/null || true
+          if [ -s /tmp/disk.samples ]; then echo "peak disk used on this folder's filesystem: $(sort -n /tmp/disk.samples | tail -1) MiB"; fi
           du -sh "$GITHUB_WORKSPACE" 2>/dev/null || true
           for f in /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory/memory.max_usage_in_bytes; do
             [ -r "$f" ] && echo "peak memory: $(( $(cat "$f") / 1048576 )) MiB ($f)"
