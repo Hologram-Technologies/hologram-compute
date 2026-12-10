@@ -261,6 +261,13 @@ def split_calls(runs, top):
                         inner += 1
                         continue
                     words = words[:-1]
+                # The entry's number is the `eN` followed by the six registers. An argument or a
+                # result may itself read `e7` in hexadecimal, so the line is written again as
+                # result, entry, registers, watched memory, and the result is marked 0x.
+                at = next((i for i, w in enumerate(words) if re.fullmatch(r"e\d+", w) and i + 1 < len(words) and words[i + 1].count(",") == 5), None)
+                if at is not None and at >= 1:
+                    back = words[at - 1]
+                    words = [back if back == "-" else "0x" + back] + words[at:]
                 kept.append(" ".join(words) + NL)
         with open(os.path.join(top, name), "w", encoding="utf-8", newline=NL) as handle:
             handle.writelines(kept)
