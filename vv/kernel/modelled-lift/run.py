@@ -705,6 +705,22 @@ def survey():
         for cause_, (n_c, size_c, alone_c, alone_size_c) in sorted(by_cause.items(), key=lambda item: -item[1][0]):
             handle.write(TAB.join([cause_, str(n_c), str(size_c), str(alone_c), str(alone_size_c)]) + NL)
 
+    # a body's own cause only, as if every call to another kernel function were a boundary the
+    # harness supplies: the bodies with none, and those with one (the first the lifter meets)
+    own_count = {}
+    free_own = 0
+    for m in bodies_c:
+        if not own_of[m]:
+            free_own += 1
+        else:
+            cause_ = next(iter(own_of[m]))
+            own_count[cause_] = own_count.get(cause_, 0) + 1
+    out.append(f"With every call a boundary, a body is blocked only by its own instructions: {free_own:,} of {len(bodies_c):,} distinct bodies have no cause of their own (they lift once their calls are imports), {len(bodies_c) - free_own:,} have one (the first met; a second in the same body is not seen)." + NL)
+    out.append("| A body's own first cause | Distinct bodies |" + NL + "|---|---|")
+    for cause_, count_ in sorted(own_count.items(), key=lambda pair: -pair[1]):
+        out.append(f"| {cause_} | {count_:,} |")
+    out.append("")
+
     # which functions hold the most back: a body waits on every refused function it reaches (and
     # every callee with no C body, by name). Chosen greedily, each pick the function that alone
     # holds back the most bodies once the earlier picks are given (written by hand, say).
