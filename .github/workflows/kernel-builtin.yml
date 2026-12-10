@@ -120,6 +120,13 @@ jobs:
           path: out
           key: ${{ needs.base.outputs.oracle_key }}
           fail-on-cache-miss: true
+      # The distribution's root, to hand on to the boots with what is linked here.
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            root/disk.img.zst
+            root/packages.txt
+          key: ${{ needs.base.outputs.root_key }}
       - name: LexLean by name, Lean and Rust by version
         env:
           GH_TOKEN: ${{ github.token }}
@@ -152,6 +159,14 @@ jobs:
           # The kernel's release must not have changed: the oracle's modules load only on their own.
           cat linux/include/config/kernel.release
           for built in work/unit-out/*.vmlinux; do [ -e "$built" ] && zstd -q -19 -T0 --rm "$built"; done
+          # The boots need the shipped kernel, its modules and the root as well. They go on in
+          # the cache this job saves, minutes before the boots: the oracle's own cache may be
+          # hours old by then, and this repository's caches are pushed out when it is full.
+          mkdir -p work/unit-out/oracle/m work/unit-out/root
+          cp out/oracle/vmlinux out/oracle/.config work/unit-out/oracle/
+          cp out/oracle/m/*.ko work/unit-out/oracle/m/
+          zstd -q -19 -T0 --rm work/unit-out/oracle/vmlinux
+          if [ -e root/disk.img.zst ]; then cp root/disk.img.zst root/packages.txt work/unit-out/root/; fi
           ls -l work/unit-out || true
           mkdir -p described && cp work/batch.json work/linked.addresses described/ && cp -r work/rows described/rows
       # Names, hashes, counts, causes and verdicts. No model, no intermediate code, no object.
@@ -184,11 +199,6 @@ jobs:
           path: work
       - uses: actions/cache/restore@v4
         with:
-          path: out
-          key: ${{ needs.base.outputs.oracle_key }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v4
-        with:
           path: work/unit-out
           key: builtin-${{ matrix.batch }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: builtin-${{ matrix.batch }}-${{ github.run_id }}-
@@ -199,7 +209,6 @@ jobs:
             root/disk.img.zst
             root/packages.txt
           key: ${{ needs.base.outputs.root_key }}
-          fail-on-cache-miss: true
       - uses: actions/download-artifact@v4
         with:
           name: harness
@@ -221,14 +230,18 @@ jobs:
         run: |
           set -eu
           chmod +x target/release/examples/lockstep
-          ln -s out/oracle oracle
+          ln -s work/unit-out/oracle oracle
           sudo apt-get install -y -q b3sum zstd > /dev/null
+          zstd -q -d oracle/vmlinux.zst -o oracle/vmlinux
           value() { python3 -c 'import json,sys; v=json.load(open("work/batch.json"))[sys.argv[1]]; print(" ".join(v) if isinstance(v, list) else v)' "$1"; }
           workload=$(value workload)
           watches=$(python3 -c 'import json; print(" ".join("--watch " + w for w in json.load(open("work/batch.json"))["watches"]))')
           mkdir -p runs
           if [ -z "$(value entries)" ]; then echo "no function of this batch reached the kernel: nothing to run"; exit 0; fi
-          zstd -q -d root/disk.img.zst -o pristine.img
+          # The root as the link job handed it on; its own cache, if still there, otherwise.
+          disk=work/unit-out/root/disk.img.zst; [ -e "$disk" ] || disk=root/disk.img.zst
+          if [ ! -e "$disk" ]; then echo "the distribution's root is in neither cache"; exit 1; fi
+          zstd -q -d "$disk" -o pristine.img
           # One initrd for every run.
           mkdir -p initrd/bin initrd/m
           cp busybox/busybox initrd/bin/busybox
