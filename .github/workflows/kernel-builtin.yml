@@ -174,6 +174,10 @@ jobs:
           fi
           "$HOME/.cargo/bin/rustup" toolchain install "$RUST_VERSION" --profile minimal --target x86_64-unknown-none
           "$HOME/.cargo/bin/rustup" default "$RUST_VERSION"
+          # Only the pinned versions stay; the folder counts against the job disk (about 2 GB).
+          "$HOME/.elan/bin/elan" toolchain list | sed 's/ .*//' | grep -vxF -e "$LEAN_TOOLCHAIN" -e "$(echo "$LEAN_TOOLCHAIN" | sed 's#/#--#g;s#:#---#g')" -e no -e "installed" | while read -r t; do "$HOME/.elan/bin/elan" toolchain uninstall "$t" || true; done
+          "$HOME/.cargo/bin/rustup" toolchain list | sed 's/ .*//' | grep -v "^$RUST_VERSION-" | while read -r t; do "$HOME/.cargo/bin/rustup" toolchain uninstall "$t" || true; done
+          echo "tools kept in $tools: $(du -sh "$tools" | cut -f1)"
           exec 9>&-
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
