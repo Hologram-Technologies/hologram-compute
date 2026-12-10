@@ -45,7 +45,7 @@ permissions:
 concurrency:
   # The recording job alone is its own group: it is small, and must neither cancel a long run on
   # this branch nor wait for it. A new branch could not read this branch's cached oracle.
-  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'toolchain' && '-toolchain' || '' }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || (inputs.batches == 'files' || inputs.batches == 'outline') && '-files' || startsWith(inputs.batches, 'steps') && '-steps' || '' }}${{ inputs.limit && inputs.limit != '0' && format('-small-{0}', github.run_id) || '' }}
+  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'toolchain' && '-toolchain' || '' }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || (inputs.batches == 'files' || inputs.batches == 'outline') && '-files' || inputs.batches == 'tree' && '-tree' || startsWith(inputs.batches, 'steps') && '-steps' || '' }}${{ inputs.limit && inputs.limit != '0' && format('-small-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
@@ -281,6 +281,7 @@ jobs:
       record: ${{ steps.which.outputs.record }}
       direct: ${{ steps.which.outputs.direct }}
       files: ${{ steps.which.outputs.files }}
+      tree: ${{ steps.which.outputs.tree }}
       shards: ${{ steps.which.outputs.shards }}
     steps:
       - uses: actions/checkout@v6
@@ -307,10 +308,13 @@ jobs:
           files=false
           case " ${ASKED:-} " in *" files "*|*" outline "*) files=true ;; esac
           echo "files=$files" | tee -a "$GITHUB_OUTPUT"
+          tree=$files
+          case " ${ASKED:-} " in *" tree "*) tree=true ;; esac
+          echo "tree=$tree" | tee -a "$GITHUB_OUTPUT"
           measure=false
           case " ${ASKED:-} " in *" measure "*) measure=true ;; esac
           echo "measure=$measure" | tee -a "$GITHUB_OUTPUT"
-          if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps([w for w in os.environ["ASKED"].split() if w not in ("census", "tested", "measure", "record", "direct", "files", "outline")]))'); fi
+          if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps([w for w in os.environ["ASKED"].split() if w not in ("census", "tested", "measure", "record", "direct", "files", "outline", "tree")]))'); fi
           echo "survey=$survey" | tee -a "$GITHUB_OUTPUT"
           echo "batches=$all" | tee -a "$GITHUB_OUTPUT"
 
@@ -744,7 +748,7 @@ jobs:
   files-tree:
     name: Configuration B built once, into GitHub's cache by κ
     needs: [queue]
-    if: ${{ needs.queue.outputs.files == 'true' }}
+    if: ${{ needs.queue.outputs.tree == 'true' }}
     runs-on: ubuntu-24.04
     outputs:
       key: ${{ steps.key.outputs.key }}
@@ -807,7 +811,7 @@ jobs:
       # Named by what the build is made from: the kernel's commit, configuration B's commit,
       # Debian's snapshot (clang) and the way the tree is kept.
       - id: key
-        run: echo "key=kernel-b-tree-$LINUX_COMMIT-$CONFIGURATION_COMMIT-$DEBIAN_SNAPSHOT-${{ hashFiles('repo/vv/kernel/lift/tree.sh') }}" | tee -a "$GITHUB_OUTPUT"
+        run: echo "key=kernel-b-tree-$LINUX_COMMIT-$CONFIGURATION_COMMIT-$DEBIAN_SNAPSHOT-boot-${{ hashFiles('repo/vv/kernel/lift/tree.sh') }}" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: built
         with:
@@ -820,8 +824,12 @@ jobs:
           start=$(date +%s)
           cd linux
           jobs=$(awk -v cpus="$(nproc)" '/^MemAvailable:/ { n = int($2 / 1500000); if (n < 1) n = 1; if (n > cpus) n = cpus; print n }' /proc/meminfo)
-          make LLVM=1 ARCH=x86_64 LOCALVERSION= -j"$jobs" vmlinux
-          ls -l vmlinux | awk '{print $5, $9}'
+          # vmlinux for the lane, bzImage and any modules for the legs that boot B.
+          targets="vmlinux bzImage"
+          if grep -qx 'CONFIG_MODULES=y' .config; then targets="$targets modules"; fi
+          make LLVM=1 ARCH=x86_64 LOCALVERSION= -j"$jobs" $targets
+          ls -l vmlinux arch/x86/boot/bzImage | awk '{print $5, $9}'
+          echo "modules built: $(find . -name '*.ko' | wc -l)"
           df -h . | tail -1
           cd ..
           sh repo/vv/kernel/lift/tree.sh keep linux
@@ -838,6 +846,13 @@ jobs:
         with:
           path: built
           key: ${{ steps.key.outputs.key }}
+      # The tree's κ where another workflow can read it: a one-line file, its own cache entry.
+      - run: echo "${{ steps.kappa.outputs.kappa }}" > /tmp/kernel-b-tree-kappa
+      - uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: /tmp/kernel-b-tree-kappa
+          key: ${{ steps.key.outputs.key }}-kappa
       - name: Leave the job folder to the runner
         if: always()
         run: chown -R "$(stat -c %u "$GITHUB_WORKSPACE/..")" "$GITHUB_WORKSPACE" || true
