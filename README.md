@@ -18,7 +18,7 @@ key: sha256 (first 32 hex) of the lifter's own files, the direct step's pinned c
 census key of the function and of everything it calls.
 
 Cells: key, census key (32 hex), symbol, body lines, verdict, calls, agree, differ, outside the
-model's claim, did not return, calls that catch the planted defect, why not run.
+model's claim, did not return, calls that catch the planted defect, why not run, where the loads and stores land (from run 48529506791's successor on: `calls=N regions=R kinds=A+B width=W stackless=R2 width2=W2`, see `footprint.py`, or `not measured: why`).
 
 Verdicts: `modelled` (calls agree, none differs, a planted defect caught), `modelled, no
 constant to plant`, `agrees, defect not caught`, `differs`, `no claim`, `not run` (the reason is
