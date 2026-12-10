@@ -454,7 +454,7 @@ jobs:
           (cd linux && python3 "$here/repo/vv/kernel/modelled-lift/run.py" survey "$here/order" "$RUNNER_TEMP/survey" "$here/survey.md" "$here/modelled.tsv") > survey.log || { tail -40 survey.log; exit 1; }
           cat survey.md >> "$GITHUB_STEP_SUMMARY"
           cat survey.md
-          mkdir -p out && cp survey.md out/
+          mkdir -p out && cp survey.md out/ && cp base.tsv out/
           # the register's modelled column for this kernel: key, symbol, the row's words, the cause
           sha256sum modelled.tsv | cut -d' ' -f1 > out/modelled.tsv.sha256
           awk -F'	' '$3 != ""' modelled.tsv | wc -l

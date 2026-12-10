@@ -484,6 +484,64 @@ def survey():
     for label, (count, lines) in sorted(causes.items(), key=lambda item: (-item[1][0], item[0])):
         out.append(f"| {label} | {count:,} | {lines:,} |")
     out.append("")
+    out.append("| The same, by body lines | Lines | Functions |" + NL + "|---|---|---|")
+    for label, (count, lines) in sorted(causes.items(), key=lambda item: (-item[1][1], item[0])):
+        out.append(f"| {label} | {lines:,} | {count:,} |")
+    out.append("")
+
+    # What holds back a function that lifts on its own: followed through the functions it calls
+    # that also lift, down to the ones that do not. Those are the base to write by hand, in order.
+    alone = {(record["unit"], record["symbol"]): record for record in records}
+    refused_in = {}
+    for (unit, symbol), cause in own.items():
+        refused_in.setdefault(symbol, cause)
+    open_in = {}
+    for record in records:
+        if not record["internal"]:
+            open_in.setdefault(record["symbol"], record["unit"])
+
+    def under(mark):
+        """The functions that stop this one: (name, cause), through callees that lift."""
+        todo, met, stops = [mark], set(), set()
+        while todo:
+            unit, symbol = todo.pop()
+            if (unit, symbol) in met:
+                continue
+            met.add((unit, symbol))
+            for callee, _ in alone[(unit, symbol)]["calls"]:
+                if (unit, callee) in alone:
+                    todo.append((unit, callee))
+                elif (unit, callee) in own:
+                    stops.add((callee, own[(unit, callee)]))
+                elif callee in open_in:
+                    todo.append((open_in[callee], callee))
+                elif callee in refused_in:
+                    stops.add((callee, refused_in[callee]))
+                else:
+                    stops.add((callee, "not compiled as C here (assembly, or not in this kernel)"))
+        return stops
+
+    waiting = [mark for mark in kept_marks if status[mark][0] == "held" and mark in alone]
+    blocks = {}
+    for mark in waiting:
+        stops = under(mark)
+        for stop in stops:
+            entry = blocks.setdefault(stop, [0, 0, 0, 0])
+            entry[0] += 1
+            entry[1] += fact_of[mark]["lines"]
+            if len(stops) == 1:
+                entry[2] += 1
+                entry[3] += fact_of[mark]["lines"]
+    out.append(f"{len(waiting):,} functions lift on their own and wait for something they call. Followed through the functions that lift, they wait for {len(blocks):,} functions that do not. "
+               "Writing one of those by hand frees the functions in its last two columns at once; the rest wait for others as well." + NL)
+    for title, order in (("by functions", 0), ("by body lines", 1)):
+        out.append(f"| What they wait for, {title} (why it is not lifted) | Functions waiting | Lines | Waiting for it alone | Lines |" + NL + "|---|---|---|---|---|")
+        for (name, cause), entry in sorted(blocks.items(), key=lambda item: (-item[1][order], item[0]))[:40]:
+            out.append(f"| `{name}` ({cause}) | {entry[0]:,} | {entry[1]:,} | {entry[2]:,} | {entry[3]:,} |")
+        out.append("")
+    with open(os.path.join(os.path.dirname(out_path) or ".", "base.tsv"), "w", encoding="utf-8", newline=NL) as handle:
+        for (name, cause), entry in sorted(blocks.items(), key=lambda item: (-item[1][0], item[0])):
+            handle.write(f"{name}{TAB}{cause}{TAB}{entry[0]}{TAB}{entry[1]}{TAB}{entry[2]}{TAB}{entry[3]}{NL}")
     out.append("| Called by name and not lifted: the only such callee of this many functions | Functions |" + NL + "|---|---|")
     for symbol, count in sorted(holds.items(), key=lambda item: (-item[1], item[0]))[:25]:
         why = next((cause for (_, name), cause in own.items() if name == symbol), "not compiled in, or assembly")
