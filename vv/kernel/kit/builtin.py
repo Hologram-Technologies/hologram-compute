@@ -139,6 +139,40 @@ def shape(module_ll, symbol):
 TRANSLATED_FORM = "translated from the checked model, tested against the original kernel"
 
 
+def lexlean_ids(project):
+    """LexLean's own declaration IDs (spec 21.9), as `lexlean build` publishes them in a file of
+    spec lexlean/declarations/...: {declaration name: blake3 ID}. Only a build carries them, and
+    a build elaborates through Lean. An empty answer means none were read: a hash never stands
+    in for one."""
+    built = subprocess.run(["lexlean", "build", "--all"], cwd=project, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    print("lexlean build: exit %d; %s" % (built.returncode, built.stdout.strip()[-300:]), flush=True)
+    if built.returncode != 0:
+        return {}
+    found = {}
+
+    def walk(node):
+        if isinstance(node, dict):
+            label, value = node.get("name"), node.get("id")
+            if isinstance(label, str) and isinstance(value, str) and value.startswith("blake3:"):
+                found[label.split(".")[-1]] = value
+            for item in node.values():
+                walk(item)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+    for folder, _, names in os.walk(os.path.join(project, ".lexlean")):
+        for file_name in names:
+            if file_name.endswith(".json"):
+                try:
+                    with open(os.path.join(folder, file_name), encoding="utf-8") as handle:
+                        data = json.load(handle)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if isinstance(data, dict) and str(data.get("spec", "")).startswith("lexlean/declarations/"):
+                    walk(data)
+    return found
+
+
 def translated(b, name, tree, work):
     """A batch whose functions come from Rust translated from checked LexLean models, not from
     the lane. The models are a LexLean project of this repository (hand models, written from
@@ -155,6 +189,9 @@ def translated(b, name, tree, work):
         table = json.load(handle)
     entries = table["entries"]
     print(kernel.sh(["lexlean", "check"], cwd=project).strip()[-400:], flush=True)
+    declared = lexlean_ids(project)
+    eight = ["load8", "load16", "load32", "load64", "store8", "store16", "store32", "store64"]
+    print("LexLean's declaration IDs of the eight: " + (", ".join("%s %s" % (n, declared.get(n, "not read")) for n in eight)), flush=True)
     snapshot = json.loads(subprocess.run(["lexlean", "snapshot"], cwd=project, stdout=subprocess.PIPE, check=True).stdout)
     with open(os.path.join(here, "translate", "memory.json"), encoding="utf-8") as handle:
         memory = json.load(handle)
@@ -173,7 +210,8 @@ def translated(b, name, tree, work):
             raise RuntimeError(f"{symbol}: not one global function in the shipped kernel")
         sources.setdefault(source, []).append(symbol)
         rows[symbol] = {"symbol": symbol, "key": None, "lift": "translated", "causes": {}, "source": source, "module": "vmlinux",
-                        "form": TRANSLATED_FORM, "model": entry["definition"], "original_bytes": where[0][1]}
+                        "form": TRANSLATED_FORM, "model": entry["definition"], "original_bytes": where[0][1],
+                        "lexlean_id": declared.get(entry["definition"], "not read")}
 
     def object_of(label, defect):
         text, report = translate.rust(snapshot, memory, entries, [], defect)
@@ -624,7 +662,8 @@ def verdict(work, runs):
     for symbol in entries if b.get("translated") else []:
         with open(os.path.join(work, "rows", "row-" + symbol + ".json"), encoding="utf-8") as handle:
             row = json.load(handle)
-        print(f"- `{symbol}`: model `{row.get('model', 'root')}` (translator's own hash {row.get('model_id', '-')[:23]}, not a LexLean declaration ID), {row.get('lockstep')}"
+        print(f"- `{symbol}`: model `{row.get('model', 'root')}` (LexLean declaration ID {row.get('lexlean_id', 'not read')[:30]}; "
+              f"translator's own hash {row.get('model_id', '-')[:23]}), {row.get('lockstep')}"
               + (f"; planted defect {row.get('defect_in_kernel')}" if symbol == b.get("defect") else "") + ".")
     print(f"- Of the {len(entries)} functions linked from their models: {len(agreed)} were called and agree on every call "
           f"({compared} calls compared, 0 differ); {len(idle)} were never called by this exercise, so nothing is shown of them"
