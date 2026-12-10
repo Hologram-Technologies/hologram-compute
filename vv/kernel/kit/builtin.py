@@ -1043,6 +1043,14 @@ def batch(queue, name, tree, work, register):
             built_other = {}
 
             relinks = {}
+            # The tree's commit, read as the lane reads it, so both name the same tree κ.
+            try:
+                with open(os.path.join(tree, ".hologram-commit"), encoding="utf-8") as handle:
+                    base_commit = handle.read().strip()
+            except OSError:
+                said_commit = subprocess.run(["git", "-C", tree, "rev-parse", "HEAD"], stdout=subprocess.PIPE, text=True)
+                found = re.search(r"[0-9a-f]{40}", said_commit.stdout if said_commit.returncode == 0 else os.environ.get("ORACLE_KEY", ""))
+                base_commit = found.group(0) if found else "unknown"
 
             def linked(chosen, label):
                 taken = {}
@@ -1104,8 +1112,7 @@ def batch(queue, name, tree, work, register):
                 written = sorted(set([home_makefile] + [os.path.join(tree, source) for source in taken]
                                      + [os.path.join(tree, HOME, f) for f in os.listdir(os.path.join(tree, HOME))
                                         if f.endswith((".o_shipped", ".rs.txt", ".o.cmd"))]))
-                inputs = {"base": kstore.b3_bytes(os.environ.get("ORACLE_KEY", "").encode()),
-                          "config": kstore.b3_file(os.path.join(tree, ".config"))}
+                inputs = {"tree": kstore.tree(base_commit, os.path.join(tree, ".config"))}
                 for path in written:
                     inputs["file:" + os.path.relpath(path, tree).replace(os.sep, "/")] = kstore.b3_file(path)
                 tool = "builtin.py@%s;%s;%s" % (kstore.git_blob(__file__), make,
