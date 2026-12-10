@@ -43,6 +43,24 @@ python3 "$here/keep.py" load store "$code" v0 back | grep -q "rows from the stor
 python3 "$here/keep.py" load store other v0 none | grep -q "rows from the store: 0"
 python3 -c 'import json, sys; row = json.load(open(sys.argv[1])); assert row["symbol"] == "f" and row["seconds"] == 3.5, row' back/aa.json
 echo "steps: the store writes a settled row once and reads it back"
+# One input changed, and an earlier row is a miss: each tool's version, the configuration, the
+# lifter's text; and each of the three files a verdict rests on.
+for change in RUST_VERSION=0 LEAN_TOOLCHAIN=x LEXLEAN_BIN_SHA256=x DEBIAN_SNAPSHOT=x LANE_CONFIG_SHA256=x LEXLEAN_TAG=x; do
+  other=$(env "$change" python3 "$here/keep.py" code "$here")
+  test "$other" != "$code" || { echo "changing $change left the code key the same"; exit 1; }
+  python3 "$here/keep.py" load store "$other" v0 miss | grep -q "rows from the store: 0"
+done
+mkdir lifter && cp "$here/lift.py" "$here/lane.py" lifter/ && echo "# one byte more" >> lifter/lift.py
+test "$(python3 "$here/keep.py" code lifter)" != "$code"
+mkdir -p folder && printf m > folder/parts.json && printf d > folder/differ.rs && printf o > folder/original.ll
+first=$(python3 "$here/keep.py" address folder "$code")
+for part in parts.json differ.rs original.ll; do
+  cp -r folder changed && printf x >> "changed/$part"
+  test "$(python3 "$here/keep.py" address changed "$code")" != "$first" || { echo "changing $part left the address the same"; exit 1; }
+  rm -rf changed
+done
+test "$(python3 "$here/keep.py" address folder other)" != "$first"
+echo "steps: any changed tool, configuration, lifter or verdict file makes an earlier row a miss"
 # A recorded call is read by position: hex values shaped like an entry's name (e7, e9, e15) in the
 # arguments, the bytes or the result must not be taken for the entry.
 printf 'ffff e7 e9 e15  e7 e0 e7,e1,2,3,4,5 m>n\nffff e1 0 0 e15 e1 e1 1,2,3,4,5,6\nshort e0\n' > calls

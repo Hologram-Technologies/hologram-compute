@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 
+import keep
 import kstore
 import sys
 import time
@@ -687,17 +688,11 @@ def tested(tree, out, size, limit, shard=0, of=1):
         return kstore.step("certify", tools, {role: kstore.of_file(os.path.join(work, folder, part))
                                               for role, part in (("model", "parts.json"), ("entry", "differ.rs"), ("original", "original.ll"))})
 
+    # The tools, every one by version (keep.code); a row made with any other is not this one's.
+    code_key = os.environ.get("LANE_CODE") or keep.code(os.path.dirname(os.path.abspath(__file__)))
+
     def address(folder):
-        """What a verdict depends on, besides the tools: the model's text, the program that runs
-        it beside the original (with its entry), and the original alone. A change to the lifter
-        that leaves these the same leaves the verdict standing."""
-        digest = hashlib.sha256()
-        for part in ("parts.json", "differ.rs", "original.ll"):
-            path = os.path.join(work, folder, part)
-            if os.path.isfile(path):
-                with open(path, "rb") as handle:
-                    digest.update(part.encode() + b"\0" + hashlib.sha256(handle.read()).digest())
-        return digest.hexdigest()
+        return keep.verdict_address(os.path.join(work, folder), code_key)
 
     todo, reused = [], 0
     for folder in order:

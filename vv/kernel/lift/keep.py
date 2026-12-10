@@ -8,7 +8,8 @@ lifter, which holds the side-by-side harness, and the lane), the LexLean release
 address (sha256 of the model's text as the lane wrote it). A row is names, counts and verdicts:
 no model text, no kernel code. A test result, not a proof.
 
-    keep.py code LIFTDIR                       the code key of this lifter and lane
+    keep.py code LIFTDIR                       the code key: every tool's version, the configuration, the lifter
+    keep.py address FOLDER CODE                a verdict's address: the code key and the three files it rests on
     keep.py load STORE CODE TAG ROWSDIR        rows of this code and release into ROWSDIR/<address>.json
     keep.py save STORE CODE TAG ROWSDIR RUN    settled rows in ROWSDIR written to the store; a row there stays
     keep.py oldname LIFTDIR TAG                the earlier single-file store's path
@@ -27,22 +28,34 @@ COUNTS = ("projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", 
 FLOATS = ("seconds",)
 
 
+# Everything besides the model's own files that could change a verdict, each by its exact
+# version: LexLean (its tag and its binary's sha256: the translation rules are in it), Lean,
+# Rust, Debian's snapshot (which gives clang), the kernel configuration's sha256, and the whole
+# text of the lifter and the lane. Any of them different, and every earlier row is a miss.
+TOOLS = ("LEXLEAN_TAG", "LEXLEAN_BIN_SHA256", "LEAN_TOOLCHAIN", "RUST_VERSION", "DEBIAN_SNAPSHOT", "LANE_CONFIG_SHA256")
+
+
 def code(lift_dir):
-    """The tools a verdict depends on beyond the model's address (which already covers the
-    model, the side-by-side program and the original): LexLean, Rust, the Debian snapshot that
-    gives clang, and the lane's planted-defect rule."""
     digest = hashlib.sha256()
-    for name in ("LEXLEAN_TAG", "LEXLEAN_BIN_SHA256", "LEAN_TOOLCHAIN", "RUST_VERSION", "DEBIAN_SNAPSHOT"):
+    for name in TOOLS:
         digest.update(("%s=%s;" % (name, os.environ.get(name, ""))).encode())
-    with open(os.path.join(lift_dir, "lane.py"), encoding="utf-8") as handle:
-        text = handle.read()
-    start = text.index("def with_defect(")
-    digest.update(text[start:text.index(NL + "def ", start + 1)].encode())
-    with open(os.path.join(lift_dir, "lift.py"), encoding="utf-8") as handle:
-        text = handle.read()
-    start = text.index("def mutate(")
-    digest.update(text[start:text.index(NL + "def ", start + 1)].encode())
+    for part in ("lift.py", "lane.py"):
+        with open(os.path.join(lift_dir, part), "rb") as handle:
+            digest.update(part.encode() + b"\0" + hashlib.sha256(handle.read()).digest())
     return digest.hexdigest()[:32]
+
+
+def verdict_address(folder, code_key):
+    """A verdict's address: the tools (code_key) and the three files it rests on, the model's text,
+    the program that runs it beside the original, and the original alone (the function's own
+    code, as the configuration and compiler made it)."""
+    digest = hashlib.sha256(("code=%s;" % code_key).encode())
+    for part in ("parts.json", "differ.rs", "original.ll"):
+        path = os.path.join(folder, part)
+        if os.path.isfile(path):
+            with open(path, "rb") as handle:
+                digest.update(part.encode() + b"\0" + hashlib.sha256(handle.read()).digest())
+    return digest.hexdigest()
 
 
 def key(code_key, tag, address):
@@ -75,6 +88,9 @@ def main(argv):
     what = argv[1]
     if what == "code":
         print(code(argv[2]))
+        return 0
+    if what == "address":
+        print(verdict_address(argv[2], argv[3]))
         return 0
     if what == "oldname":
         # The earlier single-file store's path for this code and release.
