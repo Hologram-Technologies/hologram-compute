@@ -698,6 +698,35 @@ def summarize_survey(rows, sources, out):
 CERTIFIED_PUT = {"stored": 0, "failed": 0, "no files": 0}
 
 
+def projects_at_once():
+    """"auto": one project per two cores, LexLean's build and the Lean beside it each a core at
+    full load (UORust's production_build, UOR-Foundation/UORust, crates/uorust/src/certify.rs),
+    and no more than memory holds: the smaller of the container's limit and the memory free now,
+    less 1 GiB for the rest of the job, over one project's peak (LANE_PROJECT_PEAK_MIB; 5,000 until
+    measured, the vsock session's 4,895 MiB with one project building)."""
+    cores = (os.cpu_count() or 2) // 2
+    free = []
+    try:
+        with open("/proc/meminfo") as handle:
+            free += [int(line.split()[1]) // 1024 for line in handle if line.startswith("MemAvailable:")]
+    except OSError:
+        pass
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            with open(path) as handle:
+                limit = handle.read().strip()
+            if limit.isdigit() and int(limit) < 1 << 50:
+                free.append(int(limit) // (1 << 20))
+        except OSError:
+            pass
+    peak = int(os.environ.get("LANE_PROJECT_PEAK_MIB") or 5000)
+    by_memory = (min(free) - 1024) // peak if free else cores
+    chosen = max(1, min(cores, by_memory))
+    print("projects at once: %d (cores allow %d, memory %s MiB allows %s at %d MiB each)"
+          % (chosen, cores, min(free) if free else "unknown", by_memory, peak), file=sys.stderr, flush=True)
+    return chosen
+
+
 def measured_bundles():
     """Once a job, after the first bundle's build: what LexLean left in the project, by its top
     folders, in files and MB, to stderr, so the part that is the same in every project (a
@@ -790,10 +819,8 @@ def tested(tree, out, size, limit, shard=0, of=1):
     # A project at a time, its rows kept as soon as it is done: a run that is stopped loses only
     # the project in flight. No new project is started once the time allowed is nearly spent.
     # Several projects side by side (LANE_BUNDLES_AT_ONCE), each its own LexLean folder and lock.
-    # "auto": one project per two cores, LexLean's build and the Lean beside it each a core at full
-    # load (UORust's production_build, UOR-Foundation/UORust, crates/uorust/src/certify.rs).
     asked = os.environ.get("LANE_BUNDLES_AT_ONCE") or "1"
-    at_once = max(1, (os.cpu_count() or 2) // 2 if asked == "auto" else int(asked))
+    at_once = max(1, projects_at_once() if asked == "auto" else int(asked))
     project_size, size = size, size * at_once
     began, allowed, unreached = time.time(), float(os.environ.get("LIFT_SECONDS") or 0), 0
     for start in range(0, len(todo), size):
