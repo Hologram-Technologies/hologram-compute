@@ -268,28 +268,45 @@ jobs:
       - id: b-key
         if: ${{ env.ON_B == 'true' }}
         run: echo "key=kernel-b-tree-$LINUX_COMMIT-$CONFIGURATION_COMMIT-$DEBIAN_SNAPSHOT-boot-${{ hashFiles('repo/vv/kernel/lift/tree.sh') }}" | tee -a "$GITHUB_OUTPUT"
+      # This runner's κ store first (every read checks the bytes' κ, and only a tree whose κ was
+      # checked against the saved one is put there); GitHub's cache, a slow download here, on a miss.
+      - name: Configuration B's tree from the κ store
+        id: b-store
+        if: ${{ env.ON_B == 'true' }}
+        continue-on-error: true
+        env:
+          B_KEY: ${{ steps.b-key.outputs.key }}
+        run: |
+          if [ -n "${KAPPA_BIN:-}" ] && key=$(sh repo/vv/kernel/lift/kappa.sh step-key b-tree "$B_KEY") && [ -n "$key" ] \
+             && rm -rf linux && sh repo/vv/kernel/lift/kappa.sh tree-get "$key" linux; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"; echo "B's tree from the κ store"
+          else
+            rm -rf linux; echo "B's tree is not in the κ store; GitHub's cache follows"
+          fi
       - id: b-cache
         uses: actions/cache/restore@v4
         continue-on-error: true
-        if: ${{ env.ON_B == 'true' }}
+        if: ${{ env.ON_B == 'true' && steps.b-store.outputs.hit != 'true' }}
         with:
           path: built
           key: ${{ steps.b-key.outputs.key }}
           fail-on-cache-miss: true
       - uses: actions/cache/restore@v4
-        if: ${{ env.ON_B == 'true' && steps.b-cache.outcome == 'failure' }}
+        if: ${{ env.ON_B == 'true' && steps.b-store.outputs.hit != 'true' && steps.b-cache.outcome == 'failure' }}
         with:
           path: built
           key: ${{ steps.b-key.outputs.key }}
           fail-on-cache-miss: true
       - uses: actions/cache/restore@v4
-        if: ${{ env.ON_B == 'true' }}
+        if: ${{ env.ON_B == 'true' && steps.b-store.outputs.hit != 'true' }}
         with:
           path: /tmp/kernel-b-tree-kappa
           key: ${{ steps.b-key.outputs.key }}-kappa
           fail-on-cache-miss: true
-      - name: Configuration B's tree, its κ checked, its source by commit
-        if: ${{ env.ON_B == 'true' }}
+      - name: Configuration B's tree, its κ checked, its source by commit, then into the κ store
+        if: ${{ env.ON_B == 'true' && steps.b-store.outputs.hit != 'true' }}
+        env:
+          B_KEY: ${{ steps.b-key.outputs.key }}
         run: |
           set -eu
           want=$(tr -d ' \n' < /tmp/kernel-b-tree-kappa)
@@ -298,6 +315,10 @@ jobs:
           if [ "$got" != "$want" ]; then echo "B's tree is not the one saved: refused"; exit 1; fi
           rm -rf linux && mv built linux
           sh repo/vv/kernel/lift/tree.sh join linux
+          # Kept on this runner for the next run; a failure here only costs the next run a download.
+          if [ -n "${KAPPA_BIN:-}" ] && key=$(sh repo/vv/kernel/lift/kappa.sh step-key b-tree "$B_KEY") && [ -n "$key" ]; then
+            sh repo/vv/kernel/lift/kappa.sh tree-put "$key" linux || echo "B's tree was not stored; the next run downloads it again"
+          fi
       # For the record (configuration C will need them): what B settled on for the options a
       # distribution's own start and login use. Printed, never judged.
       - name: B's settled options, for the record
