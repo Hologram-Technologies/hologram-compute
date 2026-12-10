@@ -108,6 +108,22 @@ PY
     # BLAKE3("abc"), from the algorithm's published test values.
     test "$("$KAPPA_BIN" of b3)" = "blake3:6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
   fi
+  # The oracle's way: a key from the build's inputs alone, then the tree and out/ together.
+  printf 'recipe-commit-snapshot-config' > inputs
+  okey=$(sh "$here/kappa.sh" step-key oracle kit-recipe-2 "inputs=$("$KAPPA_BIN" of inputs)")
+  test -n "$okey"
+  sh "$here/kappa.sh" dirs-get "$okey" tree=t1 out=o1 2>/dev/null && { echo "an oracle came back before it was put"; exit 1; }
+  mkdir -p out1 && echo oracle > out1/kappa.txt
+  cp -a linux kept && sh "$here/tree.sh" keep kept
+  sh "$here/kappa.sh" dirs-put "$okey" tree=kept out=out1
+  sh "$here/kappa.sh" dirs-get "$okey" tree=t1 out=o1
+  test "$(cat o1/kappa.txt)" = oracle && test -f t1/lib/f.o
+  # Only part of what is asked: nothing is unpacked.
+  sh "$here/kappa.sh" dirs-get "$okey" tree=t2 other=o2 2>/dev/null && { echo "a part was taken for the whole"; exit 1; }
+  test ! -e t2
+  # The tree's memo also serves a tree-get, which joins the source back.
+  TREE_SOURCE="file://$work/source" sh "$here/kappa.sh" tree-get "$okey" t3
+  test -f t3/lib/f.c
   echo "steps: the κ store binds a result to its key, and a built tree goes in and comes back"
 else
   echo "steps: no kappa built here; the κ store is not proved in this job"

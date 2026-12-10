@@ -7,6 +7,9 @@
 #   sh kappa.sh tree-key TREE       the step key of a built tree: commit, configuration, compiler
 #   sh kappa.sh tree-get KEY TREE   a built tree, stored under KEY, into the empty folder TREE
 #   sh kappa.sh tree-put KEY TREE   the built tree TREE, without its source, stored under KEY
+#   sh kappa.sh step-key NAME TOOL [ROLE=κ ...]   a step's key in the shared layout
+#   sh kappa.sh dirs-get KEY ROLE=DIR ...         the step's outputs, all or none, checked
+#   sh kappa.sh dirs-put KEY ROLE=DIR ...         folders as they are, then the step's memo
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 what=$1
@@ -64,6 +67,54 @@ PY
     "$KAPPA_BIN" memo "$KAPPA_ROOT" "$key" "tree=$stored"
     echo "the built tree, into the κ store: $stored, $(du -h "$packed" | cut -f1) compressed"
     rm -f "$packed"
+    ;;
+  step-key)
+    # A step's key in the shared layout: kappa.sh step-key NAME TOOL [ROLE=κ ...]
+    name=$1 tool=$2
+    shift 2
+    python3 - "$here" "$name" "$tool" "$@" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import kstore
+print(kstore.step(sys.argv[2], sys.argv[3], dict(pair.split("=", 1) for pair in sys.argv[4:])) or "")
+PY
+    ;;
+  dirs-get)
+    # Every ROLE=DIR of the step KEY, each read through `kappa get` (its κ checked) and unpacked
+    # into DIR; exit 1, with nothing unpacked, unless all of them are there.
+    key=$1
+    shift
+    said=$("$KAPPA_BIN" recall "$KAPPA_ROOT" "$key") || exit 1
+    staged=$(mktemp -d)
+    for pair in "$@"; do
+      role=${pair%%=*}
+      found=$(printf '%s' "$said" | python3 -c 'import json, sys; print(json.load(sys.stdin)["outputs"].get(sys.argv[1], ""))' "$role")
+      [ -n "$found" ] || { rm -rf "$staged"; exit 1; }
+      "$KAPPA_BIN" get "$KAPPA_ROOT" "$found" "$staged/$role" || { rm -rf "$staged"; exit 1; }
+    done
+    for pair in "$@"; do
+      role=${pair%%=*} dir=${pair#*=}
+      mkdir -p "$dir"
+      tar -I zstd -xf "$staged/$role" -C "$dir"
+      echo "$role from the κ store into $dir"
+    done
+    rm -rf "$staged"
+    ;;
+  dirs-put)
+    # Each ROLE=DIR as it is, packed and stored, then the step KEY's memo naming them all.
+    key=$1
+    shift
+    outputs=
+    for pair in "$@"; do
+      role=${pair%%=*} dir=${pair#*=}
+      packed=$(mktemp)
+      tar -I 'zstd -T0 -3' -cf "$packed" -C "$dir" .
+      stored=$("$KAPPA_BIN" put "$KAPPA_ROOT" "$packed")
+      echo "$role into the κ store: $stored, $(du -h "$packed" | cut -f1) compressed"
+      rm -f "$packed"
+      outputs="$outputs $role=$stored"
+    done
+    "$KAPPA_BIN" memo "$KAPPA_ROOT" "$key" $outputs
     ;;
   *)
     echo "usage: kappa.sh setup REPO | tree-key TREE | tree-get KEY TREE | tree-put KEY TREE" >&2
