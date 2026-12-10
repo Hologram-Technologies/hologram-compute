@@ -353,6 +353,76 @@ def project_bundle(folder, members, log):
     return out
 
 
+def rejected(out, bundle, ident, row, status):
+    """A certificate LexLean rejected with no error it could read: the function's name, LexLean's
+    whole message, and the certificate compiled again by hand with Lean's own words, exit code
+    and peak memory. All to the log; the certificate and the program stay inside the run."""
+    import resource
+    say = lambda text: print("LLV7013 | " + text, file=sys.stderr, flush=True)
+    say("function: %s in %s; run %s" % (row.get("symbol"), row.get("source"), os.environ.get("GITHUB_RUN_ID", "-")))
+    say("LexLean said: " + status)
+    for tool in (["lexlean", "--version"], ["lean", "--version"]):
+        try:
+            say("%s: %s" % (tool[0], subprocess.run(tool, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60).stdout.decode(errors="replace").strip()))
+        except Exception as problem:
+            say("%s: %r" % (tool[0], problem))
+    with open(os.path.join(out, ident, "parts.json"), encoding="utf-8") as handle:
+        text = handle.read()
+    # Arithmetic with a number above 65,536, read from the model's text: a number inside a
+    # comparison is counted apart. Read from the text, not shown.
+    big = [m for m in re.finditer(r"\((\d+) : UInt64\)", text) if int(m.group(1)) > 65536]
+    compared = sum(1 for m in big if re.search(r"\(prim (equal|less_than) [^()]*(\([^()]*\)[^()]*)*$", text[max(0, m.start() - 200):m.start()]))
+    say("numbers above 65,536 in the model: %d, of which in a comparison: %d, in arithmetic or as a value: %d" % (len(big), compared, len(big) - compared))
+    found = re.search(r"`(LexLeanPreserve\.\w+?)(?:\.R\d+)?`", status)
+    module = found.group(1) if found else None
+    say("certificate module: %s" % module)
+    if not module:
+        return
+    files = []
+    for top in sorted(os.listdir(out)):
+        if top.startswith("bundle-%d" % bundle) and os.path.isdir(os.path.join(out, top)):
+            for where, _, names in os.walk(os.path.join(out, top)):
+                for name in names:
+                    if name.endswith(".lean") and module.split(".")[-1] in name:
+                        files.append(os.path.join(where, name))
+    if not files:
+        for top in sorted(os.listdir(out)):
+            if top.startswith("bundle-%d" % bundle) and os.path.isdir(os.path.join(out, top)):
+                for where, _, names in os.walk(os.path.join(out, top)):
+                    for name in names:
+                        if name.endswith(".lean"):
+                            path = os.path.join(where, name)
+                            try:
+                                with open(path, encoding="utf-8", errors="replace") as handle:
+                                    if module in handle.read():
+                                        files.append(path)
+                            except OSError:
+                                pass
+    say("certificate files: %s" % ([os.path.relpath(p, out) for p in files[:5]] or "none found"))
+    for path in files[:2]:
+        project = path
+        while project != os.path.dirname(project) and not os.path.isfile(os.path.join(project, "lakefile.toml")) \
+                and not os.path.isfile(os.path.join(project, "lakefile.lean")):
+            project = os.path.dirname(project)
+        if project == os.path.dirname(project):
+            project = os.path.dirname(path)
+        say("compiled again with `lake env lean` in %s" % os.path.relpath(project, out))
+        child = subprocess.Popen(["lake", "env", "lean", path], cwd=project, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            said, err = child.communicate(timeout=int(os.environ.get("LANE_STEP_SECONDS") or 2400))
+        except subprocess.TimeoutExpired:
+            child.kill()
+            said, err = child.communicate()
+            say("stopped at the step's time limit")
+        peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        say("exit code: %s; peak memory of the largest child so far: %d MB" % (child.returncode, peak // 1024))
+        for label, stream in (("stdout", said), ("stderr", err)):
+            lines = stream.decode(errors="replace").splitlines()
+            say("%s, %d lines, the last 60:" % (label, len(lines)))
+            for line in lines[-60:]:
+                say("  " + line[:400])
+
+
 def bundle_or_halves(folder, members, log, depth=0):
     """A bundle; where LexLean refuses it for a cause that is not one member's, its halves, so
     one function's refusal does not become its neighbours'."""
@@ -404,6 +474,10 @@ def through(rows, lifted, out, size=40, workers=4):
                 mutated = [mutated[0]] + ["definition{" + text for text in mutated[1:]]
                 members.append(("lifted_f%dd%d" % (at, which), "f%dd%d_root" % (at, which), parts["shared"], renamed(mutated, "f%dd%d_" % (at, which))))
         got = bundle_or_halves(os.path.join(out, "bundle-%d" % (start // size)), members, log)
+        for ident in group:
+            status = got.get("lifted_f%d" % lifted.index(ident), ("", None))[0]
+            if status.startswith("LLV7013"):
+                rejected(out, start // size, ident, rows[ident], status)
         with open(os.path.join(out, "bundle-%d.log" % (start // size)), "w", encoding="utf-8") as handle:
             handle.write((chr(10) + "=" * 80 + chr(10)).join(log))
         for ident in group:

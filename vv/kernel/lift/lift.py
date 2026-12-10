@@ -1374,7 +1374,7 @@ def harness(lift, symbol, cases):
         if param["type"] == "ptr":
             size = max(extent.get(at, 0), 1) + 16
             declared.append("p%d: *mut u8" % at)
-            setup.append("        let mut m%d = [0u8; %d]; fill(&mut m%d, case, &mut state); let mut n%d = m%d;" % (at, size, at, at, at))
+            setup.append("        let mut m%d = [0u8; %d]; fill(&mut m%d, case, &mut state); let mut n%d = m%d; let s%d = m%d;" % (at, size, at, at, at, at, at))
             call_a.append("m%d.as_mut_ptr()" % at)
             call_b.append("n%d.as_mut_ptr()" % at)
         else:
@@ -1387,9 +1387,16 @@ def harness(lift, symbol, cases):
             call_b.append("a%d" % at)
     result = "" if f.result == "void" else " -> " + ("bool" if f.result == "i1" else rust_type(int(f.result[1:])))
     same = " && ".join(["one == two"] + ["m%d == n%d" % (at, at) for at, p in enumerate(f.params) if p["type"] == "ptr"])
+    # The first differing call in full: every input as given, and what each side answered and wrote.
+    shown = ["%s{%s:?}" % (("a%d=" if p["type"] != "ptr" else "memory %d before="), ("a%d" if p["type"] != "ptr" else "s%d")) % (at, at)
+             for at, p in enumerate(f.params)]
+    written = [("original wrote memory %d={m%d:?}" % (at, at), "model wrote memory %d={n%d:?}" % (at, at))
+               for at, p in enumerate(f.params) if p["type"] == "ptr"]
+    detail = ("inputs: " + "; ".join(shown) + " | original answered {one:?}" + "".join("; " + w[0] for w in written)
+              + " | model answered {two:?}" + "".join("; " + w[1] for w in written))
     return (HARNESS.replace("@SYMBOL@", symbol).replace("@DECLARED@", ", ".join(declared)).replace("@RESULT@", result)
             .replace("@SETUP@", NL.join(setup)).replace("@A@", ", ".join(call_a)).replace("@B@", ", ".join(call_b))
-            .replace("@SAME@", same).replace("@CASES@", str(cases)))
+            .replace("@SAME@", same).replace("@CASES@", str(cases)).replace("@DETAIL@", detail))
 
 
 HARNESS = '''
@@ -1434,6 +1441,9 @@ fn main() {
         let one = unsafe { original(@A@) };
         let two = unsafe { @SYMBOL@(@B@) };
         if !(@SAME@) {
+            if differ == 0 {
+                println!("first difference, case {case}: @DETAIL@");
+            }
             if differ < 3 {
                 println!("differs: case {case}");
             }
