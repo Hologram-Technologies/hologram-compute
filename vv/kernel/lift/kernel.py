@@ -653,6 +653,37 @@ def survey(tree, out, keep=None):
     return rows
 
 
+def measured_bundles():
+    """Once a job, after the first bundle's build: what LexLean left in the project, by its top
+    folders, in files and MB, to stderr, so the part that is the same in every project (a
+    prelude worth keeping by κ) can be told from the project's own. Sizes and names only. Here,
+    not in lane.py, so a row's code key stays the same."""
+    if getattr(lane.project_bundle, "measured", False):
+        return
+    original, seen = lane.project_bundle, []
+
+    def wrapped(folder, members, log):
+        result = original(folder, members, log)
+        if not seen:
+            seen.append(folder)
+            sizes = {}
+            for heavy in (".lake", ".lexlean"):
+                for where, _, names in os.walk(os.path.join(folder, heavy)):
+                    place = "/".join(os.path.relpath(where, folder).replace(chr(92), "/").split("/")[:3])
+                    for name in names:
+                        try:
+                            size = os.path.getsize(os.path.join(where, name))
+                        except OSError:
+                            continue
+                        count, total = sizes.get(place, (0, 0))
+                        sizes[place] = (count + 1, total + size)
+            for place, (count, total) in sorted(sizes.items(), key=lambda item: -item[1][1])[:25]:
+                print("build outputs: %s: %d files, %.1f MB" % (place, count, total / 1e6), file=sys.stderr, flush=True)
+        return result
+    wrapped.measured = True
+    lane.project_bundle = wrapped
+
+
 def tested(tree, out, size, limit, shard=0, of=1):
     """Step one of the large run: everything that lifts, through LexLean's check and projection
     in bundles, then beside its compiled original on the host, with a planted defect. No kernel
@@ -715,6 +746,7 @@ def tested(tree, out, size, limit, shard=0, of=1):
         # Said as it goes, to the log and not the report: which project, and how long so far.
         print("project %d of %d begins at %d seconds; %d bodies kept from earlier runs"
               % (start // size + 1, (len(todo) + size - 1) // size, time.time() - began, reused), file=sys.stderr, flush=True)
+        measured_bundles()
         lane.through(by_folder, group, work, size, os.cpu_count() or 2)
         for folder in group:
             row = by_folder[folder]
@@ -765,6 +797,9 @@ def tested(tree, out, size, limit, shard=0, of=1):
     print(f"- {reused} of the {len(order)} bodies kept their row from an earlier run (same model text, same lifter, same LexLean) and were not run again."
           + f" {sum(1 for r in agree if r.get('inputs') == 'every')} of those that agree were compared on every input their numbers can take, not a sample."
           + (f" **{unreached} were not reached in the time allowed and read `not run`: the next run takes them up.**" if unreached else "") + NL)
+    print(f"- Reuse by κ in this part: {reused} of {len(order)} bodies from settled rows ({100 * reused // max(1, len(order))}%); "
+          f"{len(taken) - len(order)} functions took a row of another name's same body; "
+          f"memo reads {kstore.READS['hit']} found, {kstore.READS['miss']} not there." + NL)
 
     def ranked(title, values):
         counts = {}
