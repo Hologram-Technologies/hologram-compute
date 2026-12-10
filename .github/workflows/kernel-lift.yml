@@ -45,7 +45,7 @@ permissions:
 concurrency:
   # The recording job alone is its own group: it is small, and must neither cancel a long run on
   # this branch nor wait for it. A new branch could not read this branch's cached oracle.
-  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'toolchain' && '-toolchain' || '' }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || (inputs.batches == 'files' || inputs.batches == 'outline') && '-files' || inputs.batches == 'steps' && '-steps' || '' }}
+  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'toolchain' && '-toolchain' || '' }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || (inputs.batches == 'files' || inputs.batches == 'outline') && '-files' || startsWith(inputs.batches, 'steps') && '-steps' || '' }}
   cancel-in-progress: true
 
 env:
@@ -84,7 +84,9 @@ jobs:
     # On the plain host of the runner the oracle's build goes to: it needs only sh, git and
     # python3, so it costs seconds and installs nothing from Debian. The κ store's part runs where
     # the host has a C compiler; Rust is installed once into the host user's home.
-    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    # Where this run's long jobs go: GitHub's runners for the parts' matrices (and for the input
+    # word steps-github), the owner's machine otherwise.
+    runs-on: ${{ (inputs.batches == 'steps-github' || contains(inputs.batches, 'files') || contains(inputs.batches, 'tested')) && 'ubuntu-24.04' || vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -153,7 +155,7 @@ jobs:
     name: The lane on its own test functions
     needs: [own, steps]
     # Input word steps: the stand-in alone, to prove a runner or a changed step in minutes.
-    if: ${{ inputs.batches != 'steps' && inputs.batches != 'toolchain' }}
+    if: ${{ !startsWith(inputs.batches, 'steps') && inputs.batches != 'toolchain' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
