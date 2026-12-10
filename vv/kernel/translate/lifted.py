@@ -96,9 +96,21 @@ def main(argv):
         seen.add(name)
         return name in touches or any(reaches_memory(c, seen) for c in model.calls(model.declarations[name]) if c in model.declarations)
 
+    by_symbol = {r["symbol"]: r for r in records}
+
+    def made_up(record, seen):
+        """The lifter invented an address for this function or one it calls: its record says so."""
+        if record["symbol"] in seen:
+            return False
+        seen.add(record["symbol"])
+        return any("an address the lifter made up" in note for note in record["notes"]) or any(
+            made_up(by_symbol[c[0]], seen) for c in record["calls"] if c[0] in by_symbol)
+
     runnable = []
     for record, row in zip(records, report):
-        if not row["translated"]:
+        if made_up(record, set()):
+            print("  %-10s not run: memory at an address the lifter made up%s" % (record["symbol"], "" if row["translated"] else " (and refused: %s)" % row["cause"]))
+        elif not row["translated"]:
             print("  %-10s refused: %s" % (record["symbol"], row["cause"]))
         elif record["pointers"] or reaches_memory(record["name"], set()):
             print("  %-10s translated; not run here: it reads or writes memory" % record["symbol"])
