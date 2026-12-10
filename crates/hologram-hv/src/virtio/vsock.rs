@@ -428,3 +428,179 @@ impl Device for Vsock {
         self.host.drop_all();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::testmem::VecMem;
+    use super::*;
+
+    /// One split ring as a guest driver keeps it: where it lies, the next free avail entry and
+    /// the used entries already read.
+    struct Ring {
+        size: u16,
+        base: u64,
+        next: u16,
+        seen: u16,
+    }
+
+    impl Ring {
+        fn desc(&self) -> u64 {
+            self.base
+        }
+        fn avail(&self) -> u64 {
+            self.base + u64::from(self.size) * 16
+        }
+        fn used(&self) -> u64 {
+            self.base + 0x1000
+        }
+        fn queue(&self) -> Queue {
+            Queue {
+                size: self.size,
+                ready: true,
+                desc: self.desc(),
+                avail: self.avail(),
+                used: self.used(),
+                ..Queue::default()
+            }
+        }
+        /// Offer descriptor `slot` (one buffer at `addr`, `len` bytes) to the device.
+        fn offer(&mut self, m: &VecMem, slot: u16, addr: u64, len: u32, write: bool) {
+            let mut d = Vec::new();
+            d.extend_from_slice(&addr.to_le_bytes());
+            d.extend_from_slice(&len.to_le_bytes());
+            d.extend_from_slice(&(if write { 2u16 } else { 0 }).to_le_bytes());
+            d.extend_from_slice(&0u16.to_le_bytes());
+            m.write(self.desc() + u64::from(slot) * 16, &d).unwrap();
+            let at = self.avail() + 4 + u64::from(self.next % self.size) * 2;
+            m.write(at, &slot.to_le_bytes()).unwrap();
+            self.next = self.next.wrapping_add(1);
+            m.write(self.avail() + 2, &self.next.to_le_bytes()).unwrap();
+        }
+        /// The chains the device has finished since the last call: (slot, bytes written).
+        fn done(&mut self, m: &VecMem) -> Vec<(u16, u32)> {
+            let mut b = [0u8; 2];
+            m.read(self.used() + 2, &mut b).unwrap();
+            let idx = u16::from_le_bytes(b);
+            let mut out = Vec::new();
+            while self.seen != idx {
+                let mut e = [0u8; 8];
+                let at = self.used() + 4 + u64::from(self.seen % self.size) * 8;
+                m.read(at, &mut e).unwrap();
+                let id = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+                let len = u32::from_le_bytes([e[4], e[5], e[6], e[7]]);
+                out.push((id as u16, len));
+                self.seen = self.seen.wrapping_add(1);
+            }
+            out
+        }
+    }
+
+    fn guest_header(h: &Hdr) -> Vec<u8> {
+        let mut b = h.encode(h.fwd_cnt).to_vec();
+        b[0..8].copy_from_slice(&GUEST_CID.to_le_bytes());
+        b[8..16].copy_from_slice(&HOST_CID.to_le_bytes());
+        b[36..40].copy_from_slice(&h.buf_alloc.to_le_bytes());
+        b
+    }
+
+    /// A guest that answers with more than the host's buffer, sending as Linux does: packets
+    /// of at most 64 KiB, never past the credit the host's headers give, and no credit request
+    /// of its own. Everything must arrive, in order: the host has to say it has taken what it
+    /// was sent. An agent's answer past 1 MiB (a command's output) waited on this for ever.
+    #[test]
+    fn an_answer_larger_than_the_hosts_buffer_arrives_whole() {
+        const TOTAL: usize = 3 << 20;
+        const GUEST_PORT: u32 = 1024;
+        const GUEST_BUF: u32 = 256 << 10;
+        let m = VecMem(Mutex::new(vec![0; 8 << 20]));
+        let (rx_bufs, tx_bufs) = (0x10_0000u64, 0x20_0000u64);
+        let rx_size = (HDR + 4096) as u32;
+        let tx_size = (HDR + MAX_PAYLOAD) as u64;
+        let mut rx = Ring {
+            size: 8,
+            base: 0x1000,
+            next: 0,
+            seen: 0,
+        };
+        let mut tx = Ring {
+            size: 8,
+            base: 0x4000,
+            next: 0,
+            seen: 0,
+        };
+        let mut queues = [rx.queue(), tx.queue(), Queue::default()];
+        for slot in 0..8u16 {
+            rx.offer(&m, slot, rx_bufs + u64::from(slot) * 0x2000, rx_size, true);
+        }
+        let host = VsockHost::new();
+        let mut dev = Vsock::new(host.clone());
+        let mut stream = host.connect(GUEST_PORT).unwrap();
+
+        let want: Vec<u8> = (0..TOTAL).map(|i| (i * 7 + i / 4096) as u8).collect();
+        let (mut host_port, mut peer_buf, mut peer_fwd) = (0u32, 0u32, 0u32);
+        let (mut sent, mut free_tx): (usize, Vec<u16>) = (0, (0..8).collect());
+        let mut got = Vec::with_capacity(TOTAL);
+        let mut buf = vec![0u8; 1 << 20];
+        let mut rounds = 0;
+        while got.len() < TOTAL && rounds < 20_000 {
+            rounds += 1;
+            dev.notify(0, &mut queues, &m);
+            // What the host sent: the connection request, and its headers' credit.
+            for (slot, len) in rx.done(&m) {
+                let at = rx_bufs + u64::from(slot) * 0x2000;
+                let mut p = vec![0u8; len as usize];
+                m.read(at, &mut p).unwrap();
+                let (h, _) = Hdr::decode(&p).unwrap();
+                peer_buf = h.buf_alloc;
+                peer_fwd = h.fwd_cnt;
+                if h.op == OP_REQUEST {
+                    host_port = h.src_port;
+                    let r = Hdr {
+                        src_port: GUEST_PORT,
+                        dst_port: host_port,
+                        op: OP_RESPONSE,
+                        buf_alloc: GUEST_BUF,
+                        ..Hdr::default()
+                    };
+                    let s = free_tx.pop().unwrap();
+                    m.write(tx_bufs + u64::from(s) * tx_size, &guest_header(&r))
+                        .unwrap();
+                    tx.offer(&m, s, tx_bufs + u64::from(s) * tx_size, HDR as u32, false);
+                }
+                rx.offer(&m, slot, at, rx_size, true);
+            }
+            // As much of the answer as the host's credit allows.
+            while host_port != 0 && sent < TOTAL {
+                let credit = peer_buf.wrapping_sub((sent as u32).wrapping_sub(peer_fwd)) as usize;
+                let n = (TOTAL - sent).min(MAX_PAYLOAD).min(credit);
+                let Some(s) = (n > 0).then(|| free_tx.pop()).flatten() else {
+                    break;
+                };
+                let h = Hdr {
+                    src_port: GUEST_PORT,
+                    dst_port: host_port,
+                    op: OP_RW,
+                    len: n as u32,
+                    buf_alloc: GUEST_BUF,
+                    ..Hdr::default()
+                };
+                let at = tx_bufs + u64::from(s) * tx_size;
+                m.write(at, &guest_header(&h)).unwrap();
+                m.write(at + HDR as u64, &want[sent..sent + n]).unwrap();
+                tx.offer(&m, s, at, (HDR + n) as u32, false);
+                sent += n;
+            }
+            dev.notify(1, &mut queues, &m);
+            free_tx.extend(tx.done(&m).into_iter().map(|(s, _)| s));
+            // The host takes what came.
+            while let Some(k) = stream.recv(&mut buf, Duration::from_millis(1)) {
+                if k == 0 {
+                    break;
+                }
+                got.extend_from_slice(&buf[..k]);
+            }
+        }
+        assert_eq!(got.len(), TOTAL, "{} of {TOTAL} bytes arrived", got.len());
+        assert!(got == want, "the bytes arrived in order");
+    }
+}
