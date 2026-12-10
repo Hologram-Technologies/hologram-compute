@@ -45,7 +45,7 @@ permissions:
 concurrency:
   # The recording job alone is its own group: it is small, and must neither cancel a long run on
   # this branch nor wait for it. A new branch could not read this branch's cached oracle.
-  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'toolchain' && '-toolchain' || '' }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || (inputs.batches == 'files' || inputs.batches == 'outline') && '-files' || startsWith(inputs.batches, 'steps') && '-steps' || '' }}
+  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'toolchain' && '-toolchain' || '' }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || (inputs.batches == 'files' || inputs.batches == 'outline') && '-files' || startsWith(inputs.batches, 'steps') && '-steps' || '' }}${{ inputs.limit && inputs.limit != '0' && format('-small-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
@@ -104,6 +104,7 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           mkdir -p "$RUNNER_TEMP/kappa"
           KAPPA_ROOT="$RUNNER_TEMP/kappa" sh vv/kernel/lift/kappa.sh setup .
+      - run: command -v b3sum || sudo apt-get install -y -q b3sum || true
       - run: sh vv/kernel/lift/steps.sh
       # GitHub's cache by κ, as the certifying parts write it and the linking job reads it: a small
       # file saved under its key, restored to the same path, its bytes the same.
@@ -290,7 +291,7 @@ jobs:
           PART: ${{ inputs.part }}
         run: |
           set -eu
-          echo "shards=$(python3 -c 'import json,os; n=max(1, min(20, int(os.environ.get("SHARDS") or 1))); p=(os.environ.get("PART") or "").strip(); print(json.dumps([int(p)] if p.isdigit() and int(p) < n else list(range(n))))')" | tee -a "$GITHUB_OUTPUT"
+          echo "shards=$(python3 -c 'import json,os; n=max(1, min(40, int(os.environ.get("SHARDS") or 1))); p=(os.environ.get("PART") or "").strip(); print(json.dumps([int(p)] if p.isdigit() and int(p) < n else list(range(n))))')" | tee -a "$GITHUB_OUTPUT"
           all=$(python3 vv/kernel/lift/kernel.py names vv/kernel/lift/queue.toml)
           survey=false
           case " ${ASKED:-} " in *" census "*) survey=true ;; esac
@@ -737,16 +738,118 @@ jobs:
   # the intermediate code and the lifted models stay in the job; nothing is uploaded.
   # Input word: files.
   # Whole files of configuration B, both certified batches (files-b.txt and files-b2.txt), spread
-  # over parts on GitHub's runners: each part builds B and takes every body whose place in the
+  # over parts on GitHub's runners: B is built once (files-tree), each part restores it by κ and takes every body whose place in the
   # fixed order is its own. Rows go to results/kernel-rows; each certified body's projection,
   # defect and entry go to GitHub's cache by κ (step "certify"), for the build that links them.
+  files-tree:
+    name: Configuration B built once, into GitHub's cache by κ
+    needs: [queue]
+    if: ${{ needs.queue.outputs.files == 'true' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      kappa: ${{ steps.kappa.outputs.kappa }}
+    container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
+    timeout-minutes: 120
+    env:
+      LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
+      CONFIGURATION_COMMIT: f68f0578c718219e5c9c0343522971813859368a
+      KAPPA_TREES: "0"
+    steps:
+      - name: Debian's archive at one instant, and the toolchain
+        run: |
+          set -eu
+          if [ "$(cat /etc/hologram-toolchain 2>/dev/null)" = "$DEBIAN_SNAPSHOT" ]; then echo "toolchain image: nothing to install"; exit 0; fi
+          rm -f /etc/apt/sources.list.d/*
+          # Downloaded packages kept in the job folders' shared place: the snapshot never changes,
+          # and apt checks every kept package against the signed index before using it.
+          mkdir -p /__w/_apt/archives/partial && rm -f /etc/apt/apt.conf.d/docker-clean
+          echo 'Dir::Cache::Archives "/__w/_apt/archives/";' > /etc/apt/apt.conf.d/90hologram-archives
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd tar curl gh libc6-dev
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CONFIGURATION_COMMIT }}
+          path: configuration
+          sparse-checkout: vv/kernel-smallest
+      - name: Fetch the kernel by commit
+        run: |
+          set -eu
+          mkdir linux && cd linux
+          git init -q
+          git fetch -q --depth 1 https://github.com/torvalds/linux.git "$LINUX_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$LINUX_COMMIT"
+      - name: Configuration B
+        run: |
+          set -eu
+          cd linux
+          make LLVM=1 ARCH=x86_64 tinyconfig
+          ./scripts/kconfig/merge_config.sh -m .config ../configuration/vv/kernel-smallest/hologram-smallest.config
+          make LLVM=1 ARCH=x86_64 olddefconfig
+          # Every line of the text must hold in the configuration the kernel settled on.
+          missed=0
+          while IFS= read -r line; do
+            case "$line" in
+              CONFIG_*=*) grep -qxF "$line" .config || { echo "not taken: $line"; missed=1; } ;;
+              "# CONFIG_"*" is not set") name=${line#\# }; name=${name% is not set}; if grep -q "^$name=" .config; then echo "still set: $name"; missed=1; fi ;;
+            esac
+          done < ../configuration/vv/kernel-smallest/hologram-smallest.config
+          test "$missed" = 0
+          echo "options set: $(grep -c '^CONFIG_' .config)"
+      # The built tree by κ (commit, configuration, compiler): built once, read back after.
+      # Named by what the build is made from: the kernel's commit, configuration B's commit,
+      # Debian's snapshot (clang) and the way the tree is kept.
+      - id: key
+        run: echo "key=kernel-b-tree-$LINUX_COMMIT-$CONFIGURATION_COMMIT-$DEBIAN_SNAPSHOT-${{ hashFiles('repo/vv/kernel/lift/tree.sh') }}" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: built
+        with:
+          path: built
+          key: ${{ steps.key.outputs.key }}
+      - name: Build B and keep what the build made
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          start=$(date +%s)
+          cd linux
+          jobs=$(awk -v cpus="$(nproc)" '/^MemAvailable:/ { n = int($2 / 1500000); if (n < 1) n = 1; if (n > cpus) n = cpus; print n }' /proc/meminfo)
+          make LLVM=1 ARCH=x86_64 LOCALVERSION= -j"$jobs" vmlinux
+          ls -l vmlinux | awk '{print $5, $9}'
+          df -h . | tail -1
+          cd ..
+          sh repo/vv/kernel/lift/tree.sh keep linux
+          mv linux built
+          echo "build B: $(( $(date +%s) - start )) s"
+      - id: kappa
+        run: |
+          set -eu
+          kappa=$(sh repo/vv/kernel/lift/tree.sh kappa built)
+          echo "the kept tree's κ: $kappa"
+          echo "kappa=$kappa" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/save@v4
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          path: built
+          key: ${{ steps.key.outputs.key }}
+      - name: Leave the job folder to the runner
+        if: always()
+        run: chown -R "$(stat -c %u "$GITHUB_WORKSPACE/..")" "$GITHUB_WORKSPACE" || true
+
   files:
     name: Whole files of configuration B through the lane · part ${{ matrix.shard }}
-    needs: [queue]
+    needs: [queue, files-tree]
     if: ${{ needs.queue.outputs.files == 'true' }}
     strategy:
       fail-fast: false
-      max-parallel: 10
+      # 40 at most: the organisation's 60 runners, about 20 left for other work.
+      max-parallel: 40
       matrix:
         shard: ${{ fromJSON(needs.queue.outputs.shards) }}
     runs-on: ubuntu-24.04
@@ -803,55 +906,21 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/kappa"
           KAPPA_ROOT="$RUNNER_TEMP/kappa" sh repo/vv/kernel/lift/kappa.sh setup repo
-      - name: Fetch the kernel by commit
+      # The one build of B, by its key, checked by its κ before anything reads it.
+      - uses: actions/cache/restore@v4
+        with:
+          path: built
+          key: ${{ needs.files-tree.outputs.key }}
+          fail-on-cache-miss: true
+      - name: The built tree, its κ checked, and the source by commit
         run: |
           set -eu
-          mkdir linux && cd linux
-          git init -q
-          git fetch -q --depth 1 https://github.com/torvalds/linux.git "$LINUX_COMMIT"
-          git checkout -q FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$LINUX_COMMIT"
-      - name: Configuration B
-        run: |
-          set -eu
-          cd linux
-          make LLVM=1 ARCH=x86_64 tinyconfig
-          ./scripts/kconfig/merge_config.sh -m .config ../configuration/vv/kernel-smallest/hologram-smallest.config
-          make LLVM=1 ARCH=x86_64 olddefconfig
-          # Every line of the text must hold in the configuration the kernel settled on.
-          missed=0
-          while IFS= read -r line; do
-            case "$line" in
-              CONFIG_*=*) grep -qxF "$line" .config || { echo "not taken: $line"; missed=1; } ;;
-              "# CONFIG_"*" is not set") name=${line#\# }; name=${name% is not set}; if grep -q "^$name=" .config; then echo "still set: $name"; missed=1; fi ;;
-            esac
-          done < ../configuration/vv/kernel-smallest/hologram-smallest.config
-          test "$missed" = 0
-          echo "options set: $(grep -c '^CONFIG_' .config)"
-      # The built tree by κ (commit, configuration, compiler): built once, read back after.
-      - name: Build, or the built tree from the κ store
-        run: |
-          set -eu
-          key=
-          # Built trees go to a store that outlives the job (the owner's machine), not this job's.
-          if [ -n "${KAPPA_BIN:-}" ] && [ "${KAPPA_TREES:-1}" != 0 ]; then
-            key=$(sh repo/vv/kernel/lift/kappa.sh tree-key linux)
-            if sh repo/vv/kernel/lift/kappa.sh tree-get "$key" built; then
-              rm -rf linux && mv built linux
-              ls -l linux/vmlinux | awk '{print $5, $9}'
-              exit 0
-            fi
-            rm -rf built
-          fi
-          cd linux
-          jobs=$(awk -v cpus="$(nproc)" '/^MemAvailable:/ { n = int($2 / 1500000); if (n < 1) n = 1; if (n > cpus) n = cpus; print n }' /proc/meminfo)
-          make LLVM=1 ARCH=x86_64 LOCALVERSION= -j"$jobs" vmlinux
-          ls -l vmlinux | awk '{print $5, $9}'
-          df -h . | tail -1
-          cd ..
-          if [ -n "$key" ]; then sh repo/vv/kernel/lift/kappa.sh tree-put "$key" linux; fi
-      # Rows of earlier runs, by the address of each model's text: a body the full check already
-      # settled is not run again. Read only; this job keeps none.
+          start=$(date +%s)
+          got=$(sh repo/vv/kernel/lift/tree.sh kappa built)
+          if [ "$got" != "${{ needs.files-tree.outputs.kappa }}" ]; then echo "the restored tree is not the one built: κ $got"; exit 1; fi
+          mv built linux
+          sh repo/vv/kernel/lift/tree.sh join linux
+          echo "tree restored and checked: $(( $(date +%s) - start )) s"
       - uses: actions/cache/restore@v4
         with:
           path: tested/rows
@@ -862,6 +931,7 @@ jobs:
         env:
           BUNDLE: ${{ inputs.bundle }}
           ASKED: ${{ inputs.batches }}
+          LIMIT: ${{ inputs.limit }}
           LIFT_SECONDS: "9900"
         run: |
           set -eu
@@ -883,7 +953,7 @@ jobs:
             export LIFT_FILES="$PWD/outline/picked.txt" ;;
           esac
           status=0
-          python3 repo/vv/kernel/lift/kernel.py tested linux tested "${BUNDLE:-40}" 0 "${{ matrix.shard }}" "${{ strategy.job-total }}" > files.md || status=$?
+          python3 repo/vv/kernel/lift/kernel.py tested linux tested "${BUNDLE:-40}" "${LIMIT:-0}" "${{ matrix.shard }}" "${{ strategy.job-total }}" > files.md || status=$?
           cat files.md | tee -a "$GITHUB_STEP_SUMMARY"
           # A line a function, names and verdicts only, to the log: which function stood where.
           cut -f2,3,5,6,7,8,17 tested/tested.tsv | head -3000

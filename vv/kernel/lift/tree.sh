@@ -5,6 +5,7 @@
 #
 #   tree.sh keep linux     before the cache is saved: the source the commit holds is taken out
 #   tree.sh join linux     after the cache is restored: the source by commit, the build made newer
+#   tree.sh kappa linux    the kept tree's κ, to check it after a restore
 #
 # keep needs the tree's .git; join leaves none, as the build left none (a .git would change the
 # kernel's release string, and with it every unit's version magic).
@@ -33,6 +34,12 @@ case "$what" in
     rm -rf .git
     echo "the tree joined: $(du -sm . | cut -f1) MB, source at $commit"
     ;;
+  kappa)
+    # The kept tree's κ: BLAKE3 over every file's BLAKE3 and path, and every link's target, in
+    # one fixed order. A reader computes it again after restoring and refuses another.
+    { find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r b3sum
+      find . -type l -printf '%p -> %l\n' | LC_ALL=C sort; } | b3sum | cut -c1-64
+    ;;
   *)
-    echo "tree.sh keep|join DIR"; exit 2 ;;
+    echo "tree.sh keep|join|kappa DIR"; exit 2 ;;
 esac

@@ -31,6 +31,16 @@ test -f linux/lib/f.c && test -f linux/Makefile && test ! -e linux/.git
 test linux/lib/f.o -nt linux/lib/f.c || test ! linux/lib/f.c -nt linux/lib/f.o
 test ! linux/lib/f.c -nt linux/include/generated/autoconf.h
 echo "steps: rejoin brings the source back and leaves the build up to date"
+if command -v b3sum >/dev/null; then
+  mkdir -p kt && printf a > kt/one && mkdir kt/d && printf b > kt/d/two && ln -s one kt/link
+  first=$(sh "$here/tree.sh" kappa kt)
+  test "$(sh "$here/tree.sh" kappa kt)" = "$first"
+  printf c >> kt/d/two
+  test "$(sh "$here/tree.sh" kappa kt)" != "$first" || { echo "a changed file left the tree's κ the same"; exit 1; }
+  echo "steps: the kept tree's κ is stable, and one changed byte changes it"
+else
+  echo "steps: no b3sum here; the tree's κ is not proved in this job"
+fi
 
 # The store: a settled row is written once, read back, and a row of other tools is not read.
 mkdir rows store
