@@ -298,7 +298,7 @@ def survey_one(job):
         if done.returncode != 0:
             return index, source, None, None, None, done.stderr.decode(errors="replace")[-300:]
         text = done.stdout.decode(errors="replace")
-        facts = [{key: record[key] for key in ("name", "file", "line", "lines", "key", "form")} for record in census.read_module(text, source)]
+        facts = [{key: record[key] for key in ("name", "file", "line", "lines", "key", "body", "form")} for record in census.read_module(text, source)]
         lifted, refused = lift.lift_unit(text, index)
         # inline assembly: which templates each function holds, which one stopped it, and each
         # template in plain words (the text itself stays here)
@@ -586,6 +586,27 @@ def survey():
         for (name, cause), entry in sorted(blocks.items(), key=lambda item: (-item[1][order], item[0]))[:40]:
             out.append(f"| `{name}` ({cause}) | {entry[0]:,} | {entry[1]:,} | {entry[2]:,} | {entry[3]:,} |")
         out.append("")
+    # bodies seen more than once: the census key is a hash of a function's normalised body, so
+    # two functions with one key are one body under two names; with callees, one closure
+    def twins(marks, closed=False):
+        by_key = {}
+        for mark in marks:
+            key = tuple(sorted(fact_of[m]["body"] for m in closure([mark]))) if closed else fact_of[mark]["body"]
+            by_key.setdefault(key, []).append(mark)
+        extra = [mark for group in by_key.values() for mark in group[1:]]
+        return len(by_key), len(extra), sum(fact_of[m]["lines"] for m in extra)
+
+    every_keys = {}
+    for mark in kept_marks:
+        every_keys.setdefault(fact_of[mark]["body"], []).append(mark)
+    every_extra = [mark for group in every_keys.values() for mark in group[1:]]
+    lifted_distinct, lifted_extra, lifted_extra_lines = twins(lifted_final)
+    closed_distinct, closed_extra, closed_extra_lines = twins(lifted_final, closed=True)
+    out.append("| Bodies (body key: a hash of the normalised body, the function's own name taken out) | Functions | Distinct bodies | Functions whose body another has | Their lines |" + NL + "|---|---|---|---|---|")
+    out.append(f"| Every function of the configuration | {len(kept_marks):,} | {len(every_keys):,} | {len(every_extra):,} | {sum(fact_of[m]['lines'] for m in every_extra):,} |")
+    out.append(f"| Lifts with everything it calls | {len(lifted_final):,} | {lifted_distinct:,} | {lifted_extra:,} | {lifted_extra_lines:,} |")
+    out.append(f"| the same, the bodies of everything it calls included | {len(lifted_final):,} | {closed_distinct:,} | {closed_extra:,} | {closed_extra_lines:,} |")
+    out.append("")
     # what the translator (lane/translator) takes today: no call through a pointer and no address
     # the lifter made up (own stack, placed constant data), in the function or anything it calls.
     # Names only: symbol, unit, source, and the callees it needs with it. `run.py emit` lifts
@@ -716,7 +737,7 @@ def tested_one(job):
         if done.returncode != 0:
             return index, source, None, None, None, done.stderr.decode(errors="replace")[-300:]
         text = done.stdout.decode(errors="replace")
-        facts = [{key: record[key] for key in ("name", "file", "line", "lines", "key")} for record in census.read_module(text, source)]
+        facts = [{key: record[key] for key in ("name", "file", "line", "lines", "key", "body")} for record in census.read_module(text, source)]
         lifted, refused = lift.lift_unit(text, index)
         wrong = [lift.lift_unit(text, index, which)[0] for which in range(DEFECT_ROUNDS)]
         return index, source, facts, lifted, wrong, None
@@ -913,9 +934,11 @@ def tested():
                       + os.environ.get("LANE_COMMIT", ""))
 
     def row_key(mark):
-        return digest_of(stamp + "".join(fact_of[m]["key"] if m in fact_of else by_mark[m]["text"] for m in closure([mark])))[:32]
+        # the bodies of it and everything it calls (names taken out), in a fixed order
+        return digest_of(stamp + "".join(fact_of[m]["body"] if m in fact_of else by_mark[m]["text"] for m in closure([mark])))[:32]
 
-    mine = sorted((mark for mark in kept if int(fact_of[mark]["key"][:8], 16) % parts == part), key=lambda mark: (fact_of[mark]["key"], mark[1]))
+    # parted by body, so one body's functions meet in one part and are run once
+    mine = sorted((mark for mark in kept if int(fact_of[mark]["body"][:8], 16) % parts == part), key=lambda mark: (fact_of[mark]["body"], mark[1]))
     known = {}
     if os.path.exists(kept_path):
         for line in open(kept_path, encoding="utf-8"):
@@ -935,9 +958,32 @@ def tested():
                         known[cells[0]] = cells + [""] * (13 - len(cells))
     stored = set(known)
     keys = {mark: row_key(mark) for mark in mine}
-    rows = {mark: known[keys[mark]] for mark in mine if keys[mark] in known}
-    todo = [mark for mark in mine if mark not in rows]
-    print(f"part {part} of {parts}: {len(mine)} lifted functions, {len(rows)} kept from an earlier run, {len(todo)} to run", flush=True)
+    import kstore
+    for mark in mine:
+        if keys[mark] not in known:
+            kept_row = kstore.get("modelled", keys[mark])
+            if kept_row:
+                cells = kept_row.decode("utf-8").rstrip(NL).split(TAB)
+                known[cells[0]] = cells + [""] * (13 - len(cells))
+
+    def own(cells, mark):
+        """A row answered for a key, said of this function: the key covers the bodies of it and
+        everything it calls, so another function with the same bodies has the same answer."""
+        return [cells[0], fact_of[mark]["key"][:32], mark[1], str(fact_of[mark]["lines"])] + cells[4:]
+
+    rows = {mark: own(known[keys[mark]], mark) for mark in mine if keys[mark] in known}
+    # one function a key is run; the others with the same bodies take its row
+    first_of, todo, twins = {}, [], []
+    for mark in mine:
+        if mark in rows:
+            continue
+        if keys[mark] in first_of:
+            twins.append(mark)
+        else:
+            first_of[keys[mark]] = mark
+            todo.append(mark)
+    print(f"part {part} of {parts}: {len(mine)} lifted functions, {len(rows)} kept from an earlier run, {len(todo)} to run, "
+          f"{len(twins)} with the same bodies as one of those", flush=True)
 
     # the direct step, a few lists at once; no list holds a name twice, since it names its files by name
     lists = []
@@ -1004,6 +1050,9 @@ def tested():
         return [keys[mark], fact_of[mark]["key"][:32], mark[1], str(fact_of[mark]["lines"]), verdict] + cells + [prints.get(mark, "")]
 
     def save():
+        for mark in twins:
+            if first_of[keys[mark]] in rows and mark not in rows:
+                rows[mark] = own(rows[first_of[keys[mark]]], mark)
         with open(kept_path, "w", encoding="utf-8", newline=NL) as handle:
             for mark in mine:
                 if mark in rows:
@@ -1020,6 +1069,7 @@ def tested():
                 with open(os.path.join(folder, rows[mark][0] + ".tsv"), "w", encoding="utf-8", newline=NL) as handle:
                     handle.write(TAB.join(rows[mark]) + NL)
                 stored.add(rows[mark][0])
+                kstore.put("modelled", rows[mark][0], (TAB.join(rows[mark]) + NL).encode("utf-8"))
                 fresh += 1
         if fresh and os.environ.get("ROWS_PUSH"):
             done = subprocess.run(os.environ["ROWS_PUSH"], shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

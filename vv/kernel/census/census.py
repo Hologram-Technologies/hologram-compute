@@ -788,6 +788,9 @@ def read_module(text, unit):
             "line": first,
             "lines": (max(last, first) - first + 1) if first else 0,
             "key": digest(text.encode()),
+            # the body alone: the same text with the function's own name taken out of its head,
+            # so one body compiled under two names has one body key (the key above keeps names)
+            "body": digest(re.sub(r"@(?:\"[^\"]*\"|[\w.$-]+)\(", "@_(", normal(head), count=1).encode() + text[len(normal(head)):].encode()),
             "causes": sorted(causes),
             "callees": sorted(callees),
             "constant": reads_constant,
