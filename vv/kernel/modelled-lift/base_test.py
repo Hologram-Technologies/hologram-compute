@@ -4,9 +4,9 @@
     base_test.py
 
 Each case gives memory, a machine record and an argument, and the outcome the description of
-the kernel routine says: kfree of nothing returns; kfree of a live allocation returns and its
-bytes stop being live; kfree of something already freed, or not the start of an allocation, is
-a fault; mutex_lock of a free lock takes it for the current task; of a held lock, would block;
+the kernel routine says: kfree of nothing returns; kfree of a live allocation returns and it
+stops being live; kfree of something freed is a double free, of what is not an allocation's
+start a fault; kmalloc makes a range live, kzalloc zeroes it; mutex_lock of a free lock takes it for the current task; of a held lock, would block;
 of a lock outside live memory, a fault. Then the same cases against a planted defect (a lock
 that is always taken) must not all hold. Hand-written cases from the described behaviour: no
 kernel run, nothing recorded in a kernel.
@@ -23,16 +23,18 @@ NL = chr(10)
 TASK = 0xffff888000123400
 
 
-def record(starts, live, current=TASK):
-    return ("Machine.record", starts, live, current)
+def ranges(*pairs):
+    built = ("Ranges.empty",)
+    for start, length in reversed(pairs):
+        built = ("Ranges.more", start, length, built)
+    return built
 
 
-def live_bytes(*ranges):
-    marks = {}
-    for start, length in ranges:
-        for at in range(length):
-            marks[start + at] = 1
-    return marks
+STACK_LOW, STACK_HIGH, NEXT = 0x7000, 0x8000, 0x10000
+
+
+def record(live, freed=(), globals_=(), current=TASK):
+    return ("Machine.record", ranges(*live), ranges(*freed), ranges(*globals_), STACK_LOW, STACK_HIGH, NEXT, current)
 
 
 def word(value):
@@ -44,35 +46,57 @@ def placed(address, value):
 
 
 def outcome(answer):
+    if isinstance(answer, tuple) and answer[0] == "Step.fault":
+        return "Step.fault " + answer[1][0].split(".")[-1]
     return answer[0] if isinstance(answer, tuple) else answer
 
 
+def holds_range(rng, start):
+    while rng[0] == "Ranges.more":
+        if rng[1] == start:
+            return rng[2]
+        rng = rng[3]
+    return None
+
+
 def cases():
-    block = 0x1000
-    lock = 0x2000
-    starts = {block: 64}
-    live = live_bytes((block, 64), (lock, 8))
-    memory = {**placed(lock, 0)}
-    held = {**placed(lock, 0xffff888000999900)}
+    block, heap_lock, static_lock, stack_lock = 0x1000, 0x2000, 0x3000, 0x7f00
+    live = [(block, 64), (heap_lock, 8)]
+    statics = [(static_lock, 32)]
+    free = {**placed(heap_lock, 0), **placed(static_lock, 0), **placed(stack_lock, 0)}
+    held = {**placed(heap_lock, 0xffff888000999900)}
+    mine = {**placed(heap_lock, TASK)}
+    kept = lambda answer: answer[1] == {} and answer[2] == record([])
     return [
-        ("kfree of nothing returns", "base_kfree", memory, record(starts, live), 0, "Step.returned", None),
-        ("kfree of a small error value returns", "base_kfree", memory, record(starts, live), 16, "Step.returned", None),
-        ("kfree of a live allocation returns, and its bytes stop being live", "base_kfree", memory, record(starts, live), block, "Step.returned",
-         lambda answer: answer[2][2].get(block) == 0 and answer[2][2].get(block + 63) == 0 and answer[2][1].get(block) == 0),
-        ("kfree of a freed allocation is a fault", "base_kfree", memory, record({block: 0}, live), block, "Step.fault", None),
-        ("kfree of what is not an allocation's start is a fault", "base_kfree", memory, record(starts, live), block + 8, "Step.fault", None),
-        ("mutex_lock of a free lock takes it for the current task", "base_mutex_lock", memory, record(starts, live), lock, "Step.returned",
-         lambda answer: all(answer[1].get(lock + at) == byte for at, byte in word(TASK).items())),
-        ("mutex_lock of a held lock would block", "base_mutex_lock", held, record(starts, live), lock, "Step.blocked", None),
-        ("mutex_lock of a lock outside live memory is a fault", "base_mutex_lock", memory, record(starts, live_bytes((block, 64))), lock, "Step.fault", None),
+        ("kfree of nothing returns", "base_kfree", [{}, record(live), 0], "Step.returned", None),
+        ("kfree of the small error value 16 returns", "base_kfree", [{}, record(live), 16], "Step.returned", None),
+        ("kfree of a live allocation returns; it is no longer live, and is recorded freed", "base_kfree", [{}, record(live), block], "Step.returned",
+         lambda answer: holds_range(answer[2][1], block) is None and holds_range(answer[2][2], block) == 64),
+        ("kfree of a freed allocation is a fault: double free", "base_kfree", [{}, record([(heap_lock, 8)], [(block, 64)]), block], "Step.fault double_free", None),
+        ("kfree of what is not an allocation's start is a fault: not a start", "base_kfree", [{}, record(live), block + 8], "Step.fault not_a_start", None),
+        ("kmalloc of 24 bytes returns the next address and makes it live; memory unchanged", "base_kmalloc", [{}, record([]), 24, 0], "Step.returned",
+         lambda answer: answer[3] == NEXT and holds_range(answer[2][1], NEXT) == 24 and answer[2][6] == NEXT + 24 and answer[1] == {}),
+        ("kmalloc of 0 bytes returns 16 and changes nothing", "base_kmalloc", [{}, record([]), 0, 0], "Step.returned", lambda answer: answer[3] == 16 and kept(answer)),
+        ("kmalloc beyond the largest size returns 0 and changes nothing", "base_kmalloc", [{}, record([]), 1 << 23, 0], "Step.returned", lambda answer: answer[3] == 0 and kept(answer)),
+        ("kzalloc of 8 bytes zeroes them", "base_kzalloc", [{**placed(NEXT, 0x1111111111111111)}, record([]), 8, 0], "Step.returned",
+         lambda answer: all(answer[1].get(NEXT + at) == 0 for at in range(8))),
+        ("mutex_lock of a free lock in a live allocation takes it", "base_mutex_lock", [free, record(live), heap_lock], "Step.returned",
+         lambda answer: all(answer[1].get(heap_lock + at) == byte for at, byte in word(TASK).items())),
+        ("mutex_lock of a free static lock (a named global) takes it", "base_mutex_lock", [free, record(live, (), statics), static_lock], "Step.returned", None),
+        ("mutex_lock of a free lock on the stack takes it", "base_mutex_lock", [free, record(live), stack_lock], "Step.returned", None),
+        ("mutex_lock of a held lock would block, and carries nothing", "base_mutex_lock", [held, record(live), heap_lock], "Step.blocked", None),
+        ("mutex_lock of a lock outside every region is a fault: outside", "base_mutex_lock", [free, record([(block, 64)]), heap_lock], "Step.fault outside", None),
+        ("mutex_unlock by the owner releases the lock", "base_mutex_unlock", [mine, record(live), heap_lock], "Step.returned",
+         lambda answer: all(answer[1].get(heap_lock + at) == 0 for at in range(8))),
+        ("mutex_unlock by another task is a fault: not the owner", "base_mutex_unlock", [held, record(live), heap_lock], "Step.fault not_owner", None),
     ]
 
 
 def run_all(text):
     machine = evaluate.Machine(evaluate.read_definitions(text))
     results = []
-    for said, name, memory, state, argument, wanted, check in cases():
-        answer = machine.call(name, [memory, state, argument])
+    for said, name, arguments, wanted, check in cases():
+        answer = machine.call(name, arguments)
         holds = outcome(answer) == wanted and (check is None or check(answer))
         results.append((said, holds, outcome(answer)))
     return results
@@ -85,7 +109,7 @@ def main():
     for said, holds, got in results:
         print(f"| {said} | {got} | {'yes' if holds else 'NO'} |")
     # planted defect: a lock that is always taken, never "would block"
-    wrong = text.replace("else (ctor Step.blocked memory machine)))", "else (match (store64 memory lock (bCurrent machine)) | Option.none => (ctor Step.fault) | Option.some taken => (ctor Step.returned taken machine (0 : UInt64)))))")
+    wrong = text.replace("          else (ctor Step.blocked)))", "          else (ctor Step.returned memory machine (0 : UInt64))))")
     assert wrong != text
     caught = [said for said, holds, _ in run_all(wrong) if not holds]
     print(NL + "Planted defect (a held lock taken anyway): " + (f"caught by: {caught[0]}." if caught else "NOT CAUGHT."))
