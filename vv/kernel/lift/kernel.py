@@ -765,6 +765,9 @@ def tested(tree, out, size, limit, shard=0, of=1):
     print(f"- {reused} of the {len(order)} bodies kept their row from an earlier run (same model text, same lifter, same LexLean) and were not run again."
           + f" {sum(1 for r in agree if r.get('inputs') == 'every')} of those that agree were compared on every input their numbers can take, not a sample."
           + (f" **{unreached} were not reached in the time allowed and read `not run`: the next run takes them up.**" if unreached else "") + NL)
+    print(f"- Reuse by κ in this part: {reused} of {len(order)} bodies from settled rows ({100 * reused // max(1, len(order))}%); "
+          f"{len(taken) - len(order)} functions took a row of another name's same body; "
+          f"memo reads {kstore.READS['hit']} found, {kstore.READS['miss']} not there." + NL)
 
     def ranked(title, values):
         counts = {}

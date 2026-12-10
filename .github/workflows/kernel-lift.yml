@@ -907,6 +907,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/kappa"
           KAPPA_ROOT="$RUNNER_TEMP/kappa" sh repo/vv/kernel/lift/kappa.sh setup repo
       # The one build of B, by its key, checked by its κ before anything reads it.
+      - run: date +%s > /tmp/t-restore
       - uses: actions/cache/restore@v4
         with:
           path: built
@@ -921,6 +922,7 @@ jobs:
           mv built linux
           sh repo/vv/kernel/lift/tree.sh join linux
           echo "tree restored and checked: $(( $(date +%s) - start )) s"
+          date +%s > /tmp/t-lane
       - uses: actions/cache/restore@v4
         with:
           path: tested/rows
@@ -958,6 +960,7 @@ jobs:
           # A line a function, names and verdicts only, to the log: which function stood where.
           cut -f2,3,5,6,7,8,17 tested/tested.tsv | head -3000
           grep -v "lifted" tested/survey.tsv | cut -f2,3,5,6 | head -1500
+          date +%s > /tmp/t-save
           exit "$status"
       # Verdicts for the results branch: names, addresses and verdicts only (one day).
       - uses: actions/upload-artifact@v4
@@ -983,6 +986,13 @@ jobs:
         with:
           path: /tmp/kernel-certified
           key: kernel-certified-part-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+      # Where this part's time went: restoring B, the lane (survey, LexLean, side by side), saving.
+      - name: This part's time
+        if: always()
+        run: |
+          now=$(date +%s); r=$(cat /tmp/t-restore 2>/dev/null || echo $now); l=$(cat /tmp/t-lane 2>/dev/null || echo $now); v=$(cat /tmp/t-save 2>/dev/null || echo $now)
+          line="part ${{ matrix.shard }}: restore $((l - r)) s, lane $((v - l)) s, save $((now - v)) s"
+          echo "$line"; echo "- $line" >> "$GITHUB_STEP_SUMMARY"
 
   # Every part's certified files as one folder in the κ store's layout, saved to GitHub's cache as
   # kernel-certified-files-b-b2-<run> at /tmp/kernel-certified: a reader restores by the prefix

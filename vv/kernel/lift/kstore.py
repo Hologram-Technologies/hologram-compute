@@ -54,11 +54,16 @@ def step(name, tool, inputs):
     return of_bytes(text.encode())
 
 
+# Memo reads this process made: found, and asked for but not there.
+READS = {"hit": 0, "miss": 0}
+
+
 def look(work, role="result"):
     """The stored output `role` of the step keyed `work`, as bytes; None if not done."""
     if not ON or not work:
         return None
     said = _run("recall", ROOT, work)
+    READS["hit" if said else "miss"] += 1
     if not said:
         return None
     found = json.loads(said).get("outputs", {}).get(role)
