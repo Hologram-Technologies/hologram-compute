@@ -168,6 +168,153 @@ def kit_certified(spec, tree, work):
     return taken, rows
 
 
+DRIVER = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+extern uint64_t original(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+static const int watch_arg[] = {@ARGS@}, watch_size[] = {@SIZES@};
+static unsigned char buffer[@COUNT@ + 1][4096] __attribute__((aligned(64)));
+static int hexval(int c) { return c <= '9' ? c - '0' : (c | 32) - 'a' + 10; }
+int main(void) {
+    static char line[1 << 16];
+    while (fgets(line, sizeof line, stdin)) {
+        uint64_t r[6];
+        char *at = line;
+        for (int i = 0; i < 6; i++) r[i] = strtoull(at, &at, 16);
+        for (int w = 0; w < @COUNT@; w++) {
+            while (*at == ' ') at++;
+            memset(buffer[w], 0, sizeof buffer[w]);
+            for (int b = 0; b < watch_size[w] && at[0] != '-' && at[0] > ' ' && at[1] > ' '; b++, at += 2)
+                buffer[w][b] = (unsigned char)(hexval(at[0]) * 16 + hexval(at[1]));
+            while (*at > ' ') at++;
+            r[watch_arg[w]] = (uint64_t)(uintptr_t)buffer[w];
+        }
+        uint64_t back = original(r[0], r[1], r[2], r[3], r[4], r[5]);
+        printf("%llx", (unsigned long long)back);
+        for (int w = 0; w < @COUNT@; w++) {
+            putchar(' ');
+            for (int b = 0; b < watch_size[w]; b++) printf("%02x", buffer[w][b]);
+        }
+        putchar('\n');
+    }
+    return 0;
+}
+"""
+
+
+def replay_build(tree, source, symbol, shape_, out):
+    """The kernel's own code for one function, compiled for this machine as a program that
+    reads a call's registers and watched memory and prints what the function answers: a
+    replay of the original on any inputs. Stays in the run's cache, like every kernel build.
+    Returns the program's path, or a cause."""
+    folder, base = os.path.dirname(source), os.path.splitext(os.path.basename(source))[0]
+    command = os.path.join(tree, folder, "." + base + ".o.cmd")
+    if not os.path.isfile(command):
+        return None, "no build command for " + source
+    with open(command, encoding="utf-8") as handle:
+        saved = handle.readline().split(":=", 1)[1].strip()
+    done = subprocess.run(kernel.as_text_command(saved), shell=True, cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if done.returncode != 0:
+        return None, source + " did not compile to intermediate code"
+    try:
+        module = lift.Module(done.stdout.decode(errors="replace"))
+        alone = lift.alone(module, lift.Function(module, symbol))
+    except Exception as why:  # a function the reader of intermediate code cannot take apart
+        return None, "not taken apart: " + str(why)[:120]
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, symbol + ".ll"), "w", encoding="utf-8", newline=NL) as handle:
+        handle.write(alone)
+    watched = shape_["watched"]
+    driver = (DRIVER.replace("@ARGS@", ", ".join(str(a) for a, _ in watched) or "0")
+              .replace("@SIZES@", ", ".join(str(s) for _, s in watched) or "0").replace("@COUNT@", str(len(watched))))
+    with open(os.path.join(out, symbol + "-driver.c"), "w", encoding="utf-8", newline=NL) as handle:
+        handle.write(driver)
+    program = os.path.join(out, symbol)
+    built = subprocess.run(["clang", "-O1", "-static", "-w", "-o", program, symbol + "-driver.c", symbol + ".ll"],
+                           cwd=out, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if built.returncode != 0:
+        return None, "the replay did not build: " + built.stdout.strip().splitlines()[-1][:160] if built.stdout.strip() else "the replay did not build"
+    return program, None
+
+
+def split_calls(runs, top):
+    """The runs as recorded, and the same with only calls from outside the batch: a call one
+    function of the batch makes to another is the original's own business (the model may
+    compute the same inline), so it is counted and set apart, not compared."""
+    os.makedirs(top, exist_ok=True)
+    nested = {}
+    for name in os.listdir(runs):
+        source = os.path.join(runs, name)
+        if not os.path.isfile(source):
+            continue
+        if not name.endswith(".calls"):
+            shutil.copy(source, os.path.join(top, name))
+            continue
+        kept, inner = [], 0
+        with open(source, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                words = line.split()
+                if words and re.fullmatch(r"d\d+", words[-1]):
+                    if words[-1] != "d0":
+                        inner += 1
+                        continue
+                    words = words[:-1]
+                kept.append(" ".join(words) + NL)
+        with open(os.path.join(top, name), "w", encoding="utf-8", newline=NL) as handle:
+            handle.writelines(kept)
+        nested[name[:-len(".calls")]] = inner
+    return nested
+
+
+def replayed(program, calls, shape_, entry):
+    """Each recorded call of one entry put to the original's own code: (asked, agreeing,
+    first differing call). A call is its six registers and watched memory before; what is
+    compared is the result (cut to its width) and the watched memory after."""
+    lines, expect = [], []
+    for words in calls:
+        at = next(i for i, w in enumerate(words) if w == "e%d" % entry)
+        registers = words[at + 1].split(",")
+        pairs = words[at + 2:at + 2 + len(shape_["watched"])]
+        lines.append(" ".join(registers) + "".join(" " + (p.split(">")[0] or "-") for p in pairs))
+        back = words[at - 1]
+        width = shape_["result"]
+        expect.append(("-" if width == 0 or back == "-" else "%x" % (int(back, 16) & ((1 << width) - 1)),
+                       [p.split(">")[1] if ">" in p else "-" for p in pairs]))
+    if not lines:
+        return 0, 0, None
+    done = subprocess.run([program], input=NL.join(lines) + NL, stdout=subprocess.PIPE, text=True, timeout=600)
+    got = done.stdout.splitlines()
+    agree, first = 0, None
+    for n, (want, line) in enumerate(zip(expect, got)):
+        words = line.split()
+        width = shape_["result"]
+        back = "-" if width == 0 else "%x" % (int(words[0], 16) & ((1 << width) - 1))
+        memory = words[1:]
+        same = (want[0] == "-" or back == want[0]) and all(w == "-" or w == m for w, m in zip(want[1], memory))
+        if same:
+            agree += 1
+        elif first is None:
+            first = n
+    if len(got) < len(expect) and first is None:
+        first = len(got)
+    return len(expect), agree, first
+
+
+def other_changes(ours, theirs, batch, objects=()):
+    """Functions of the relinked kernel whose length is not the shipped kernel's, leaving out
+    what the relink itself explains: assembler-local labels (.L...), the batch's own functions
+    and their padding prefixes (__pfx_), and symbols of the linked-in objects."""
+    inside = set()
+    for path in objects:
+        if path and os.path.isfile(path):
+            inside |= {line.split()[-1] for line in kernel.sh(["llvm-nm", path]).splitlines() if line.split()}
+    names = set(ours) | set(theirs)
+    return sorted(n for n in names if ours.get(n) != theirs.get(n) and not n.startswith(".L")
+                  and n not in batch and n[len("__pfx_"):] not in batch and n not in inside)
+
+
 def whole_files(b, tree):
     """A batch that names whole files: every function written out in each, in order."""
     found = []
@@ -402,7 +549,7 @@ def translated(b, name, tree, work):
         if label == "model":
             ours = {n: sorted(size for _, size, _ in w) for n, w in shipped.items()}
             theirs = {n: sorted(size for _, size, _ in w) for n, w in now.items()}
-            changed.extend(sorted(n for n in set(ours) | set(theirs) if ours.get(n) != theirs.get(n)))
+            changed.extend(other_changes(ours, theirs, {e["symbol"] for e in entries}, [chosen[0]] if chosen else []))
         return len(warned)
 
     try:
@@ -422,6 +569,12 @@ def translated(b, name, tree, work):
             handle.write(pristine_makefile)
     symbols = [entry["symbol"] for entry in entries]
     shapes = {entry["symbol"]: entry["shape"] for entry in entries}
+    # The original's own code as a program of this machine, for calls whose inputs the original
+    # run never saw (randomness in the guest may part the runs): built after the source is restored.
+    for symbol in symbols:
+        program, why = replay_build(tree, rows[symbol]["source"], symbol, shapes[symbol], os.path.join(work, "unit-out", "replay"))
+        rows[symbol]["replay"] = "built" if program else why
+        print(f"{symbol}: replay of the original: {rows[symbol]['replay']}", flush=True)
     watches = [f"{at}:{param}:{size}" for at, symbol in enumerate(symbols) for param, size in shapes[symbol]["watched"]]
     watches += [f"{at}:0:0" for at, symbol in enumerate(symbols) if not shapes[symbol]["watched"]]
     described = {"name": name, "source": ", ".join(sorted(sources)), "module": "vmlinux", "entries": symbols,
@@ -701,7 +854,7 @@ def batch(queue, name, tree, work, register):
                     # function whose length is not the shipped kernel's, or that came or went.
                     ours = {n: sorted(size for _, size, _ in w) for n, w in shipped.items()}
                     theirs = {n: sorted(size for _, size, _ in w) for n, w in now.items()}
-                    moved = sorted(n for n in set(ours) | set(theirs) if ours.get(n) != theirs.get(n))
+                    moved = other_changes(ours, theirs, {symbol for _, symbol in good}, set(chosen.values()))
                     built_other["changed"] = moved
                     print("functions whose length differs from the shipped kernel's: %d: %s" % (len(moved), " ".join(moved[:40])))
                 return len(warned)
@@ -724,6 +877,12 @@ def batch(queue, name, tree, work, register):
         with open(home_makefile, "w", encoding="utf-8", newline=NL) as handle:
             handle.write(pristine_makefile)
     entries = built.get("entries", [])
+    # The original's own code as a program of this machine, for calls whose inputs the original
+    # run never saw (randomness in the guest may part the runs): built after the source is restored.
+    for symbol in entries:
+        program, why = replay_build(tree, rows[symbol]["source"], symbol, shapes[symbol], os.path.join(work, "unit-out", "replay"))
+        rows[symbol]["replay"] = "built" if program else why
+        print(f"{symbol}: replay of the original: {rows[symbol]['replay']}", flush=True)
     watches = [f"{at}:{param}:{size}" for at, symbol in enumerate(entries) for param, size in shapes[symbol]["watched"]]
     # The harness writes which entry a call was, and its numbers, only for an entry with
     # something watched: one that reads no memory is given a watch of no bytes.
@@ -842,8 +1001,62 @@ def verdict(work, runs):
           + ("the same." if same else "not the same. Addresses in the kernel moved; the calls below are compared by value."))
     print("- The original below is the kernel's own code for each function, compiled from the same source but kept out of "
           "its callers, so that it is called exactly where the model's is. The shipped kernel folds some calls into their callers." + NL)
+    # Calls one function of the batch made to another are set apart before anything is compared.
+    top = runs.rstrip("/\\") + "-top"
+    nested = split_calls(runs, top)
+    print("- Calls made from inside another function of the batch, set apart and not compared (the model may "
+          "compute them inline): " + ", ".join(f"{leg} {count}" for leg, count in sorted(nested.items())) + "." + NL)
+    runs = top
     sys.stdout.flush()
     kernel.lockstep(work, runs)
+    print()
+    # Where the original and the model were asked different things (randomness in the guest
+    # parts the runs), each recorded call is put to the original's own code, compiled for this
+    # machine, and its answer compared. The replay is first held to the original run's own calls.
+    def leg_calls(leg, entry):
+        path = os.path.join(runs, leg + ".calls")
+        if not os.path.isfile(path):
+            return []
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return [line.split() for line in handle if " e%d " % entry in line + " "]
+    for entry, symbol in enumerate(b["entries"]):
+        program = os.path.join(work, "unit-out", "replay", symbol)
+        row_path = os.path.join(work, "rows", "row-" + symbol + ".json")
+        with open(row_path, encoding="utf-8") as handle:
+            row = json.load(handle)
+        if not os.path.isfile(program):
+            continue
+        shape_ = b["shapes"][symbol]
+        held = replayed(program, leg_calls("original", entry), shape_, entry)
+        row["replay_of_original"] = "%d of %d of the original run's calls answered alike" % (held[1], held[0])
+        if not row.get("lockstep", "").startswith("DIFFERS") and symbol != b.get("defect"):
+            pass
+        elif held[0] and held[1] == held[0]:
+            asked, agree, first = replayed(program, leg_calls("model", entry), shape_, entry)
+            row["replay_of_model"] = "%d of %d agree" % (agree, asked)
+            if row.get("lockstep", "").startswith("DIFFERS"):
+                row["lockstep_as_run"] = row["lockstep"]
+                if asked and agree == asked:
+                    row["lockstep"] = ("%d calls agree, each put to the original's own code (the runs were asked different "
+                                       "things: %s)" % (asked, row["lockstep_as_run"]))
+                else:
+                    row["lockstep"] = "DIFFERS on the original's own code at call %s of %d (%s)" % (first, asked, row["lockstep_as_run"])
+            if symbol == b.get("defect"):
+                d_asked, d_agree, _ = replayed(program, leg_calls("defect", entry), shape_, entry)
+                row["defect_as_run"] = row.get("defect_in_kernel")
+                stopped = str(row["defect_as_run"]).startswith("caught: the exercise did not finish")
+                row["defect_in_kernel"] = ("caught: %d of %d calls differ from the original's own code" % (d_asked - d_agree, d_asked)
+                                           + ("; the defect's kernel also did not finish the exercise" if stopped else "")
+                                           if d_asked > d_agree else
+                                           "caught: the exercise did not finish (its %d recorded calls agree with the original's own code)" % d_asked
+                                           if stopped else "NOT caught: its %d calls agree with the original's own code" % d_asked)
+        else:
+            row["replay"] = "the replay does not answer as the original run did: " + row["replay_of_original"]
+        print(f"- `{symbol}` replayed: original run {row['replay_of_original']}"
+              + (f"; model {row['replay_of_model']}" if "replay_of_model" in row else "")
+              + (f"; planted defect {row['defect_in_kernel']}" if symbol == b.get("defect") else "") + ".")
+        with open(row_path, "w", encoding="utf-8") as handle:
+            json.dump(row, handle, indent=1)
     print()
 
     # What this job asserts. Every line of a record is a call that was read, the shipped

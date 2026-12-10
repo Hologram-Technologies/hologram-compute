@@ -54,6 +54,9 @@ pub struct UnitCall {
     /// The memory watched for this entry: where it is, what it held when the call was
     /// entered, and what it held when the call returned (empty where it was not mapped).
     pub watched: Vec<(u64, Vec<u8>, Vec<u8>)>,
+    /// How many calls of the probe's entry points were open when this one was entered: 0
+    /// for a call from outside them, more for a call one of them made.
+    pub depth: usize,
 }
 
 /// Memory to record with each call of one entry point: which entry (counted from 0), which
@@ -277,6 +280,7 @@ impl Cpu {
                         watched.push((address, self.probe_read(address, watch.size).unwrap_or_default(), Vec::new()));
                     }
                 }
+                let depth = p.open.len();
                 p.open.push((p.calls.len(), ret, rsp));
                 p.calls.push(UnitCall {
                     entry: rip,
@@ -290,6 +294,7 @@ impl Cpu {
                     index,
                     registers,
                     watched,
+                    depth,
                 });
             }
         }

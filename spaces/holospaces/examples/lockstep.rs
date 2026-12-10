@@ -341,6 +341,8 @@ fn main() {
             for (_, before, after) in &c.watched {
                 let _ = write!(calls, " {}>{}", hexed(before), hexed(after));
             }
+            // How deep: d0 for a call from outside the entries, more for one an entry made.
+            let _ = write!(calls, " d{}", c.depth);
         }
         calls.push('\n');
     }
