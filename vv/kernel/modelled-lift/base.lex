@@ -13,7 +13,7 @@ inductive{
   type_parameters: [],
   parameters: [],
   constructors: [
-    {name: record, fields: [Ranges, Ranges, Ranges, UInt64, UInt64, UInt64, UInt64]}
+    {name: record, fields: [Ranges, Ranges, Ranges, UInt64, UInt64, UInt64]}
   ]
 }
 
@@ -25,7 +25,8 @@ inductive{
     {name: outside, fields: []},
     {name: double_free, fields: []},
     {name: not_a_start, fields: []},
-    {name: not_owner, fields: []}
+    {name: not_owner, fields: []},
+    {name: overlaps, fields: []}
   ]
 }
 
@@ -46,7 +47,7 @@ definition{
   parameters: [machine : Machine],
   result: Ranges,
   body: (match machine
-    | Machine.record live freed globals low high next current => live),
+    | Machine.record live freed globals low high current => live),
   axioms: [Quot.sound, propext]
 }
 
@@ -55,7 +56,7 @@ definition{
   parameters: [machine : Machine],
   result: Ranges,
   body: (match machine
-    | Machine.record live freed globals low high next current => freed),
+    | Machine.record live freed globals low high current => freed),
   axioms: [Quot.sound, propext]
 }
 
@@ -64,7 +65,7 @@ definition{
   parameters: [machine : Machine],
   result: UInt64,
   body: (match machine
-    | Machine.record live freed globals low high next current => current),
+    | Machine.record live freed globals low high current => current),
   axioms: [Quot.sound, propext]
 }
 
@@ -124,11 +125,31 @@ definition{
 }
 
 definition{
+  name: bMeets,
+  parameters: [start : UInt64, length : UInt64, address : UInt64, count : UInt64],
+  result: Bool,
+  body: (if (prim less_than address start : Bool) then (prim less_than (kSub start address) count : Bool)
+    else (prim less_than (kSub address start) length : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bMeetsAny,
+  parameters: [ranges : Ranges, address : UInt64, count : UInt64],
+  result: Bool,
+  body: (match ranges
+    | Ranges.empty => false
+    | Ranges.more start length rest => (if (bMeets start length address count) then true else (bMeetsAny rest address count))),
+  axioms: [Quot.sound, propext],
+  recursive_argument: ranges
+}
+
+definition{
   name: bValid,
   parameters: [machine : Machine, address : UInt64, count : UInt64],
   result: Bool,
   body: (match machine
-    | Machine.record live freed globals low high next current =>
+    | Machine.record live freed globals low high current =>
       (if (bHolds live address count) then true
         else (if (bHolds globals address count) then true
           else (if (prim less_than high low : Bool) then false else (bWithin low (kSub high low) address count))))),
@@ -142,33 +163,30 @@ definition{
   body: (if (prim less_than object (17 : UInt64) : Bool) then (ctor Step.returned memory machine (0 : UInt64))
     else (if (bStarts (bLive machine) object)
       then (match machine
-        | Machine.record live freed globals low high next current =>
+        | Machine.record live freed globals low high current =>
           (ctor Step.returned memory
-            (ctor Machine.record (bWithout live object) (ctor Ranges.more object (bLengthAt live object) (bWithout freed object)) globals low high next current)
+            (ctor Machine.record (bWithout live object) (ctor Ranges.more object (bLengthAt live object) (bWithout freed object)) globals low high current)
             (0 : UInt64)))
       else (if (bStarts (bFreed machine) object) then (ctor Step.fault (ctor Why.double_free)) else (ctor Step.fault (ctor Why.not_a_start))))),
   axioms: [Quot.sound, propext]
 }
 
 definition{
-  name: bRound,
-  parameters: [size : UInt64],
-  result: UInt64,
-  body: (prim bit_and (kAdd size (7 : UInt64)) (18446744073709551608 : UInt64) : UInt64),
-  axioms: [Quot.sound, propext]
-}
-
-definition{
   name: base_kmalloc,
-  parameters: [memory : (Map UInt64 UInt8), machine : Machine, size : UInt64, flags : UInt64],
+  parameters: [memory : (Map UInt64 UInt8), machine : Machine, size : UInt64, flags : UInt64, given : UInt64],
   result: Step,
   body: (if (prim equal size (0 : UInt64) : Bool) then (ctor Step.returned memory machine (16 : UInt64))
     else (if (prim less_than (4194304 : UInt64) size : Bool) then (ctor Step.returned memory machine (0 : UInt64))
-      else (match machine
-        | Machine.record live freed globals low high next current =>
-          (ctor Step.returned memory
-            (ctor Machine.record (ctor Ranges.more next size live) (bWithout freed next) globals low high (kAdd next (bRound size)) current)
-            next)))),
+      else (if (prim equal given (0 : UInt64) : Bool) then (ctor Step.returned memory machine (0 : UInt64))
+        else (match machine
+          | Machine.record live freed globals low high current =>
+            (if (prim less_than (kAdd given size) given : Bool) then (ctor Step.fault (ctor Why.overlaps))
+              else (if (bMeetsAny live given size) then (ctor Step.fault (ctor Why.overlaps))
+                else (if (bMeetsAny globals given size) then (ctor Step.fault (ctor Why.overlaps))
+                  else (if (bMeets low (kSub high low) given size) then (ctor Step.fault (ctor Why.overlaps))
+                    else (ctor Step.returned memory
+                      (ctor Machine.record (ctor Ranges.more given size live) (bWithout freed given) globals low high current)
+                      given))))))))),
   axioms: [Quot.sound, propext]
 }
 
@@ -185,9 +203,9 @@ definition{
 
 definition{
   name: base_kzalloc,
-  parameters: [memory : (Map UInt64 UInt8), machine : Machine, size : UInt64, flags : UInt64],
+  parameters: [memory : (Map UInt64 UInt8), machine : Machine, size : UInt64, flags : UInt64, given : UInt64],
   result: Step,
-  body: (match (base_kmalloc memory machine size flags)
+  body: (match (base_kmalloc memory machine size flags given)
     | Step.returned taken after object => (if (prim less_than object (17 : UInt64) : Bool) then (ctor Step.returned taken after object)
       else (ctor Step.returned (bZero taken object (prim to_nat size : Nat)) after object))
     | Step.blocked => (ctor Step.blocked)

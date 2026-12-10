@@ -34,7 +34,7 @@ STACK_LOW, STACK_HIGH, NEXT = 0x7000, 0x8000, 0x10000
 
 
 def record(live, freed=(), globals_=(), current=TASK):
-    return ("Machine.record", ranges(*live), ranges(*freed), ranges(*globals_), STACK_LOW, STACK_HIGH, NEXT, current)
+    return ("Machine.record", ranges(*live), ranges(*freed), ranges(*globals_), STACK_LOW, STACK_HIGH, current)
 
 
 def word(value):
@@ -74,11 +74,15 @@ def cases():
          lambda answer: holds_range(answer[2][1], block) is None and holds_range(answer[2][2], block) == 64),
         ("kfree of a freed allocation is a fault: double free", "base_kfree", [{}, record([(heap_lock, 8)], [(block, 64)]), block], "Step.fault double_free", None),
         ("kfree of what is not an allocation's start is a fault: not a start", "base_kfree", [{}, record(live), block + 8], "Step.fault not_a_start", None),
-        ("kmalloc of 24 bytes returns the next address and makes it live; memory unchanged", "base_kmalloc", [{}, record([]), 24, 0], "Step.returned",
-         lambda answer: answer[3] == NEXT and holds_range(answer[2][1], NEXT) == 24 and answer[2][6] == NEXT + 24 and answer[1] == {}),
-        ("kmalloc of 0 bytes returns 16 and changes nothing", "base_kmalloc", [{}, record([]), 0, 0], "Step.returned", lambda answer: answer[3] == 16 and kept(answer)),
-        ("kmalloc beyond the largest size returns 0 and changes nothing", "base_kmalloc", [{}, record([]), 1 << 23, 0], "Step.returned", lambda answer: answer[3] == 0 and kept(answer)),
-        ("kzalloc of 8 bytes zeroes them", "base_kzalloc", [{**placed(NEXT, 0x1111111111111111)}, record([]), 8, 0], "Step.returned",
+        ("kmalloc of 24 bytes at a given free address returns it and makes it live; memory unchanged", "base_kmalloc", [{}, record(live), 24, 0, NEXT], "Step.returned",
+         lambda answer: answer[3] == NEXT and holds_range(answer[2][1], NEXT) == 24 and answer[1] == {}),
+        ("kmalloc at an address overlapping a live allocation is a fault: overlaps", "base_kmalloc", [{}, record(live), 24, 0, block + 60], "Step.fault overlaps", None),
+        ("kmalloc at an address overlapping a named global is a fault: overlaps", "base_kmalloc", [{}, record([], (), statics), 64, 0, static_lock - 8], "Step.fault overlaps", None),
+        ("kmalloc at an address overlapping the stack is a fault: overlaps", "base_kmalloc", [{}, record([]), 64, 0, STACK_HIGH - 8], "Step.fault overlaps", None),
+        ("kmalloc that failed (given 0) returns 0 and changes nothing", "base_kmalloc", [{}, record([]), 24, 0, 0], "Step.returned", lambda answer: answer[3] == 0 and kept(answer)),
+        ("kmalloc of 0 bytes returns 16 and changes nothing", "base_kmalloc", [{}, record([]), 0, 0, NEXT], "Step.returned", lambda answer: answer[3] == 16 and kept(answer)),
+        ("kmalloc beyond the largest size returns 0 and changes nothing", "base_kmalloc", [{}, record([]), 1 << 23, 0, NEXT], "Step.returned", lambda answer: answer[3] == 0 and kept(answer)),
+        ("kzalloc of 8 bytes zeroes them", "base_kzalloc", [{**placed(NEXT, 0x1111111111111111)}, record([]), 8, 0, NEXT], "Step.returned",
          lambda answer: all(answer[1].get(NEXT + at) == 0 for at in range(8))),
         ("mutex_lock of a free lock in a live allocation takes it", "base_mutex_lock", [free, record(live), heap_lock], "Step.returned",
          lambda answer: all(answer[1].get(heap_lock + at) == byte for at, byte in word(TASK).items())),
