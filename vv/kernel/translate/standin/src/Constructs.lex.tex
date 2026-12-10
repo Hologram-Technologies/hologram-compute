@@ -1,0 +1,1343 @@
+\begin{lexlean}{Constructs}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{standin.titles@1.0.0}
+\title{Stand-in functions}
+\begin{semanticmodule}
+definition{
+  name: encU8,
+  parameters: [value : (Option UInt8)],
+  result: UInt64,
+  body: (match value
+    | Option.none => (1099511627776 : UInt64)
+    | Option.some x => (match (prim checked_convert x : (Option UInt64))
+      | Option.none => (0 : UInt64)
+      | Option.some w => w)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: encS8,
+  parameters: [value : (Option Int8)],
+  result: UInt64,
+  body: (match value
+    | Option.none => (1099511627776 : UInt64)
+    | Option.some x => (if (prim less_than x (0 : Int8) : Bool)
+      then (match (prim checked_negate x : (Option Int8))
+        | Option.none => (4398046511104 : UInt64)
+        | Option.some n => (match (prim checked_convert n : (Option UInt64))
+          | Option.none => (0 : UInt64)
+          | Option.some w => (prim bit_or w (2199023255552 : UInt64) : UInt64)))
+      else (match (prim checked_convert x : (Option UInt64))
+        | Option.none => (0 : UInt64)
+        | Option.some w => w))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: encU16,
+  parameters: [value : (Option UInt16)],
+  result: UInt64,
+  body: (match value
+    | Option.none => (1099511627776 : UInt64)
+    | Option.some x => (match (prim checked_convert x : (Option UInt64))
+      | Option.none => (0 : UInt64)
+      | Option.some w => w)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: encS16,
+  parameters: [value : (Option Int16)],
+  result: UInt64,
+  body: (match value
+    | Option.none => (1099511627776 : UInt64)
+    | Option.some x => (if (prim less_than x (0 : Int16) : Bool)
+      then (match (prim checked_negate x : (Option Int16))
+        | Option.none => (4398046511104 : UInt64)
+        | Option.some n => (match (prim checked_convert n : (Option UInt64))
+          | Option.none => (0 : UInt64)
+          | Option.some w => (prim bit_or w (2199023255552 : UInt64) : UInt64)))
+      else (match (prim checked_convert x : (Option UInt64))
+        | Option.none => (0 : UInt64)
+        | Option.some w => w))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: encU32,
+  parameters: [value : (Option UInt32)],
+  result: UInt64,
+  body: (match value
+    | Option.none => (1099511627776 : UInt64)
+    | Option.some x => (match (prim checked_convert x : (Option UInt64))
+      | Option.none => (0 : UInt64)
+      | Option.some w => w)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: encS32,
+  parameters: [value : (Option Int32)],
+  result: UInt64,
+  body: (match value
+    | Option.none => (1099511627776 : UInt64)
+    | Option.some x => (if (prim less_than x (0 : Int32) : Bool)
+      then (match (prim checked_negate x : (Option Int32))
+        | Option.none => (4398046511104 : UInt64)
+        | Option.some n => (match (prim checked_convert n : (Option UInt64))
+          | Option.none => (0 : UInt64)
+          | Option.some w => (prim bit_or w (2199023255552 : UInt64) : UInt64)))
+      else (match (prim checked_convert x : (Option UInt64))
+        | Option.none => (0 : UInt64)
+        | Option.some w => w))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: encU64,
+  parameters: [value : (Option UInt64)],
+  result: UInt64,
+  body: (match value
+    | Option.none => (1099511627776 : UInt64)
+    | Option.some x => x),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: encS64,
+  parameters: [value : (Option Int64)],
+  result: UInt64,
+  body: (match value
+    | Option.none => (1099511627776 : UInt64)
+    | Option.some x => (if (prim less_than x (0 : Int64) : Bool)
+      then (match (prim checked_negate x : (Option Int64))
+        | Option.none => (4398046511104 : UInt64)
+        | Option.some n => (match (prim checked_convert n : (Option UInt64))
+          | Option.none => (0 : UInt64)
+          | Option.some w => (prim bit_or w (2199023255552 : UInt64) : UInt64)))
+      else (match (prim checked_convert x : (Option UInt64))
+        | Option.none => (0 : UInt64)
+        | Option.some w => w))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: encB,
+  parameters: [value : Bool],
+  result: UInt64,
+  body: (if value then (1 : UInt64) else (0 : UInt64)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cadd_u8,
+  parameters: [left : UInt8, right : UInt8],
+  result: UInt64,
+  body: (encU8 (prim checked_add left right : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: csubtract_u8,
+  parameters: [left : UInt8, right : UInt8],
+  result: UInt64,
+  body: (encU8 (prim checked_subtract left right : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cmultiply_u8,
+  parameters: [left : UInt8, right : UInt8],
+  result: UInt64,
+  body: (encU8 (prim checked_multiply left right : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cquotient_u8,
+  parameters: [left : UInt8, right : UInt8],
+  result: UInt64,
+  body: (encU8 (prim checked_quotient left right : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bit_and_u8,
+  parameters: [left : UInt8, right : UInt8],
+  result: UInt64,
+  body: (encU8 (ctor Option.some [UInt8] (prim bit_and left right : UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bit_or_u8,
+  parameters: [left : UInt8, right : UInt8],
+  result: UInt64,
+  body: (encU8 (ctor Option.some [UInt8] (prim bit_or left right : UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bit_xor_u8,
+  parameters: [left : UInt8, right : UInt8],
+  result: UInt64,
+  body: (encU8 (ctor Option.some [UInt8] (prim bit_xor left right : UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bit_not_u8,
+  parameters: [value : UInt8],
+  result: UInt64,
+  body: (encU8 (ctor Option.some [UInt8] (prim bit_not value : UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: shift_left_u8,
+  parameters: [value : UInt8, amount : UInt32],
+  result: UInt64,
+  body: (encU8 (prim shift_left value amount : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: shift_right_u8,
+  parameters: [value : UInt8, amount : UInt32],
+  result: UInt64,
+  body: (encU8 (prim shift_right value amount : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: equal_u8,
+  parameters: [left : UInt8, right : UInt8],
+  result: UInt64,
+  body: (encB (prim equal left right : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: less_than_u8,
+  parameters: [left : UInt8, right : UInt8],
+  result: UInt64,
+  body: (encB (prim less_than left right : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cadd_u16,
+  parameters: [left : UInt16, right : UInt16],
+  result: UInt64,
+  body: (encU16 (prim checked_add left right : (Option UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: csubtract_u16,
+  parameters: [left : UInt16, right : UInt16],
+  result: UInt64,
+  body: (encU16 (prim checked_subtract left right : (Option UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cmultiply_u16,
+  parameters: [left : UInt16, right : UInt16],
+  result: UInt64,
+  body: (encU16 (prim checked_multiply left right : (Option UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cquotient_u16,
+  parameters: [left : UInt16, right : UInt16],
+  result: UInt64,
+  body: (encU16 (prim checked_quotient left right : (Option UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bit_and_u16,
+  parameters: [left : UInt16, right : UInt16],
+  result: UInt64,
+  body: (encU16 (ctor Option.some [UInt16] (prim bit_and left right : UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bit_or_u16,
+  parameters: [left : UInt16, right : UInt16],
+  result: UInt64,
+  body: (encU16 (ctor Option.some [UInt16] (prim bit_or left right : UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bit_xor_u16,
+  parameters: [left : UInt16, right : UInt16],
+  result: UInt64,
+  body: (encU16 (ctor Option.some [UInt16] (prim bit_xor left right : UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bit_not_u16,
+  parameters: [value : UInt16],
+  result: UInt64,
+  body: (encU16 (ctor Option.some [UInt16] (prim bit_not value : UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: shift_left_u16,
+  parameters: [value : UInt16, amount : UInt32],
+  result: UInt64,
+  body: (encU16 (prim shift_left value amount : (Option UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: shift_right_u16,
+  parameters: [value : UInt16, amount : UInt32],
+  result: UInt64,
+  body: (encU16 (prim shift_right value amount : (Option UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: equal_u16,
+  parameters: [left : UInt16, right : UInt16],
+  result: UInt64,
+  body: (encB (prim equal left right : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: less_than_u16,
+  parameters: [left : UInt16, right : UInt16],
+  result: UInt64,
+  body: (encB (prim less_than left right : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cadd_u32,
+  parameters: [left : UInt32, right : UInt32],
+  result: UInt64,
+  body: (encU32 (prim checked_add left right : (Option UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: csubtract_u32,
+  parameters: [left : UInt32, right : UInt32],
+  result: UInt64,
+  body: (encU32 (prim checked_subtract left right : (Option UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cmultiply_u32,
+  parameters: [left : UInt32, right : UInt32],
+  result: UInt64,
+  body: (encU32 (prim checked_multiply left right : (Option UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cquotient_u32,
+  parameters: [left : UInt32, right : UInt32],
+  result: UInt64,
+  body: (encU32 (prim checked_quotient left right : (Option UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bit_and_u32,
+  parameters: [left : UInt32, right : UInt32],
+  result: UInt64,
+  body: (encU32 (ctor Option.some [UInt32] (prim bit_and left right : UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bit_or_u32,
+  parameters: [left : UInt32, right : UInt32],
+  result: UInt64,
+  body: (encU32 (ctor Option.some [UInt32] (prim bit_or left right : UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bit_xor_u32,
+  parameters: [left : UInt32, right : UInt32],
+  result: UInt64,
+  body: (encU32 (ctor Option.some [UInt32] (prim bit_xor left right : UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bit_not_u32,
+  parameters: [value : UInt32],
+  result: UInt64,
+  body: (encU32 (ctor Option.some [UInt32] (prim bit_not value : UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: shift_left_u32,
+  parameters: [value : UInt32, amount : UInt32],
+  result: UInt64,
+  body: (encU32 (prim shift_left value amount : (Option UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: shift_right_u32,
+  parameters: [value : UInt32, amount : UInt32],
+  result: UInt64,
+  body: (encU32 (prim shift_right value amount : (Option UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: equal_u32,
+  parameters: [left : UInt32, right : UInt32],
+  result: UInt64,
+  body: (encB (prim equal left right : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: less_than_u32,
+  parameters: [left : UInt32, right : UInt32],
+  result: UInt64,
+  body: (encB (prim less_than left right : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cadd_u64,
+  parameters: [left : UInt64, right : UInt64],
+  result: UInt64,
+  body: (encU64 (prim checked_add left right : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: csubtract_u64,
+  parameters: [left : UInt64, right : UInt64],
+  result: UInt64,
+  body: (encU64 (prim checked_subtract left right : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cmultiply_u64,
+  parameters: [left : UInt64, right : UInt64],
+  result: UInt64,
+  body: (encU64 (prim checked_multiply left right : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cquotient_u64,
+  parameters: [left : UInt64, right : UInt64],
+  result: UInt64,
+  body: (encU64 (prim checked_quotient left right : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bit_and_u64,
+  parameters: [left : UInt64, right : UInt64],
+  result: UInt64,
+  body: (encU64 (ctor Option.some [UInt64] (prim bit_and left right : UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bit_or_u64,
+  parameters: [left : UInt64, right : UInt64],
+  result: UInt64,
+  body: (encU64 (ctor Option.some [UInt64] (prim bit_or left right : UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bit_xor_u64,
+  parameters: [left : UInt64, right : UInt64],
+  result: UInt64,
+  body: (encU64 (ctor Option.some [UInt64] (prim bit_xor left right : UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bit_not_u64,
+  parameters: [value : UInt64],
+  result: UInt64,
+  body: (encU64 (ctor Option.some [UInt64] (prim bit_not value : UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: shift_left_u64,
+  parameters: [value : UInt64, amount : UInt32],
+  result: UInt64,
+  body: (encU64 (prim shift_left value amount : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: shift_right_u64,
+  parameters: [value : UInt64, amount : UInt32],
+  result: UInt64,
+  body: (encU64 (prim shift_right value amount : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: equal_u64,
+  parameters: [left : UInt64, right : UInt64],
+  result: UInt64,
+  body: (encB (prim equal left right : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: less_than_u64,
+  parameters: [left : UInt64, right : UInt64],
+  result: UInt64,
+  body: (encB (prim less_than left right : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cadd_s8,
+  parameters: [left : Int8, right : Int8],
+  result: UInt64,
+  body: (encS8 (prim checked_add left right : (Option Int8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: csubtract_s8,
+  parameters: [left : Int8, right : Int8],
+  result: UInt64,
+  body: (encS8 (prim checked_subtract left right : (Option Int8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cmultiply_s8,
+  parameters: [left : Int8, right : Int8],
+  result: UInt64,
+  body: (encS8 (prim checked_multiply left right : (Option Int8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cnegate_s8,
+  parameters: [value : Int8],
+  result: UInt64,
+  body: (encS8 (prim checked_negate value : (Option Int8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: equal_s8,
+  parameters: [left : Int8, right : Int8],
+  result: UInt64,
+  body: (encB (prim equal left right : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: less_than_s8,
+  parameters: [left : Int8, right : Int8],
+  result: UInt64,
+  body: (encB (prim less_than left right : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cadd_s16,
+  parameters: [left : Int16, right : Int16],
+  result: UInt64,
+  body: (encS16 (prim checked_add left right : (Option Int16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: csubtract_s16,
+  parameters: [left : Int16, right : Int16],
+  result: UInt64,
+  body: (encS16 (prim checked_subtract left right : (Option Int16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cmultiply_s16,
+  parameters: [left : Int16, right : Int16],
+  result: UInt64,
+  body: (encS16 (prim checked_multiply left right : (Option Int16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cnegate_s16,
+  parameters: [value : Int16],
+  result: UInt64,
+  body: (encS16 (prim checked_negate value : (Option Int16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: equal_s16,
+  parameters: [left : Int16, right : Int16],
+  result: UInt64,
+  body: (encB (prim equal left right : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: less_than_s16,
+  parameters: [left : Int16, right : Int16],
+  result: UInt64,
+  body: (encB (prim less_than left right : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cadd_s32,
+  parameters: [left : Int32, right : Int32],
+  result: UInt64,
+  body: (encS32 (prim checked_add left right : (Option Int32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: csubtract_s32,
+  parameters: [left : Int32, right : Int32],
+  result: UInt64,
+  body: (encS32 (prim checked_subtract left right : (Option Int32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cmultiply_s32,
+  parameters: [left : Int32, right : Int32],
+  result: UInt64,
+  body: (encS32 (prim checked_multiply left right : (Option Int32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cnegate_s32,
+  parameters: [value : Int32],
+  result: UInt64,
+  body: (encS32 (prim checked_negate value : (Option Int32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: equal_s32,
+  parameters: [left : Int32, right : Int32],
+  result: UInt64,
+  body: (encB (prim equal left right : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: less_than_s32,
+  parameters: [left : Int32, right : Int32],
+  result: UInt64,
+  body: (encB (prim less_than left right : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cadd_s64,
+  parameters: [left : Int64, right : Int64],
+  result: UInt64,
+  body: (encS64 (prim checked_add left right : (Option Int64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: csubtract_s64,
+  parameters: [left : Int64, right : Int64],
+  result: UInt64,
+  body: (encS64 (prim checked_subtract left right : (Option Int64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cmultiply_s64,
+  parameters: [left : Int64, right : Int64],
+  result: UInt64,
+  body: (encS64 (prim checked_multiply left right : (Option Int64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: cnegate_s64,
+  parameters: [value : Int64],
+  result: UInt64,
+  body: (encS64 (prim checked_negate value : (Option Int64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: equal_s64,
+  parameters: [left : Int64, right : Int64],
+  result: UInt64,
+  body: (encB (prim equal left right : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: less_than_s64,
+  parameters: [left : Int64, right : Int64],
+  result: UInt64,
+  body: (encB (prim less_than left right : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint8_uint8,
+  parameters: [value : UInt8],
+  result: UInt64,
+  body: (encU8 (prim checked_convert value : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint8_uint16,
+  parameters: [value : UInt8],
+  result: UInt64,
+  body: (encU16 (prim checked_convert value : (Option UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint8_uint32,
+  parameters: [value : UInt8],
+  result: UInt64,
+  body: (encU32 (prim checked_convert value : (Option UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint8_uint64,
+  parameters: [value : UInt8],
+  result: UInt64,
+  body: (encU64 (prim checked_convert value : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint8_int8,
+  parameters: [value : UInt8],
+  result: UInt64,
+  body: (encS8 (prim checked_convert value : (Option Int8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint8_int16,
+  parameters: [value : UInt8],
+  result: UInt64,
+  body: (encS16 (prim checked_convert value : (Option Int16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint8_int32,
+  parameters: [value : UInt8],
+  result: UInt64,
+  body: (encS32 (prim checked_convert value : (Option Int32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint8_int64,
+  parameters: [value : UInt8],
+  result: UInt64,
+  body: (encS64 (prim checked_convert value : (Option Int64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint16_uint8,
+  parameters: [value : UInt16],
+  result: UInt64,
+  body: (encU8 (prim checked_convert value : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint16_uint16,
+  parameters: [value : UInt16],
+  result: UInt64,
+  body: (encU16 (prim checked_convert value : (Option UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint16_uint32,
+  parameters: [value : UInt16],
+  result: UInt64,
+  body: (encU32 (prim checked_convert value : (Option UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint16_uint64,
+  parameters: [value : UInt16],
+  result: UInt64,
+  body: (encU64 (prim checked_convert value : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint16_int8,
+  parameters: [value : UInt16],
+  result: UInt64,
+  body: (encS8 (prim checked_convert value : (Option Int8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint16_int16,
+  parameters: [value : UInt16],
+  result: UInt64,
+  body: (encS16 (prim checked_convert value : (Option Int16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint16_int32,
+  parameters: [value : UInt16],
+  result: UInt64,
+  body: (encS32 (prim checked_convert value : (Option Int32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint16_int64,
+  parameters: [value : UInt16],
+  result: UInt64,
+  body: (encS64 (prim checked_convert value : (Option Int64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint32_uint8,
+  parameters: [value : UInt32],
+  result: UInt64,
+  body: (encU8 (prim checked_convert value : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint32_uint16,
+  parameters: [value : UInt32],
+  result: UInt64,
+  body: (encU16 (prim checked_convert value : (Option UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint32_uint32,
+  parameters: [value : UInt32],
+  result: UInt64,
+  body: (encU32 (prim checked_convert value : (Option UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint32_uint64,
+  parameters: [value : UInt32],
+  result: UInt64,
+  body: (encU64 (prim checked_convert value : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint32_int8,
+  parameters: [value : UInt32],
+  result: UInt64,
+  body: (encS8 (prim checked_convert value : (Option Int8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint32_int16,
+  parameters: [value : UInt32],
+  result: UInt64,
+  body: (encS16 (prim checked_convert value : (Option Int16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint32_int32,
+  parameters: [value : UInt32],
+  result: UInt64,
+  body: (encS32 (prim checked_convert value : (Option Int32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint32_int64,
+  parameters: [value : UInt32],
+  result: UInt64,
+  body: (encS64 (prim checked_convert value : (Option Int64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint64_uint8,
+  parameters: [value : UInt64],
+  result: UInt64,
+  body: (encU8 (prim checked_convert value : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint64_uint16,
+  parameters: [value : UInt64],
+  result: UInt64,
+  body: (encU16 (prim checked_convert value : (Option UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint64_uint32,
+  parameters: [value : UInt64],
+  result: UInt64,
+  body: (encU32 (prim checked_convert value : (Option UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint64_uint64,
+  parameters: [value : UInt64],
+  result: UInt64,
+  body: (encU64 (prim checked_convert value : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint64_int8,
+  parameters: [value : UInt64],
+  result: UInt64,
+  body: (encS8 (prim checked_convert value : (Option Int8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint64_int16,
+  parameters: [value : UInt64],
+  result: UInt64,
+  body: (encS16 (prim checked_convert value : (Option Int16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint64_int32,
+  parameters: [value : UInt64],
+  result: UInt64,
+  body: (encS32 (prim checked_convert value : (Option Int32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_uint64_int64,
+  parameters: [value : UInt64],
+  result: UInt64,
+  body: (encS64 (prim checked_convert value : (Option Int64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int8_uint8,
+  parameters: [value : Int8],
+  result: UInt64,
+  body: (encU8 (prim checked_convert value : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int8_uint16,
+  parameters: [value : Int8],
+  result: UInt64,
+  body: (encU16 (prim checked_convert value : (Option UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int8_uint32,
+  parameters: [value : Int8],
+  result: UInt64,
+  body: (encU32 (prim checked_convert value : (Option UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int8_uint64,
+  parameters: [value : Int8],
+  result: UInt64,
+  body: (encU64 (prim checked_convert value : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int8_int8,
+  parameters: [value : Int8],
+  result: UInt64,
+  body: (encS8 (prim checked_convert value : (Option Int8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int8_int16,
+  parameters: [value : Int8],
+  result: UInt64,
+  body: (encS16 (prim checked_convert value : (Option Int16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int8_int32,
+  parameters: [value : Int8],
+  result: UInt64,
+  body: (encS32 (prim checked_convert value : (Option Int32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int8_int64,
+  parameters: [value : Int8],
+  result: UInt64,
+  body: (encS64 (prim checked_convert value : (Option Int64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int16_uint8,
+  parameters: [value : Int16],
+  result: UInt64,
+  body: (encU8 (prim checked_convert value : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int16_uint16,
+  parameters: [value : Int16],
+  result: UInt64,
+  body: (encU16 (prim checked_convert value : (Option UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int16_uint32,
+  parameters: [value : Int16],
+  result: UInt64,
+  body: (encU32 (prim checked_convert value : (Option UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int16_uint64,
+  parameters: [value : Int16],
+  result: UInt64,
+  body: (encU64 (prim checked_convert value : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int16_int8,
+  parameters: [value : Int16],
+  result: UInt64,
+  body: (encS8 (prim checked_convert value : (Option Int8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int16_int16,
+  parameters: [value : Int16],
+  result: UInt64,
+  body: (encS16 (prim checked_convert value : (Option Int16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int16_int32,
+  parameters: [value : Int16],
+  result: UInt64,
+  body: (encS32 (prim checked_convert value : (Option Int32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int16_int64,
+  parameters: [value : Int16],
+  result: UInt64,
+  body: (encS64 (prim checked_convert value : (Option Int64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int32_uint8,
+  parameters: [value : Int32],
+  result: UInt64,
+  body: (encU8 (prim checked_convert value : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int32_uint16,
+  parameters: [value : Int32],
+  result: UInt64,
+  body: (encU16 (prim checked_convert value : (Option UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int32_uint32,
+  parameters: [value : Int32],
+  result: UInt64,
+  body: (encU32 (prim checked_convert value : (Option UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int32_uint64,
+  parameters: [value : Int32],
+  result: UInt64,
+  body: (encU64 (prim checked_convert value : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int32_int8,
+  parameters: [value : Int32],
+  result: UInt64,
+  body: (encS8 (prim checked_convert value : (Option Int8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int32_int16,
+  parameters: [value : Int32],
+  result: UInt64,
+  body: (encS16 (prim checked_convert value : (Option Int16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int32_int32,
+  parameters: [value : Int32],
+  result: UInt64,
+  body: (encS32 (prim checked_convert value : (Option Int32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int32_int64,
+  parameters: [value : Int32],
+  result: UInt64,
+  body: (encS64 (prim checked_convert value : (Option Int64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int64_uint8,
+  parameters: [value : Int64],
+  result: UInt64,
+  body: (encU8 (prim checked_convert value : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int64_uint16,
+  parameters: [value : Int64],
+  result: UInt64,
+  body: (encU16 (prim checked_convert value : (Option UInt16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int64_uint32,
+  parameters: [value : Int64],
+  result: UInt64,
+  body: (encU32 (prim checked_convert value : (Option UInt32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int64_uint64,
+  parameters: [value : Int64],
+  result: UInt64,
+  body: (encU64 (prim checked_convert value : (Option UInt64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int64_int8,
+  parameters: [value : Int64],
+  result: UInt64,
+  body: (encS8 (prim checked_convert value : (Option Int8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int64_int16,
+  parameters: [value : Int64],
+  result: UInt64,
+  body: (encS16 (prim checked_convert value : (Option Int16))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int64_int32,
+  parameters: [value : Int64],
+  result: UInt64,
+  body: (encS32 (prim checked_convert value : (Option Int32))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: convert_int64_int64,
+  parameters: [value : Int64],
+  result: UInt64,
+  body: (encS64 (prim checked_convert value : (Option Int64))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: choose,
+  parameters: [left : UInt32, right : UInt32],
+  result: UInt64,
+  body: (if (prim less_than left right : Bool) then (encU32 (ctor Option.some [UInt32] left)) else (if (prim equal left right : Bool) then (7 : UInt64) else (encU32 (ctor Option.some [UInt32] right)))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: named_twice,
+  parameters: [left : UInt16, right : UInt16],
+  result: UInt64,
+  body: (let both : UInt16 := (prim bit_xor left right : UInt16); (let again : UInt16 := (prim bit_and both left : UInt16); (encU16 (ctor Option.some [UInt16] (prim bit_or again both : UInt16))))),
+  axioms: [Quot.sound, propext]
+}
+
+inductive{
+  name: Shape,
+  type_parameters: [],
+  parameters: [],
+  constructors: [
+    {name: point, fields: []},
+    {name: line, fields: [UInt32]},
+    {name: box, fields: [UInt32, UInt32]}
+  ]
+}
+
+definition{
+  name: shapeOf,
+  parameters: [left : UInt32, right : UInt32],
+  result: Shape,
+  body: (if (prim equal left (0 : UInt32) : Bool) then (ctor Shape.point) else (if (prim less_than left right : Bool) then (ctor Shape.line right) else (ctor Shape.box left right))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: measure,
+  parameters: [left : UInt32, right : UInt32],
+  result: UInt64,
+  body: (match (shapeOf left right)
+    | Shape.point => (5 : UInt64)
+    | Shape.line length => (encU32 (ctor Option.some [UInt32] length))
+    | Shape.box width height => (encU32 (prim checked_multiply width height : (Option UInt32)))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: narrow_sum,
+  parameters: [left : UInt8, right : UInt8],
+  result: UInt64,
+  body: (encU8 (prim checked_add left right : (Option UInt8))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: countDown,
+  parameters: [fuel : Nat, total : UInt64],
+  result: UInt64,
+  body: (match fuel
+    | Nat.zero => total
+    | Nat.succ rest => (match (prim checked_add total (3 : UInt64) : (Option UInt64))
+      | Option.none => (0 : UInt64)
+      | Option.some more => (countDown rest more))),
+  axioms: [Quot.sound, propext],
+  recursive_argument: fuel
+}
+
+definition{
+  name: steps,
+  parameters: [count : UInt8],
+  result: UInt64,
+  body: (countDown (prim to_nat count : Nat) (1 : UInt64)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: steps_sum,
+  parameters: [left : UInt8, right : UInt8],
+  result: UInt64,
+  body: (countDown ((prim to_nat left : Nat) + (prim to_nat right : Nat)) (0 : UInt64)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: steps_product,
+  parameters: [left : UInt8, right : UInt8],
+  result: UInt64,
+  body: (countDown (prim multiply (prim to_nat left : Nat) (prim to_nat right : Nat) : Nat) (0 : UInt64)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: steps_difference,
+  parameters: [left : UInt8, right : UInt8],
+  result: UInt64,
+  body: (countDown (prim subtract (prim to_nat left : Nat) (prim to_nat right : Nat) : Nat) (0 : UInt64)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: steps_fixed,
+  parameters: [start : UInt64],
+  result: UInt64,
+  body: (countDown 9 start),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: truth,
+  parameters: [left : UInt8, right : UInt8],
+  result: UInt64,
+  body: (encB (prim equal (prim less_than left right : Bool) true : Bool)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: literals,
+  parameters: [value : Int64],
+  result: UInt64,
+  body: (encS64 (prim checked_add value (-9223372036854775807 : Int64) : (Option Int64))),
+  axioms: [Quot.sound, propext]
+}
+\end{semanticmodule}
+\end{lexlean}

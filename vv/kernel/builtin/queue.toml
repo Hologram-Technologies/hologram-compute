@@ -64,3 +64,17 @@ functions = [
   { source = "kernel/time/time.c", symbol = "jiffies_to_usecs" },
   { source = "kernel/time/time.c", symbol = "__msecs_to_jiffies" },
 ]
+
+# Three functions from Rust translated from hand-written, checked LexLean models
+# (vv/kernel/translate/hand): the third column, "translated from the checked model, tested
+# against the original kernel". The lane is not used; the functions and their shapes are in
+# the project's entries.json. The planted defect is in the translator.
+[[batch]]
+name = "translated-three"
+workload = "lib"
+translated = "vv/kernel/translate/hand"
+functions = [
+  { source = "lib/hexdump.c", symbol = "hex_to_bin" },
+  { source = "lib/hexdump.c", symbol = "hex2bin" },
+  { source = "lib/siphash.c", symbol = "siphash_2u64" },
+]

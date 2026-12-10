@@ -1,0 +1,1105 @@
+{
+ "entries": [
+  {
+   "definition": "cadd_u8",
+   "symbol": "k_cadd_u8",
+   "arguments": [
+    "UInt8",
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "csubtract_u8",
+   "symbol": "k_csubtract_u8",
+   "arguments": [
+    "UInt8",
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "cmultiply_u8",
+   "symbol": "k_cmultiply_u8",
+   "arguments": [
+    "UInt8",
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "cquotient_u8",
+   "symbol": "k_cquotient_u8",
+   "arguments": [
+    "UInt8",
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "bit_and_u8",
+   "symbol": "k_bit_and_u8",
+   "arguments": [
+    "UInt8",
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "bit_or_u8",
+   "symbol": "k_bit_or_u8",
+   "arguments": [
+    "UInt8",
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "bit_xor_u8",
+   "symbol": "k_bit_xor_u8",
+   "arguments": [
+    "UInt8",
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "bit_not_u8",
+   "symbol": "k_bit_not_u8",
+   "arguments": [
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "shift_left_u8",
+   "symbol": "k_shift_left_u8",
+   "arguments": [
+    "UInt8",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "shift_right_u8",
+   "symbol": "k_shift_right_u8",
+   "arguments": [
+    "UInt8",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "equal_u8",
+   "symbol": "k_equal_u8",
+   "arguments": [
+    "UInt8",
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "less_than_u8",
+   "symbol": "k_less_than_u8",
+   "arguments": [
+    "UInt8",
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "cadd_u16",
+   "symbol": "k_cadd_u16",
+   "arguments": [
+    "UInt16",
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "csubtract_u16",
+   "symbol": "k_csubtract_u16",
+   "arguments": [
+    "UInt16",
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "cmultiply_u16",
+   "symbol": "k_cmultiply_u16",
+   "arguments": [
+    "UInt16",
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "cquotient_u16",
+   "symbol": "k_cquotient_u16",
+   "arguments": [
+    "UInt16",
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "bit_and_u16",
+   "symbol": "k_bit_and_u16",
+   "arguments": [
+    "UInt16",
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "bit_or_u16",
+   "symbol": "k_bit_or_u16",
+   "arguments": [
+    "UInt16",
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "bit_xor_u16",
+   "symbol": "k_bit_xor_u16",
+   "arguments": [
+    "UInt16",
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "bit_not_u16",
+   "symbol": "k_bit_not_u16",
+   "arguments": [
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "shift_left_u16",
+   "symbol": "k_shift_left_u16",
+   "arguments": [
+    "UInt16",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "shift_right_u16",
+   "symbol": "k_shift_right_u16",
+   "arguments": [
+    "UInt16",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "equal_u16",
+   "symbol": "k_equal_u16",
+   "arguments": [
+    "UInt16",
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "less_than_u16",
+   "symbol": "k_less_than_u16",
+   "arguments": [
+    "UInt16",
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "cadd_u32",
+   "symbol": "k_cadd_u32",
+   "arguments": [
+    "UInt32",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "csubtract_u32",
+   "symbol": "k_csubtract_u32",
+   "arguments": [
+    "UInt32",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "cmultiply_u32",
+   "symbol": "k_cmultiply_u32",
+   "arguments": [
+    "UInt32",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "cquotient_u32",
+   "symbol": "k_cquotient_u32",
+   "arguments": [
+    "UInt32",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "bit_and_u32",
+   "symbol": "k_bit_and_u32",
+   "arguments": [
+    "UInt32",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "bit_or_u32",
+   "symbol": "k_bit_or_u32",
+   "arguments": [
+    "UInt32",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "bit_xor_u32",
+   "symbol": "k_bit_xor_u32",
+   "arguments": [
+    "UInt32",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "bit_not_u32",
+   "symbol": "k_bit_not_u32",
+   "arguments": [
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "shift_left_u32",
+   "symbol": "k_shift_left_u32",
+   "arguments": [
+    "UInt32",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "shift_right_u32",
+   "symbol": "k_shift_right_u32",
+   "arguments": [
+    "UInt32",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "equal_u32",
+   "symbol": "k_equal_u32",
+   "arguments": [
+    "UInt32",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "less_than_u32",
+   "symbol": "k_less_than_u32",
+   "arguments": [
+    "UInt32",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "cadd_u64",
+   "symbol": "k_cadd_u64",
+   "arguments": [
+    "UInt64",
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "csubtract_u64",
+   "symbol": "k_csubtract_u64",
+   "arguments": [
+    "UInt64",
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "cmultiply_u64",
+   "symbol": "k_cmultiply_u64",
+   "arguments": [
+    "UInt64",
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "cquotient_u64",
+   "symbol": "k_cquotient_u64",
+   "arguments": [
+    "UInt64",
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "bit_and_u64",
+   "symbol": "k_bit_and_u64",
+   "arguments": [
+    "UInt64",
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "bit_or_u64",
+   "symbol": "k_bit_or_u64",
+   "arguments": [
+    "UInt64",
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "bit_xor_u64",
+   "symbol": "k_bit_xor_u64",
+   "arguments": [
+    "UInt64",
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "bit_not_u64",
+   "symbol": "k_bit_not_u64",
+   "arguments": [
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "shift_left_u64",
+   "symbol": "k_shift_left_u64",
+   "arguments": [
+    "UInt64",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "shift_right_u64",
+   "symbol": "k_shift_right_u64",
+   "arguments": [
+    "UInt64",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "equal_u64",
+   "symbol": "k_equal_u64",
+   "arguments": [
+    "UInt64",
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "less_than_u64",
+   "symbol": "k_less_than_u64",
+   "arguments": [
+    "UInt64",
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "cadd_s8",
+   "symbol": "k_cadd_s8",
+   "arguments": [
+    "Int8",
+    "Int8"
+   ]
+  },
+  {
+   "definition": "csubtract_s8",
+   "symbol": "k_csubtract_s8",
+   "arguments": [
+    "Int8",
+    "Int8"
+   ]
+  },
+  {
+   "definition": "cmultiply_s8",
+   "symbol": "k_cmultiply_s8",
+   "arguments": [
+    "Int8",
+    "Int8"
+   ]
+  },
+  {
+   "definition": "cnegate_s8",
+   "symbol": "k_cnegate_s8",
+   "arguments": [
+    "Int8"
+   ]
+  },
+  {
+   "definition": "equal_s8",
+   "symbol": "k_equal_s8",
+   "arguments": [
+    "Int8",
+    "Int8"
+   ]
+  },
+  {
+   "definition": "less_than_s8",
+   "symbol": "k_less_than_s8",
+   "arguments": [
+    "Int8",
+    "Int8"
+   ]
+  },
+  {
+   "definition": "cadd_s16",
+   "symbol": "k_cadd_s16",
+   "arguments": [
+    "Int16",
+    "Int16"
+   ]
+  },
+  {
+   "definition": "csubtract_s16",
+   "symbol": "k_csubtract_s16",
+   "arguments": [
+    "Int16",
+    "Int16"
+   ]
+  },
+  {
+   "definition": "cmultiply_s16",
+   "symbol": "k_cmultiply_s16",
+   "arguments": [
+    "Int16",
+    "Int16"
+   ]
+  },
+  {
+   "definition": "cnegate_s16",
+   "symbol": "k_cnegate_s16",
+   "arguments": [
+    "Int16"
+   ]
+  },
+  {
+   "definition": "equal_s16",
+   "symbol": "k_equal_s16",
+   "arguments": [
+    "Int16",
+    "Int16"
+   ]
+  },
+  {
+   "definition": "less_than_s16",
+   "symbol": "k_less_than_s16",
+   "arguments": [
+    "Int16",
+    "Int16"
+   ]
+  },
+  {
+   "definition": "cadd_s32",
+   "symbol": "k_cadd_s32",
+   "arguments": [
+    "Int32",
+    "Int32"
+   ]
+  },
+  {
+   "definition": "csubtract_s32",
+   "symbol": "k_csubtract_s32",
+   "arguments": [
+    "Int32",
+    "Int32"
+   ]
+  },
+  {
+   "definition": "cmultiply_s32",
+   "symbol": "k_cmultiply_s32",
+   "arguments": [
+    "Int32",
+    "Int32"
+   ]
+  },
+  {
+   "definition": "cnegate_s32",
+   "symbol": "k_cnegate_s32",
+   "arguments": [
+    "Int32"
+   ]
+  },
+  {
+   "definition": "equal_s32",
+   "symbol": "k_equal_s32",
+   "arguments": [
+    "Int32",
+    "Int32"
+   ]
+  },
+  {
+   "definition": "less_than_s32",
+   "symbol": "k_less_than_s32",
+   "arguments": [
+    "Int32",
+    "Int32"
+   ]
+  },
+  {
+   "definition": "cadd_s64",
+   "symbol": "k_cadd_s64",
+   "arguments": [
+    "Int64",
+    "Int64"
+   ]
+  },
+  {
+   "definition": "csubtract_s64",
+   "symbol": "k_csubtract_s64",
+   "arguments": [
+    "Int64",
+    "Int64"
+   ]
+  },
+  {
+   "definition": "cmultiply_s64",
+   "symbol": "k_cmultiply_s64",
+   "arguments": [
+    "Int64",
+    "Int64"
+   ]
+  },
+  {
+   "definition": "cnegate_s64",
+   "symbol": "k_cnegate_s64",
+   "arguments": [
+    "Int64"
+   ]
+  },
+  {
+   "definition": "equal_s64",
+   "symbol": "k_equal_s64",
+   "arguments": [
+    "Int64",
+    "Int64"
+   ]
+  },
+  {
+   "definition": "less_than_s64",
+   "symbol": "k_less_than_s64",
+   "arguments": [
+    "Int64",
+    "Int64"
+   ]
+  },
+  {
+   "definition": "convert_uint8_uint8",
+   "symbol": "k_convert_uint8_uint8",
+   "arguments": [
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "convert_uint8_uint16",
+   "symbol": "k_convert_uint8_uint16",
+   "arguments": [
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "convert_uint8_uint32",
+   "symbol": "k_convert_uint8_uint32",
+   "arguments": [
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "convert_uint8_uint64",
+   "symbol": "k_convert_uint8_uint64",
+   "arguments": [
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "convert_uint8_int8",
+   "symbol": "k_convert_uint8_int8",
+   "arguments": [
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "convert_uint8_int16",
+   "symbol": "k_convert_uint8_int16",
+   "arguments": [
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "convert_uint8_int32",
+   "symbol": "k_convert_uint8_int32",
+   "arguments": [
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "convert_uint8_int64",
+   "symbol": "k_convert_uint8_int64",
+   "arguments": [
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "convert_uint16_uint8",
+   "symbol": "k_convert_uint16_uint8",
+   "arguments": [
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "convert_uint16_uint16",
+   "symbol": "k_convert_uint16_uint16",
+   "arguments": [
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "convert_uint16_uint32",
+   "symbol": "k_convert_uint16_uint32",
+   "arguments": [
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "convert_uint16_uint64",
+   "symbol": "k_convert_uint16_uint64",
+   "arguments": [
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "convert_uint16_int8",
+   "symbol": "k_convert_uint16_int8",
+   "arguments": [
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "convert_uint16_int16",
+   "symbol": "k_convert_uint16_int16",
+   "arguments": [
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "convert_uint16_int32",
+   "symbol": "k_convert_uint16_int32",
+   "arguments": [
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "convert_uint16_int64",
+   "symbol": "k_convert_uint16_int64",
+   "arguments": [
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "convert_uint32_uint8",
+   "symbol": "k_convert_uint32_uint8",
+   "arguments": [
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "convert_uint32_uint16",
+   "symbol": "k_convert_uint32_uint16",
+   "arguments": [
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "convert_uint32_uint32",
+   "symbol": "k_convert_uint32_uint32",
+   "arguments": [
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "convert_uint32_uint64",
+   "symbol": "k_convert_uint32_uint64",
+   "arguments": [
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "convert_uint32_int8",
+   "symbol": "k_convert_uint32_int8",
+   "arguments": [
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "convert_uint32_int16",
+   "symbol": "k_convert_uint32_int16",
+   "arguments": [
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "convert_uint32_int32",
+   "symbol": "k_convert_uint32_int32",
+   "arguments": [
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "convert_uint32_int64",
+   "symbol": "k_convert_uint32_int64",
+   "arguments": [
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "convert_uint64_uint8",
+   "symbol": "k_convert_uint64_uint8",
+   "arguments": [
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "convert_uint64_uint16",
+   "symbol": "k_convert_uint64_uint16",
+   "arguments": [
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "convert_uint64_uint32",
+   "symbol": "k_convert_uint64_uint32",
+   "arguments": [
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "convert_uint64_uint64",
+   "symbol": "k_convert_uint64_uint64",
+   "arguments": [
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "convert_uint64_int8",
+   "symbol": "k_convert_uint64_int8",
+   "arguments": [
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "convert_uint64_int16",
+   "symbol": "k_convert_uint64_int16",
+   "arguments": [
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "convert_uint64_int32",
+   "symbol": "k_convert_uint64_int32",
+   "arguments": [
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "convert_uint64_int64",
+   "symbol": "k_convert_uint64_int64",
+   "arguments": [
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "convert_int8_uint8",
+   "symbol": "k_convert_int8_uint8",
+   "arguments": [
+    "Int8"
+   ]
+  },
+  {
+   "definition": "convert_int8_uint16",
+   "symbol": "k_convert_int8_uint16",
+   "arguments": [
+    "Int8"
+   ]
+  },
+  {
+   "definition": "convert_int8_uint32",
+   "symbol": "k_convert_int8_uint32",
+   "arguments": [
+    "Int8"
+   ]
+  },
+  {
+   "definition": "convert_int8_uint64",
+   "symbol": "k_convert_int8_uint64",
+   "arguments": [
+    "Int8"
+   ]
+  },
+  {
+   "definition": "convert_int8_int8",
+   "symbol": "k_convert_int8_int8",
+   "arguments": [
+    "Int8"
+   ]
+  },
+  {
+   "definition": "convert_int8_int16",
+   "symbol": "k_convert_int8_int16",
+   "arguments": [
+    "Int8"
+   ]
+  },
+  {
+   "definition": "convert_int8_int32",
+   "symbol": "k_convert_int8_int32",
+   "arguments": [
+    "Int8"
+   ]
+  },
+  {
+   "definition": "convert_int8_int64",
+   "symbol": "k_convert_int8_int64",
+   "arguments": [
+    "Int8"
+   ]
+  },
+  {
+   "definition": "convert_int16_uint8",
+   "symbol": "k_convert_int16_uint8",
+   "arguments": [
+    "Int16"
+   ]
+  },
+  {
+   "definition": "convert_int16_uint16",
+   "symbol": "k_convert_int16_uint16",
+   "arguments": [
+    "Int16"
+   ]
+  },
+  {
+   "definition": "convert_int16_uint32",
+   "symbol": "k_convert_int16_uint32",
+   "arguments": [
+    "Int16"
+   ]
+  },
+  {
+   "definition": "convert_int16_uint64",
+   "symbol": "k_convert_int16_uint64",
+   "arguments": [
+    "Int16"
+   ]
+  },
+  {
+   "definition": "convert_int16_int8",
+   "symbol": "k_convert_int16_int8",
+   "arguments": [
+    "Int16"
+   ]
+  },
+  {
+   "definition": "convert_int16_int16",
+   "symbol": "k_convert_int16_int16",
+   "arguments": [
+    "Int16"
+   ]
+  },
+  {
+   "definition": "convert_int16_int32",
+   "symbol": "k_convert_int16_int32",
+   "arguments": [
+    "Int16"
+   ]
+  },
+  {
+   "definition": "convert_int16_int64",
+   "symbol": "k_convert_int16_int64",
+   "arguments": [
+    "Int16"
+   ]
+  },
+  {
+   "definition": "convert_int32_uint8",
+   "symbol": "k_convert_int32_uint8",
+   "arguments": [
+    "Int32"
+   ]
+  },
+  {
+   "definition": "convert_int32_uint16",
+   "symbol": "k_convert_int32_uint16",
+   "arguments": [
+    "Int32"
+   ]
+  },
+  {
+   "definition": "convert_int32_uint32",
+   "symbol": "k_convert_int32_uint32",
+   "arguments": [
+    "Int32"
+   ]
+  },
+  {
+   "definition": "convert_int32_uint64",
+   "symbol": "k_convert_int32_uint64",
+   "arguments": [
+    "Int32"
+   ]
+  },
+  {
+   "definition": "convert_int32_int8",
+   "symbol": "k_convert_int32_int8",
+   "arguments": [
+    "Int32"
+   ]
+  },
+  {
+   "definition": "convert_int32_int16",
+   "symbol": "k_convert_int32_int16",
+   "arguments": [
+    "Int32"
+   ]
+  },
+  {
+   "definition": "convert_int32_int32",
+   "symbol": "k_convert_int32_int32",
+   "arguments": [
+    "Int32"
+   ]
+  },
+  {
+   "definition": "convert_int32_int64",
+   "symbol": "k_convert_int32_int64",
+   "arguments": [
+    "Int32"
+   ]
+  },
+  {
+   "definition": "convert_int64_uint8",
+   "symbol": "k_convert_int64_uint8",
+   "arguments": [
+    "Int64"
+   ]
+  },
+  {
+   "definition": "convert_int64_uint16",
+   "symbol": "k_convert_int64_uint16",
+   "arguments": [
+    "Int64"
+   ]
+  },
+  {
+   "definition": "convert_int64_uint32",
+   "symbol": "k_convert_int64_uint32",
+   "arguments": [
+    "Int64"
+   ]
+  },
+  {
+   "definition": "convert_int64_uint64",
+   "symbol": "k_convert_int64_uint64",
+   "arguments": [
+    "Int64"
+   ]
+  },
+  {
+   "definition": "convert_int64_int8",
+   "symbol": "k_convert_int64_int8",
+   "arguments": [
+    "Int64"
+   ]
+  },
+  {
+   "definition": "convert_int64_int16",
+   "symbol": "k_convert_int64_int16",
+   "arguments": [
+    "Int64"
+   ]
+  },
+  {
+   "definition": "convert_int64_int32",
+   "symbol": "k_convert_int64_int32",
+   "arguments": [
+    "Int64"
+   ]
+  },
+  {
+   "definition": "convert_int64_int64",
+   "symbol": "k_convert_int64_int64",
+   "arguments": [
+    "Int64"
+   ]
+  },
+  {
+   "definition": "choose",
+   "symbol": "k_choose",
+   "arguments": [
+    "UInt32",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "named_twice",
+   "symbol": "k_named_twice",
+   "arguments": [
+    "UInt16",
+    "UInt16"
+   ]
+  },
+  {
+   "definition": "measure",
+   "symbol": "k_measure",
+   "arguments": [
+    "UInt32",
+    "UInt32"
+   ]
+  },
+  {
+   "definition": "narrow_sum",
+   "symbol": "k_narrow_sum",
+   "arguments": [
+    "UInt8",
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "steps",
+   "symbol": "k_steps",
+   "arguments": [
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "steps_sum",
+   "symbol": "k_steps_sum",
+   "arguments": [
+    "UInt8",
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "steps_product",
+   "symbol": "k_steps_product",
+   "arguments": [
+    "UInt8",
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "steps_difference",
+   "symbol": "k_steps_difference",
+   "arguments": [
+    "UInt8",
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "steps_fixed",
+   "symbol": "k_steps_fixed",
+   "arguments": [
+    "UInt64"
+   ]
+  },
+  {
+   "definition": "truth",
+   "symbol": "k_truth",
+   "arguments": [
+    "UInt8",
+    "UInt8"
+   ]
+  },
+  {
+   "definition": "literals",
+   "symbol": "k_literals",
+   "arguments": [
+    "Int64"
+   ]
+  }
+ ]
+}

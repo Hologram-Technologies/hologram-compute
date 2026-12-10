@@ -17,11 +17,14 @@ on:
         description: "Batches of the queue (vv/kernel/builtin/queue.toml) to run, separated by spaces. Empty: all."
         default: ""
   push:
-    branches: ["lane/builtin-swap"]
+    branches: ["lane/builtin-swap", "lane/translator"]
     paths:
       - ".github/workflows/kernel-builtin.yml"
       - "vv/kernel/kit/builtin.py"
       - "vv/kernel/builtin/**"
+      - "vv/kernel/translate/translate.py"
+      - "vv/kernel/translate/memory.json"
+      - "vv/kernel/translate/hand/**"
 
 permissions:
   contents: read
@@ -56,7 +59,7 @@ jobs:
         run: |
           set -eu
           # A mistake in the tools or the workload costs a kernel link and a boot: find it here.
-          python3 -m py_compile vv/kernel/kit/builtin.py vv/kernel/lift/kernel.py vv/kernel/lift/lane.py vv/kernel/lift/lift.py
+          python3 -m py_compile vv/kernel/kit/builtin.py vv/kernel/lift/kernel.py vv/kernel/lift/lane.py vv/kernel/lift/lift.py vv/kernel/translate/translate.py
           sh -n vv/kernel/kit/init
           all=$(python3 vv/kernel/kit/builtin.py names vv/kernel/builtin/queue.toml)
           if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps(os.environ["ASKED"].split()))'); fi
@@ -307,9 +310,12 @@ jobs:
           status=0
           python3 vv/kernel/kit/builtin.py verdict work runs > lockstep.md || status=$?
           cat lockstep.md | tee -a "$GITHUB_STEP_SUMMARY"
-          python3 vv/kernel/lift/lane.py table work/rows/row-*.json | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "--- lines for the register (vv/kernel/lift/register.tsv)"
-          python3 vv/kernel/lift/kernel.py register work/rows/row-*.json | tee register-lines.tsv
+          # A translated batch is a column of its own: it has no line in the lifted register.
+          if ! grep -q '"translated": true' work/batch.json; then
+            python3 vv/kernel/lift/lane.py table work/rows/row-*.json | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "--- lines for the register (vv/kernel/lift/register.tsv)"
+            python3 vv/kernel/lift/kernel.py register work/rows/row-*.json | tee register-lines.tsv
+          fi
           exit "$status"
       # What the machine recorded of the calls it made, as its own small artifact.
       - uses: actions/upload-artifact@v4

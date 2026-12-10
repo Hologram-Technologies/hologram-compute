@@ -1,0 +1,59 @@
+{
+ "entries": [
+  {
+   "definition": "digitValue",
+   "symbol": "standin_digit"
+  },
+  {
+   "definition": "fold",
+   "symbol": "standin_fold"
+  },
+  {
+   "definition": "bump",
+   "symbol": "standin_bump"
+  },
+  {
+   "definition": "swap",
+   "symbol": "standin_swap"
+  },
+  {
+   "definition": "mix16",
+   "symbol": "standin_mix16"
+  },
+  {
+   "definition": "guardedAdd",
+   "symbol": "standin_guarded_add"
+  },
+  {
+   "definition": "scanRan",
+   "symbol": "standin_scan",
+   "widths": [
+    64,
+    32
+   ],
+   "returns": 32,
+   "fuel": "fuel"
+  },
+  {
+   "definition": "spreadRan",
+   "symbol": "standin_spread",
+   "widths": [
+    64,
+    32,
+    8
+   ],
+   "returns": 16,
+   "fuel": "fuel"
+  },
+  {
+   "definition": "bothRan",
+   "symbol": "standin_both",
+   "widths": [
+    64,
+    32
+   ],
+   "returns": 32,
+   "fuel": "fuel"
+  }
+ ]
+}

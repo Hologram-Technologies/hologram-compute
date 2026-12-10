@@ -1,0 +1,17 @@
+{
+ "note": "Stand-in trusted base: each primitive has a specification in the model and is replaced by the routine it stands for.",
+ "primitives": [
+  {
+   "name": "lockSpec",
+   "id": "sha256:211e8fb556b3d82099e44050439d783877ecc5e9cbc7e426b8ca96a4b15358d3",
+   "symbol": "standin_lock",
+   "tested": "stand-in: compared with the C routine in this folder's test"
+  },
+  {
+   "name": "unlockSpec",
+   "id": "sha256:f53a27381019df8f27316f4f31b71401098a444db86c077cbe6a0d3ee72a2ed2",
+   "symbol": "standin_unlock",
+   "tested": "stand-in: compared with the C routine in this folder's test"
+  }
+ ]
+}
