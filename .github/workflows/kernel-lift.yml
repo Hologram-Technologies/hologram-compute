@@ -542,21 +542,23 @@ jobs:
           restore-keys: |
             lift-rows-${{ env.LEXLEAN_TAG }}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/lane.py') }}-${{ inputs.shards }}-${{ matrix.shard }}-
             lift-rows-${{ env.LEXLEAN_TAG }}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/lane.py') }}-
-      # Rows settled by any earlier run, from the branch results/lane: a cache eviction costs a
-      # rebuild of the tree, never a verdict. Names, addresses and verdicts only.
+      # Rows settled by any earlier run, from the branch results/kernel-rows (shared with the
+      # modelled lane): a cache eviction costs a rebuild of the tree, never a verdict.
+      # Names, addresses and verdicts only.
       - name: Rows already settled, from the results branch
         run: |
           set -eu
-          store=$(python3 repo/vv/kernel/lift/keep.py name repo/vv/kernel/lift "$LEXLEAN_TAG")
-          echo "store: $store"
-          if git -C repo fetch --depth 1 origin results/lane; then
-            if git -C repo show "FETCH_HEAD:$store" > kept.tsv; then
-              python3 repo/vv/kernel/lift/keep.py load kept.tsv tested/rows
-            else
-              echo "no rows yet for this lifter and release"
-            fi
+          code=$(python3 repo/vv/kernel/lift/keep.py code repo/vv/kernel/lift)
+          echo "code key: $code; LexLean $LEXLEAN_TAG"
+          if git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" store; then
+            python3 repo/vv/kernel/lift/keep.py load store "$code" "$LEXLEAN_TAG" tested/rows
           else
             echo "no results branch yet"
+          fi
+          # The earlier single-file store, read once more so its rows are not computed again.
+          old=$(python3 repo/vv/kernel/lift/keep.py oldname repo/vv/kernel/lift "$LEXLEAN_TAG")
+          if git -C repo fetch -q --depth 1 origin results/lane && git -C repo show "FETCH_HEAD:$old" > old.tsv; then
+            python3 repo/vv/kernel/lift/keep.py old old.tsv tested/rows
           fi
       - name: Lift, LexLean in bundles, side by side
         env:
@@ -620,25 +622,21 @@ jobs:
         run: |
           set -eu
           cp repo/vv/kernel/lift/keep.py /tmp/keep.py
-          store=$(python3 /tmp/keep.py name repo/vv/kernel/lift "$LEXLEAN_TAG")
+          code=$(python3 /tmp/keep.py code repo/vv/kernel/lift)
           cd repo
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch -q --depth 1 origin results/kernel-rows
+          git checkout -q -B kernel-rows FETCH_HEAD
+          python3 /tmp/keep.py save . "$code" "$LEXLEAN_TAG" ../rows "${{ github.run_id }}"
+          git add lane
+          if git diff --cached --quiet; then echo "nothing new"; exit 0; fi
+          git commit -q -m "lane: rows of run ${{ github.run_id }}"
+          # One file a row: another job's rows never touch these, so a rebase always applies.
           for attempt in 1 2 3 4 5; do
-            if git fetch --depth 1 origin results/lane; then
-              git checkout -q -B results-lane FETCH_HEAD
-            else
-              git checkout -q --orphan results-lane
-              git rm -rqf . || true
-              printf '%s\n' "Settled verdict rows of the kernel lanes, by the model's address. Tests, not proofs; no kernel code." > README.md
-              git add README.md
-            fi
-            python3 /tmp/keep.py merge "$store" ../rows "${{ github.run_id }}"
-            git add "$store"
-            if git diff --cached --quiet; then echo "nothing new"; exit 0; fi
-            git commit -q -m "rows of run ${{ github.run_id }}"
-            if git push origin HEAD:refs/heads/results/lane; then exit 0; fi
+            if git push -q origin HEAD:refs/heads/results/kernel-rows; then exit 0; fi
             sleep $((attempt * 7))
+            git pull -q --rebase --depth 1 origin results/kernel-rows || git pull -q --rebase origin results/kernel-rows
           done
           exit 1
 
