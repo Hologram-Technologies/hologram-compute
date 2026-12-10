@@ -181,6 +181,11 @@ jobs:
           path: linux
           key: ${{ needs.base.outputs.tree_key }}
           fail-on-cache-miss: true
+      # The cache holds only what the build made; the source comes back by commit. tree-get joins
+      # it itself, so this runs only after GitHub's cache.
+      - name: The kernel's source by commit, under what the build made
+        if: ${{ steps.tree.outputs.hit != 'true' }}
+        run: sh repo/vv/kernel/lift/tree.sh join linux
       - name: Each function through the lane, and the kernel linked with the lifted objects
         env:
           SHIPPED_VMLINUX: out/oracle/vmlinux
