@@ -186,6 +186,7 @@ jobs:
           sh elan-init.sh -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          "$HOME/.elan/bin/elan" default "$LEAN_TOOLCHAIN"
           curl -sSfL https://sh.rustup.rs -o rustup-init.sh
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -373,6 +374,7 @@ jobs:
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
           sh elan-init.sh -y --default-toolchain none
           "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          "$HOME/.elan/bin/elan" default "$LEAN_TOOLCHAIN"
           curl -sSfL https://sh.rustup.rs -o rustup-init.sh
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
@@ -627,6 +629,7 @@ jobs:
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
           sh elan-init.sh -y --default-toolchain none
           "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          "$HOME/.elan/bin/elan" default "$LEAN_TOOLCHAIN"
           curl -sSfL https://sh.rustup.rs -o rustup-init.sh
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
@@ -757,6 +760,8 @@ jobs:
     outputs:
       key: ${{ steps.key.outputs.key }}
       kappa: ${{ steps.kappa.outputs.kappa }}
+      survey: ${{ steps.key.outputs.survey }}
+      survey_kappa: ${{ steps.kappa.outputs.survey }}
     container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
     timeout-minutes: 120
     env:
@@ -815,12 +820,21 @@ jobs:
       # Named by what the build is made from: the kernel's commit, configuration B's commit,
       # Debian's snapshot (clang) and the way the tree is kept.
       - id: key
-        run: echo "key=kernel-b-tree-$LINUX_COMMIT-$CONFIGURATION_COMMIT-$DEBIAN_SNAPSHOT-boot-${{ hashFiles('repo/vv/kernel/lift/tree.sh') }}" | tee -a "$GITHUB_OUTPUT"
+        run: |
+          tree=kernel-b-tree-$LINUX_COMMIT-$CONFIGURATION_COMMIT-$DEBIAN_SNAPSHOT-boot-${{ hashFiles('repo/vv/kernel/lift/tree.sh') }}
+          echo "key=$tree" | tee -a "$GITHUB_OUTPUT"
+          # The survey of B's listed files: the tree, the lifter, the survey's code and the lists.
+          echo "survey=kernel-b-survey-${tree#kernel-b-tree-}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/kernel.py', 'repo/vv/kernel/lift/files-b.txt', 'repo/vv/kernel/lift/files-b2.txt') }}" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: built
         with:
           path: built
           key: ${{ steps.key.outputs.key }}
+      - uses: actions/cache/restore@v4
+        id: surveyed
+        with:
+          path: survey
+          key: ${{ steps.key.outputs.survey }}
       - name: Build B and keep what the build made
         if: steps.built.outputs.cache-hit != 'true'
         run: |
@@ -836,20 +850,42 @@ jobs:
           echo "modules built: $(find . -name '*.ko' | wc -l)"
           df -h . | tail -1
           cd ..
+          echo "build B: $(( $(date +%s) - start )) s"
+      # Every listed file through the lifter, once for all parts: its rows and lifted folders.
+      - name: The survey of B's listed files, once
+        if: steps.surveyed.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          start=$(date +%s)
+          if [ ! -d linux ]; then cp -a built linux && sh repo/vv/kernel/lift/tree.sh join linux; fi
+          cat repo/vv/kernel/lift/files-b.txt repo/vv/kernel/lift/files-b2.txt > lift-files.txt
+          LIFT_FILES="$PWD/lift-files.txt" KAPPA_IR=0 python3 repo/vv/kernel/lift/kernel.py survey-keep linux survey > survey.md
+          head -5 survey.md
+          echo "survey: $(( $(date +%s) - start )) s"
+      - name: Keep what the build made
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
           sh repo/vv/kernel/lift/tree.sh keep linux
           mv linux built
-          echo "build B: $(( $(date +%s) - start )) s"
       - id: kappa
         run: |
           set -eu
           kappa=$(sh repo/vv/kernel/lift/tree.sh kappa built)
           echo "the kept tree's κ: $kappa"
           echo "kappa=$kappa" >> "$GITHUB_OUTPUT"
+          survey=$(sh repo/vv/kernel/lift/tree.sh kappa survey)
+          echo "the survey's κ: $survey"
+          echo "survey=$survey" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/save@v4
         if: steps.built.outputs.cache-hit != 'true'
         with:
           path: built
           key: ${{ steps.key.outputs.key }}
+      - uses: actions/cache/save@v4
+        if: steps.surveyed.outputs.cache-hit != 'true'
+        with:
+          path: survey
+          key: ${{ steps.key.outputs.survey }}
       # The tree's κ where another workflow can read it: a one-line file, its own cache entry.
       - run: echo "${{ steps.kappa.outputs.kappa }}" > /tmp/kernel-b-tree-kappa
       - uses: actions/cache/save@v4
@@ -916,6 +952,7 @@ jobs:
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
           sh elan-init.sh -y --default-toolchain none
           "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          "$HOME/.elan/bin/elan" default "$LEAN_TOOLCHAIN"
           curl -sSfL https://sh.rustup.rs -o rustup-init.sh
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
@@ -942,6 +979,18 @@ jobs:
           sh repo/vv/kernel/lift/tree.sh join linux
           echo "tree restored and checked: $(( $(date +%s) - start )) s"
           date +%s > /tmp/t-lane
+      - uses: actions/cache/restore@v4
+        with:
+          path: survey
+          key: ${{ needs.files-tree.outputs.survey }}
+          fail-on-cache-miss: true
+      - name: The survey, its κ checked, read back
+        run: |
+          set -eu
+          got=$(sh repo/vv/kernel/lift/tree.sh kappa survey)
+          if [ "$got" != "${{ needs.files-tree.outputs.survey_kappa }}" ]; then echo "the restored survey is not the one made: κ $got"; exit 1; fi
+          mkdir -p tested && mv survey/work tested/work
+          echo "SURVEY_SAVED=$PWD/survey/survey-rows.json" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4
         with:
           path: tested/rows
@@ -1289,6 +1338,7 @@ jobs:
           sh elan-init.sh -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          "$HOME/.elan/bin/elan" default "$LEAN_TOOLCHAIN"
           curl -sSfL https://sh.rustup.rs -o rustup-init.sh
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
