@@ -19,6 +19,50 @@ NL, TAB = chr(10), chr(9)
 WORDS = "lifted by machine; modelled, agrees with the kernel's compiled function on generated inputs"
 
 
+def footprints(rows):
+    """Where the accesses of the functions that agree land, on their own calls (footprint.py)."""
+    import footprint
+    agreeing = [cells for cells in rows if cells[4].startswith("modelled") or cells[4] == "agrees, defect not caught"]
+    read = [(cells, footprint.read(cells[12])) for cells in agreeing]
+    measured = [(cells, fact) for cells, fact in read if fact]
+    out = ["", f"Where loads and stores land, measured on up to {footprint.CALLS} of each agreeing function's own calls (made on the host on generated inputs) by running "
+           f"its lifted definition in the evaluator: {len(measured):,} of {len(agreeing):,} agreeing functions measured. A call fits one region when all its accesses fall in one area "
+           "(one pointer argument's bytes, the function's own stack, or its constant data); the width is from its lowest byte to its highest. "
+           "A read outside the bytes the call gives is the model's no claim, so loaded pointers leading elsewhere are not seen here." + NL]
+    for title, regions, width in (("own stack counted", "regions", "width"), ("own stack left out", "stackless", "width2")):
+        out += [f"| Functions, {title} | Functions | Lines |", "|---|---|---|"]
+        bands = [("touch no memory" if regions == "regions" else "touch no memory but their own stack", lambda fact: int(fact[regions]) == 0)]
+        for limit, said in ((4096, "4 KiB"), (65536, "64 KiB"), (1 << 20, "1 MiB")):
+            bands.append((f"every call within one region of at most {said}", lambda fact, limit=limit: int(fact[regions]) == 1 and int(fact[width]) <= limit))
+        bands.append(("every call within one region, wider than 1 MiB", lambda fact: int(fact[regions]) == 1 and int(fact[width]) > (1 << 20)))
+        bands.append(("some call reaches two or more areas", lambda fact: int(fact[regions]) > 1))
+        for said, test in bands:
+            chosen = [cells for cells, fact in measured if test(fact)]
+            out.append(f"| {said} | {len(chosen):,} | {sum(int(cells[3] or 0) for cells in chosen):,} |")
+        out.append("")
+    reasons = {}
+    for cells, fact in measured:
+        if int(fact["stackless"]) > 1:
+            kinds = [kind for kind in fact["kinds"].split("+") if kind != "stack"]
+            arguments = sum(1 for kind in kinds if kind.startswith("argument"))
+            said = ("two or more pointer arguments" if arguments > 1 else "") + (" and " if arguments > 1 and len(kinds) > arguments else "")
+            said += " and ".join(sorted({"constant data" if kind == "constant" else "a store outside every given byte" for kind in kinds if not kind.startswith("argument")}))
+            entry = reasons.setdefault(said.strip() or "other", [0, 0])
+            entry[0] += 1
+            entry[1] += int(cells[3] or 0)
+    out += ["| Why a call reaches two or more areas (own stack left out) | Functions | Lines |", "|---|---|---|"]
+    for said, (count, size) in sorted(reasons.items(), key=lambda item: -item[1][0]):
+        out.append(f"| {said} | {count:,} | {size:,} |")
+    unmeasured = {}
+    for cells, fact in read:
+        if not fact:
+            key = cells[12] or "not measured"
+            unmeasured[key] = unmeasured.get(key, 0) + 1
+    if unmeasured:
+        out += ["", "Not measured: " + "; ".join(f"{said} {count:,}" for said, count in sorted(unmeasured.items(), key=lambda item: -item[1])) + "."]
+    return out
+
+
 def main():
     folder, parts, out_path, tsv_path = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
     rows, missing = [], []
@@ -30,7 +74,7 @@ def main():
         for line in open(path, encoding="utf-8"):
             cells = line.rstrip(NL).split(TAB)
             if len(cells) >= 5:
-                rows.append(cells + [""] * (11 - len(cells)))
+                rows.append(cells + [""] * (13 - len(cells)))
     tallies = {}
     for cells in rows:
         entry = tallies.setdefault(cells[4], [0, 0, 0, 0, 0, 0])
@@ -49,7 +93,7 @@ def main():
     causes = {}
     for cells in rows:
         if cells[4] in ("not run", "not built"):
-            said = re.sub(r"`[^`]*`|\b[\w./-]+\.[ch]\b", "...", cells[10])
+            said = re.sub(r"`[^`]*`|\b[\w./-]+\.[ch]\b", "...", cells[11])
             said = re.sub(r"(something left outside): .*", r"\1 (the kernel proper, or data that is not constant)", said)
             entry = causes.setdefault(said, [0, 0])
             entry[0] += 1
@@ -57,6 +101,7 @@ def main():
     out += ["", "| Why a function was not run | Functions | Lines |", "|---|---|---|"]
     for said, (count, size) in sorted(causes.items(), key=lambda item: -item[1][0])[:20]:
         out.append(f"| {said} | {count:,} | {size:,} |")
+    out += footprints(rows)
     differing = sorted(cells[2] for cells in rows if cells[4] == "differs")
     loose = sorted(cells[2] for cells in rows if cells[4] == "agrees, defect not caught")
     out += ["", f"Functions where a call differs ({len(differing)}): " + (", ".join(f"`{name}`" for name in differing[:300]) or "none") + ".",

@@ -786,6 +786,7 @@ def run_bundle(work, name, records, entries):
 
 def tested():
     import census
+    import footprint
     import time
     began = time.time()
     budget = 60 * float(os.environ.get("TESTED_MINUTES", "200"))
@@ -835,7 +836,7 @@ def tested():
                 if (index, fact["name"]) in by_mark:
                     kept.append((index, fact["name"]))
     # what a row is named by: the function, everything it calls, this lifter and the direct step
-    stamp = digest_of("".join(open(os.path.join(HERE, name), encoding="utf-8").read() for name in ("lift.py", "prelude.lex", "Driver.lean", "run.py", "workspace.py"))
+    stamp = digest_of("".join(open(os.path.join(HERE, name), encoding="utf-8").read() for name in ("lift.py", "prelude.lex", "Driver.lean", "run.py", "workspace.py", "footprint.py", "evaluate.py"))
                       + os.environ.get("LANE_COMMIT", ""))
 
     def row_key(mark):
@@ -847,7 +848,7 @@ def tested():
         for line in open(kept_path, encoding="utf-8"):
             cells = line.rstrip(NL).split(TAB)
             if len(cells) >= 5:
-                known[cells[0]] = cells
+                known[cells[0]] = cells + [""] * (13 - len(cells))
     # The results branch: one file a finished row, named by its key, which a cache eviction
     # cannot take. Rows only: keys, a symbol, counts and a verdict.
     store = os.environ.get("ROWS_STORE")
@@ -858,7 +859,7 @@ def tested():
                 if name.endswith(".tsv"):
                     cells = open(os.path.join(folder, name), encoding="utf-8").read().rstrip(NL).split(TAB)
                     if len(cells) >= 5:
-                        known[cells[0]] = cells
+                        known[cells[0]] = cells + [""] * (13 - len(cells))
     stored = set(known)
     keys = {mark: row_key(mark) for mark in mine}
     rows = {mark: known[keys[mark]] for mark in mine if keys[mark] in known}
@@ -901,7 +902,7 @@ def tested():
             current, size = [], 0
     if current:
         bundles.append(current)
-    true_counts, caught, planted_any = {}, {}, {}
+    true_counts, caught, planted_any, prints = {}, {}, {}, {}
 
     def row_of(mark):
         counts = true_counts.get(mark)
@@ -926,7 +927,8 @@ def tested():
             else:
                 verdict = "agrees, defect not caught"
             cells = [str(part_) for part_ in counts] + [str(caught.get(mark, 0)), ""]
-        return [keys[mark], fact_of[mark]["key"][:32], mark[1], str(fact_of[mark]["lines"]), verdict] + cells
+        # the twelfth cell is why it was not run; the thirteenth, where its accesses land (footprint.py)
+        return [keys[mark], fact_of[mark]["key"][:32], mark[1], str(fact_of[mark]["lines"]), verdict] + cells + [prints.get(mark, "")]
 
     def save():
         with open(kept_path, "w", encoding="utf-8", newline=NL) as handle:
@@ -939,7 +941,7 @@ def tested():
         for mark in mine:
             # a row is kept for good only when its answer is the function's, not this job's luck
             passing = ("left no table", "did not finish in time", "gave no row", "did not build")
-            if mark in rows and rows[mark][0] not in stored and rows[mark][4] != "not built" and not any(word in rows[mark][-1] for word in passing):
+            if mark in rows and rows[mark][0] not in stored and rows[mark][4] != "not built" and not any(word in rows[mark][11] for word in passing) and "out of time" not in rows[mark][12]:
                 folder = os.path.join(shelf, rows[mark][0][:2])
                 os.makedirs(folder, exist_ok=True)
                 with open(os.path.join(folder, rows[mark][0] + ".tsv"), "w", encoding="utf-8", newline=NL) as handle:
@@ -990,6 +992,9 @@ def tested():
                 if got and got[2] > 0:
                     caught[mark] = got[2]
         for mark in bundle:
+            counts = true_counts.get(mark)
+            if isinstance(counts, tuple) and counts[1] > 0 and counts[2] == 0:
+                prints[mark] = footprint.measure([by_mark[m]["text"] for m in closure([mark])], by_mark[mark], direct[mark][0])
             rows[mark] = row_of(mark)
         save()
         print(f"bundle {at + 1} of {len(bundles)}: {len(bundle)} functions, {int(time.time() - began)} s", flush=True)
