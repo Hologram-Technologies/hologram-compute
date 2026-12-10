@@ -555,6 +555,11 @@ def survey():
     for note, count in sorted(notes.items(), key=lambda item: (-item[1], item[0])):
         out.append(f"| {note} | {count:,} |")
     out.append(f"| has a loop (fuel is the caller's; no bound is claimed) | {sum(1 for m in lifted_final if by_mark[m]['loops']):,} |")
+    out.append("")
+    out.append("| Functions that name a global variable (its address a parameter, its bytes in memory) | Functions | Lines |" + NL + "|---|---|---|")
+    for label, marks in (("lift on their own", lifted_alone), ("lift with everything they call", lifted_final)):
+        named = [m for m in marks if m in alone and alone[m].get("globals_own")]
+        out.append(f"| {label} | {len(named):,} | {sum(fact_of[m]['lines'] for m in named):,} |")
     # forms: functions that differ only in constants, offsets and names (the census's rule)
     out.append("")
     out.append("| Forms (a function with its constants, offsets and names taken out) | Functions | Distinct forms | In the 100 largest forms | Lines | In the 1,000 largest forms | Lines |" + NL + "|---|---|---|---|---|---|---|")
@@ -622,21 +627,54 @@ def digest_of(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+DIRECT_LIST = 12
+
+
 def direct_batch(job):
-    """One run of the projected lane's direct step, as it stands, on one list of functions."""
-    lane, out, lines = job
+    """The projected lane's direct step, as it stands, on one list of functions: symbol -> (the
+    file of its calls or None, why not). A list that does not finish in time, or leaves no
+    table, is cut in two and tried again, so one function that hangs costs only itself."""
+    import signal
+    lane, out, entries = job
     os.makedirs(out, exist_ok=True)
     spec = os.path.join(out, "specs.txt")
     with open(spec, "w", encoding="utf-8", newline=NL) as handle:
-        handle.write(NL.join(lines) + NL)
-    done = subprocess.run([sys.executable, os.path.join(lane, "vv", "kernel", "lift", "direct.py"), ".", out, spec], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    rows = {}
+        handle.write(NL.join(line for _, lines in entries for line in lines) + NL)
+    child = subprocess.Popen([sys.executable, os.path.join(lane, "vv", "kernel", "lift", "direct.py"), ".", out, spec],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    rows = None
     try:
-        for row in json.load(open(os.path.join(out, "recorded", "direct.json"), encoding="utf-8")):
-            rows[row["symbol"]] = (bool(row.get("ran")), row.get("why") or ("something left outside: " + ", ".join(row.get("left", [])[:3]) if row.get("left") else ""))
-    except (OSError, ValueError):
-        rows = None
-    return out, rows, done.stdout[-400:] if rows is None else ""
+        child.communicate(timeout=120 + 45 * len(entries))
+        try:
+            rows = {row["symbol"]: row for row in json.load(open(os.path.join(out, "recorded", "direct.json"), encoding="utf-8"))}
+            why = ""
+        except (OSError, ValueError):
+            why = "the direct step left no table"
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        child.communicate()
+        why = "the direct step did not finish in time (a call that does not return, or a build that hangs)"
+    if rows is None:
+        if len(entries) == 1:
+            return {entries[0][0]: (None, why)}
+        half = len(entries) // 2
+        got = direct_batch((lane, out + "a", entries[:half]))
+        got.update(direct_batch((lane, out + "b", entries[half:])))
+        return got
+    got = {}
+    for symbol, _ in entries:
+        row = rows.get(symbol)
+        path = os.path.join(out, "recorded", symbol + ".calls")
+        if row and row.get("ran") and os.path.exists(path):
+            got[symbol] = (path, "")
+        elif row:
+            got[symbol] = (None, row.get("why") or ("something left outside: " + ", ".join(row.get("left", [])[:3]) if row.get("left") else "not run"))
+        else:
+            got[symbol] = (None, "the direct step gave no row")
+    return got
 
 
 def run_bundle(work, name, records, entries):
@@ -670,6 +708,9 @@ def run_bundle(work, name, records, entries):
 
 def tested():
     import census
+    import time
+    began = time.time()
+    budget = 60 * float(os.environ.get("TESTED_MINUTES", "200"))
     order_path, work, lane, part, parts, kept_path, out_path = sys.argv[2:9]
     part, parts = int(part), int(parts)
     machine = [line.strip() for line in open(order_path) if line.strip()]
@@ -734,45 +775,33 @@ def tested():
     todo = [mark for mark in mine if mark not in rows]
     print(f"part {part} of {parts}: {len(mine)} lifted functions, {len(rows)} kept from an earlier run, {len(todo)} to run", flush=True)
 
-    # the direct step, a few at once; a name met twice goes to a later list, since it names its files by name
-    width = os.cpu_count() or 2
-    lists, held = [[] for _ in range(width)], []
-    names_in = [set() for _ in range(width)]
-    for at, mark in enumerate(todo):
+    # the direct step, a few lists at once; no list holds a name twice, since it names its files by name
+    lists = []
+    for mark in todo:
         unit, symbol = mark
         others = sorted({sources[m[0]] for m in closure([mark]) if m[0] != unit})
         lines = [f"{symbol} {sources[unit]}"] + ([f"  with {' '.join(others)}"] if others else [])
-        slot = at % width
-        if symbol in names_in[slot]:
-            held.append((mark, lines))
-            continue
-        names_in[slot].add(symbol)
-        lists[slot].append((mark, lines))
-    batches = [(os.path.join(work, f"direct{slot}"), chunk) for slot, chunk in enumerate(lists) if chunk]
-    extra = 0
-    while held:
-        names, chunk, rest = set(), [], []
-        for mark, lines in held:
-            (rest if mark[1] in names else chunk).append((mark, lines))
-            names.add(mark[1])
-        batches.append((os.path.join(work, f"direct-again{extra}"), chunk))
-        held, extra = rest, extra + 1
-    with multiprocessing.get_context("fork").Pool(width) as pool:
-        answers = pool.map(direct_batch, [(lane, out, [line for _, lines in chunk for line in lines]) for out, chunk in batches], chunksize=1)
+        for chunk in lists:
+            if len(chunk) < DIRECT_LIST and all(other[1] != symbol for other, _ in chunk):
+                chunk.append((mark, lines))
+                break
+        else:
+            lists.append([(mark, lines)])
     direct = {}
-    for (out, chunk), (_, said, problem) in zip(batches, answers):
-        if said is None:
-            print(f"the direct step gave no table for one list of {len(chunk)}: {problem}")
-            raise SystemExit("the direct step did not run: nothing is kept from this part")
-        for mark, _ in chunk:
-            ran, why = (said or {}).get(mark[1], (False, "the direct step gave no row"))
-            path = os.path.join(out, "recorded", mark[1] + ".calls")
-            direct[mark] = (path if ran and os.path.exists(path) else None, why)
+    with multiprocessing.get_context("fork").Pool(os.cpu_count() or 2) as pool:
+        jobs = [(lane, os.path.join(work, f"direct{at}"), [(mark[1], lines) for mark, lines in chunk]) for at, chunk in enumerate(lists)]
+        for at, (chunk, got) in enumerate(zip(lists, pool.imap(direct_batch, jobs, chunksize=1))):
+            for mark, _ in chunk:
+                direct[mark] = got[mark[1]]
+            if at % 10 == 9 or at + 1 == len(lists):
+                print(f"direct list {at + 1} of {len(lists)}: {sum(1 for path, _ in direct.values() if path)} of {len(direct)} ran, {int(time.time() - began)} s", flush=True)
     print(f"the direct step ran {sum(1 for path, _ in direct.values() if path)} of {len(todo)}", flush=True)
+    if len(todo) >= 20 and not any(path for path, _ in direct.values()):
+        raise SystemExit("the direct step ran nothing at all: a fault of this job, and no row is kept from it")
 
     # compiled Lean on those calls, in bundles; then the same with constants raised
     wrong_marks = [{(record["unit"], record["symbol"]): record for record in lift.assemble(wrongs[which])[0]} for which in range(DEFECT_ROUNDS)]
-    ready = [mark for mark in todo if direct[mark][0] and by_mark[mark]["arguments"] <= 6]
+    ready = [mark for mark in todo if direct[mark][0] and by_mark[mark]["arguments"] <= 6 and not by_mark[mark].get("globals")]
     bundles, current, size = [], [], 0
     for mark in ready:
         current.append(mark)
@@ -783,7 +812,47 @@ def tested():
     if current:
         bundles.append(current)
     true_counts, caught, planted_any = {}, {}, {}
+
+    def row_of(mark):
+        counts = true_counts.get(mark)
+        path, why = direct[mark]
+        if not path:
+            verdict, cells = "not run", ["", "", "", "", "", "", "direct: " + (why or "not run")[:120]]
+        elif by_mark[mark]["arguments"] > 6:
+            verdict, cells = "not run", ["", "", "", "", "", "", "more than six arguments"]
+        elif by_mark[mark].get("globals"):
+            verdict, cells = "not run", ["", "", "", "", "", "", "its globals have no place in the calls yet"]
+        elif counts == "refused" or counts is None:
+            verdict, cells = "not built", ["", "", "", "", "", "", "the generated Lean did not build or the driver gave no count"]
+        else:
+            if counts[2] > 0:
+                verdict = "differs"
+            elif counts[1] == 0:
+                verdict = "no claim"
+            elif mark in caught:
+                verdict = "modelled"
+            elif not planted_any.get(mark):
+                verdict = "modelled, no constant to plant"
+            else:
+                verdict = "agrees, defect not caught"
+            cells = [str(part_) for part_ in counts] + [str(caught.get(mark, 0)), ""]
+        return [keys[mark], fact_of[mark]["key"][:32], mark[1], str(fact_of[mark]["lines"]), verdict] + cells
+
+    def save():
+        with open(kept_path, "w", encoding="utf-8", newline=NL) as handle:
+            for mark in mine:
+                if mark in rows:
+                    handle.write(TAB.join(rows[mark]) + NL)
+
+    for mark in todo:
+        if mark not in ready:
+            rows[mark] = row_of(mark)
+    save()
+    unreached = 0
     for at, bundle in enumerate(bundles):
+        if time.time() - began > budget:
+            unreached += len(bundle)
+            continue
         inside = closure(bundle)
         entries = [(mark, by_mark[mark]["name"], direct[mark][0]) for mark in bundle]
         ok, counts = run_bundle(work, f"t{at}", [by_mark[m] for m in inside], entries)
@@ -814,34 +883,13 @@ def tested():
                 got = counts.get(mark) if ok else None
                 if got and got[2] > 0:
                     caught[mark] = got[2]
-        print(f"bundle {at + 1} of {len(bundles)}: {len(bundle)} functions", flush=True)
+        for mark in bundle:
+            rows[mark] = row_of(mark)
+        save()
+        print(f"bundle {at + 1} of {len(bundles)}: {len(bundle)} functions, {int(time.time() - began)} s", flush=True)
 
-    for mark in todo:
-        counts = true_counts.get(mark)
-        path, why = direct[mark]
-        if not path:
-            verdict, cells = "not run", ["", "", "", "", "", "", "direct: " + (why or "not run")[:120]]
-        elif by_mark[mark]["arguments"] > 6:
-            verdict, cells = "not run", ["", "", "", "", "", "", "more than six arguments"]
-        elif counts == "refused" or counts is None:
-            verdict, cells = "not built", ["", "", "", "", "", "", "the generated Lean did not build or the driver gave no count"]
-        else:
-            if counts[2] > 0:
-                verdict = "differs"
-            elif counts[1] == 0:
-                verdict = "no claim"
-            elif mark in caught:
-                verdict = "modelled"
-            elif not planted_any.get(mark):
-                verdict = "modelled, no constant to plant"
-            else:
-                verdict = "agrees, defect not caught"
-            cells = [str(part_) for part_ in counts] + [str(caught.get(mark, 0)), ""]
-        rows[mark] = [keys[mark], fact_of[mark]["key"][:32], mark[1], str(fact_of[mark]["lines"]), verdict] + cells
-
-    with open(kept_path, "w", encoding="utf-8", newline=NL) as handle:
-        for mark in mine:
-            handle.write(TAB.join(rows[mark]) + NL)
+    save()
+    mine = [mark for mark in mine if mark in rows]
     tallies = {}
     for mark in mine:
         entry = tallies.setdefault(rows[mark][4], [0, 0, 0, 0, 0, 0])
@@ -850,7 +898,8 @@ def tested():
         for at in range(4):
             entry[2 + at] += int(rows[mark][5 + at] or 0) if at < 4 and len(rows[mark]) > 5 + at else 0
     out = [f"### Lifted functions beside the kernel's compiled function, part {part + 1} of {parts}" + NL,
-           f"{len(mine):,} functions that lift with everything they call; {len(mine) - len(todo):,} rows kept from an earlier run by key, {len(todo):,} run now. Source of the calls: made on the host on generated inputs (the direct step); none recorded in the kernel." + NL,
+           f"{len(mine) + unreached:,} functions that lift with everything they call; {len(mine) + unreached - len(todo):,} rows kept from an earlier run by key, {len(todo) - unreached:,} run now, "
+           f"{unreached:,} not reached in this run's time (the next run takes them up). Source of the calls: made on the host on generated inputs (the direct step); none recorded in the kernel." + NL,
            "| Verdict | Functions | Lines | Calls | Agree | Differ | Outside the model's claim |", "|---|---|---|---|---|---|---|"]
     for verdict, entry in sorted(tallies.items(), key=lambda item: -item[1][0]):
         out.append(f"| {verdict} | {entry[0]:,} | {entry[1]:,} | {entry[2]:,} | {entry[3]:,} | {entry[4]:,} | {entry[5]:,} |")

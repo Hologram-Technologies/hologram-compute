@@ -32,6 +32,7 @@ Anything else is refused, with its cause: see `Refuse` and the `raise` sites.
 The lifter's text holds no kernel text. What it writes for a kernel function is derived from the
 kernel and must stay in the job that made it.
 """
+import hashlib
 import json
 import re
 import sys
@@ -52,6 +53,11 @@ ALL = (1 << 64) - 1
 MEMORY = "(Map UInt64 UInt8)"
 CALLBACKS = "(Map UInt64 (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) UInt64)))))))"
 NONE = "(ctor Option.none [Ran])"
+NOT_CONSTANT = "a global variable that is not constant"
+ELSEWHERE = "constant data defined in another file"
+# Where the addresses of the globals a function and its callees use are passed: `assemble`
+# writes them in, once it knows what every callee needs.
+TAKES, GIVES = "@@:takes@@", "@@:gives@@"
 # Byte counts that go straight to the eight load and store definitions carried in the prelude.
 SIZES = (1, 2, 4, 8)
 TRAPPED = "(ctor Option.some [Ran] (ctor Ran.trapped))"
@@ -421,10 +427,10 @@ class Module:
             if token in WITH_ARGUMENT and cur.peek() == "(":
                 cur.skip_group()
         if kind != "constant":
-            raise Refuse("a global variable that is not constant")
+            raise Refuse(NOT_CONSTANT)
         shape = read_type(cur)
         if cur.done() or cur.peek() == ",":
-            raise Refuse("constant data defined in another file")
+            raise Refuse(ELSEWHERE)
         tree = read_value(cur, shape)
         return self.bytes_of(shape, tree)
 
@@ -492,6 +498,8 @@ class Function:
         self.notes = set()
         self.data = []  # (address, bytes)
         self.seen_data = {}
+        self.named = {}  # (unit, global) -> the parameter that carries its address
+        self.named_symbols = {}  # that parameter -> (symbol, whether it is this file's own)
         self.count = 0
         self.calls = []  # (symbol, number of arguments) of every function called by name
         self.dry = False
@@ -764,16 +772,38 @@ class Function:
         return f"{self.name}_b{self.reach.index(label)}"
 
     def address_of(self, name, extra=0):
+        """A term for the address of a global, plus a byte offset.
+
+        Constant data defined here is placed at an address the lifter makes up, and its bytes
+        are stored before the first block. Anything else that is plain data (a variable, or
+        data another file defines) is memory like any other: its address is a parameter of the
+        function, one per symbol, and what is there is whatever the memory holds."""
         mark = (self.unit, name)
+        if mark not in self.seen_data and mark not in self.named:
+            try:
+                content = self.module.constant_bytes(name)
+            except Refuse as cause:
+                if str(cause) not in (NOT_CONSTANT, ELSEWHERE):
+                    raise
+                line = self.module.globals[name]
+                if "thread_local" in line:
+                    raise Refuse("thread-local state")
+                internal = bool(re.search(r"= (internal|private)\b", line))
+                stem = clean(name) if clean(name) == name else clean(name) + "_" + hashlib.sha256(name.encode()).hexdigest()[:6]
+                self.named[mark] = "g_" + stem + (f"_u{self.unit}" if internal else "")
+                self.named_symbols[self.named[mark]] = (name, internal)
+                self.notes.add("a global variable, read and written as memory at an address given by name")
+                content = None
+        if mark in self.named:
+            return self.named[mark] if not extra else f"(kAdd {self.named[mark]} {lit(extra)})"
         if mark not in self.seen_data:
-            content = self.module.constant_bytes(name)
             if len(content) > DATA_LIMIT:
                 raise Refuse(f"constant data over {DATA_LIMIT} bytes")
             spot = self.space.constant(mark, len(content))
             self.seen_data[mark] = spot
             self.data.append((spot, content))
             self.notes.add("reads constant data placed at an address the lifter made up")
-        return self.seen_data[mark] + extra
+        return lit(self.seen_data[mark] + extra)
 
     def constant_offset(self, source, steps):
         """A constant getelementptr: the byte offset, or None if any step is not constant."""
@@ -810,13 +840,13 @@ class Function:
         if value[0] == "zero":
             return lit(0)
         if value[0] == "global":
-            return lit(self.address_of(value[1]))
+            return self.address_of(value[1])
         if value[0] == "element":
             base = value[2][0][1]
             offset = self.constant_offset(value[1], value[2][1:])
             if base[0] != "global" or offset is None:
                 raise Refuse("a constant expression the reader does not understand")
-            return lit(self.address_of(base[1], offset))
+            return self.address_of(base[1], offset)
         raise Refuse("a constant expression the reader does not understand")
 
     def operand(self, cur):
@@ -1173,7 +1203,7 @@ class Function:
                 raise Refuse("a phi with no value for a block that jumps to it")
             terms.append(self.term(choices[label], kind))
         terms += [self.value_name(name) for name in sorted(self.live[after])]
-        return f"({self.block_name(after)} {self.memory} callbacks {self.fuel}{''.join(' ' + term for term in terms)})"
+        return f"({self.block_name(after)}{GIVES} {self.memory} callbacks {self.fuel}{''.join(' ' + term for term in terms)})"
 
     def finish(self, label, tokens):
         word = tokens[0]
@@ -1224,7 +1254,7 @@ class Function:
                 body = self.balance(self.lower_block(label, looping))
                 if looping:
                     body = f"(match fuel | Nat.zero => {NONE} | Nat.succ rest => {body})"
-                parameters = [f"memory : {MEMORY}", f"callbacks : {CALLBACKS}", "fuel : Nat"]
+                parameters = [f"{TAKES}memory : {MEMORY}", f"callbacks : {CALLBACKS}", "fuel : Nat"]
                 parameters += [f"v{clean(name)} : UInt64" for name, _, _ in self.phis[label]]
                 parameters += [f"v{clean(name)} : UInt64" for name in sorted(self.live[label])]
                 text = ("definition{" + NL + f"  name: {self.block_name(label)}," + NL + f"  parameters: [{', '.join(parameters)}]," + NL
@@ -1263,9 +1293,9 @@ class Function:
             if name in self.live[self.entry]:
                 passed.append((name, self.cut(f"r{at}", self.width(kind))))
         terms = "".join(" " + term for _, term in sorted(passed))
-        parameters = [f"memory : {MEMORY}", f"callbacks : {CALLBACKS}", "fuel : Nat"] + registers
+        parameters = [f"{TAKES}memory : {MEMORY}", f"callbacks : {CALLBACKS}", "fuel : Nat"] + registers
         definitions.append("definition{" + NL + f"  name: {self.name}," + NL + f"  parameters: [{', '.join(parameters)}]," + NL + "  result: (Option Ran)," + NL
-                           + f"  body: {opening}({self.block_name(self.entry)} {placed} callbacks fuel{terms}){closing}," + NL + "  axioms: [Quot.sound, propext]" + NL + "}" + NL)
+                           + f"  body: {opening}({self.block_name(self.entry)}{GIVES} {placed} callbacks fuel{terms}){closing}," + NL + "  axioms: [Quot.sound, propext]" + NL + "}" + NL)
         return {
             "symbol": self.symbol,
             "name": self.name,
@@ -1283,6 +1313,8 @@ class Function:
             "notes": sorted(self.notes),
             "unit": self.unit,
             "internal": self.internal,
+            # the globals this function itself names: [parameter, symbol, whether the symbol is its file's own]
+            "globals_own": sorted([parameter, symbol, internal] for parameter, (symbol, internal) in self.named_symbols.items()),
             "calls": sorted(set(self.calls)),
             "defect": self.planted,
             "text": NL.join(definitions),
@@ -1390,9 +1422,25 @@ def assemble(records, roots=None):
         if mark in by_mark and mark not in state:
             visit(mark)
     final = []
+    needs = {}  # mark -> {parameter: [symbol, internal, unit]} for the function and everything it calls
     for mark in order:
         record = dict(by_mark[mark])
-        record["text"] = CALL.sub(lambda found: by_mark[settle(record, found.group(1))]["name"], record["text"])
+        mine = {parameter: [symbol, internal, record["unit"] if internal else None] for parameter, symbol, internal in record.get("globals_own", [])}
+        for symbol, _ in record["calls"]:
+            mine.update(needs[settle(record, symbol)])
+        needs[mark] = mine
+        record["globals"] = [{"name": parameter, "symbol": mine[parameter][0], "unit": mine[parameter][2]} for parameter in sorted(mine)]
+
+        def settled(found, record=record, mine=mine):
+            word = found.group(1)
+            if word == ":takes":
+                return "".join(f"{parameter} : UInt64, " for parameter in sorted(mine))
+            if word == ":gives":
+                return "".join(" " + parameter for parameter in sorted(mine))
+            callee = settle(record, word)
+            return by_mark[callee]["name"] + "".join(" " + parameter for parameter in sorted(needs[callee]))
+
+        record["text"] = CALL.sub(settled, record["text"])
         final.append(record)
     return final, refused, holds
 

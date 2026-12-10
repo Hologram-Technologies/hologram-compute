@@ -160,8 +160,18 @@ def native_call(function, arguments, traps):
     return "trap" if os.WIFSIGNALED(status) else int(text)
 
 
+# name -> [(a function of the library that returns the global's address, its size)], in the
+# order of the lifted function's global parameters
+GLOBALS = {}
+
+
 def cases_of(name, library, machine, entry, calls_out):
     arguments, returns, tune, traps = SPECS[name]
+    places = []
+    for locator, size in GLOBALS.get(name, []):
+        where = getattr(library, locator)
+        where.restype, where.argtypes = ctypes.c_void_p, []
+        places.append((ctypes.c_ubyte * size).from_address(where()))
     rnd = random.Random(name)
     function = getattr(library, name)
     function.restype = NATIVE[returns]
@@ -209,14 +219,18 @@ def cases_of(name, library, machine, entry, calls_out):
                 number = values[at] & ((1 << bits) - 1)
                 registers.append(number)
                 passed.append(number - (1 << bits) if kind[0] == "s" and number >> (bits - 1) else number)
+        for place in places:
+            content = bytes(rnd.randrange(256) if case % 4 > 1 else (0 if case % 4 == 0 else 255) for _ in range(len(place)))
+            ctypes.memmove(place, content, len(content))
+            windows.append((ctypes.addressof(place), content))
         got = native_call(function, passed, traps)
-        after = [bytes(buffer.raw) for buffer in held]
+        after = [bytes(buffer.raw) for buffer in held] + [bytes(place) for place in places]
         memory = {}
         for address, content in windows:
             for at, byte in enumerate(content):
                 memory[address + at] = byte
         called = {stand_in_address: lambda a: lambda b: lambda c: lambda d: lambda e: lambda f: (echo[3] if True else 0)}
-        answer = machine.call(entry, [memory, called, FUEL] + registers)
+        answer = machine.call(entry, [ctypes.addressof(place) for place in places] + [memory, called, FUEL] + registers)
         seen["calls"] += 1
         words = [f"{0:x}"] + [f"{r:x}" for r in (registers + [0, 0, 0])[:3]] + ["", "trap:ill" if got == "trap" else f"{got & ((1 << BITS[returns]) - 1) if BITS[returns] else 0:x}"]
         line = " ".join(words) + " e0 " + ",".join(f"{r:x}" for r in (registers + [0] * 6)[:6])

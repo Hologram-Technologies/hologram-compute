@@ -72,6 +72,8 @@ def main():
             continue
         if record["arguments"] > 6 or record["symbol"] in seen:
             continue
+        if record.get("globals"):
+            continue  # its calls would have to say where each global is; the recordings do not yet
         seen.add(record["symbol"])
         registers = "".join(f" (a[{at}]!)" for at in range(record["arguments"]))
         pointers = ", ".join(str(at) for at in record["pointers"])

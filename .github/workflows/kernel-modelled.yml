@@ -488,8 +488,11 @@ jobs:
   tested:
     name: Lifted functions beside the kernel's compiled function (${{ matrix.part }} of 4)
     needs: [ten, survey]
+    # Long, and every change to the lifter makes every row new: it runs when asked for, by a
+    # commit whose message has [compare] or by hand, not on every push.
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[compare]') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 330
     container: debian:trixie-slim
     strategy:
       fail-fast: false
@@ -581,15 +584,17 @@ jobs:
           : > order
           mkdir -p kept out
           here=$(pwd)
-          status=0
-          (cd linux && python3 "$here/repo/vv/kernel/modelled-lift/run.py" tested "$here/order" "$RUNNER_TEMP/tested" "$here/lane" ${{ matrix.part }} 4 "$here/kept/rows.tsv" "$here/out/part.md") > tested.log 2>&1 || status=$?
-          grep -E "^(part |the direct step ran|bundle )" tested.log | tail -5 || true
-          if [ "$status" != 0 ]; then tail -30 tested.log | cut -c1-300; exit "$status"; fi
+          # The whole log stays in the job (a compiler's complaint may quote the kernel); only this
+          # step's own progress lines are shown, as they come.
+          echo 0 > status
+          { (cd linux && TESTED_MINUTES=240 python3 -u "$here/repo/vv/kernel/modelled-lift/run.py" tested "$here/order" "$RUNNER_TEMP/tested" "$here/lane" ${{ matrix.part }} 4 "$here/kept/rows.tsv" "$here/out/part.md") 2>&1 || echo $? > status; }             | tee tested.log | grep --line-buffered -E "^(part |direct list |the direct step ran|bundle )" || true
+          status=$(cat status)
+          if [ "$status" != 0 ]; then grep -E "^(Traceback|  File|[A-Za-z]*Error|AssertionError)" tested.log | tail -20 | cut -c1-300; exit "$status"; fi
           cat out/part.md | tee -a "$GITHUB_STEP_SUMMARY"
           cp kept/rows.tsv out/rows.tsv
           wc -l out/rows.tsv
       - uses: actions/cache/save@v4
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         with:
           path: kept
           key: modelled-tested-${{ matrix.part }}-of-4-${{ github.run_id }}-${{ github.run_attempt }}
@@ -604,7 +609,7 @@ jobs:
   tested-whole:
     name: Lifted functions beside the kernel's compiled function, whole
     needs: [tested]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[compare]')) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6

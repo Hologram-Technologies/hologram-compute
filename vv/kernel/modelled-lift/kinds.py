@@ -39,6 +39,14 @@ def functions():
     def add(name, text, arguments, returns, traps=False, tune=None):
         out.append((name, text, arguments, returns, traps, tune))
 
+    # variables outside any function: memory at an address the function is given by name.
+    # One read, one written, one of the file's own, and one reached only through a callee.
+    add("k_global_read", "u32 kg_a; u8 *where_kg_a(void) { return (u8 *)&kg_a; } u32 k_global_read(u32 x) { return kg_a + x; }", ["u32"], "u32")
+    add("k_global_write", "u64 kg_b; u8 *where_kg_b(void) { return (u8 *)&kg_b; } void k_global_write(u64 x) { kg_b = x * 3; }", ["u64"], "void")
+    add("k_global_own", "static u32 kg_c[4]; u8 *where_kg_c(void) { return (u8 *)kg_c; } u32 k_global_own(u32 i) { kg_c[i & 3] += 7; return kg_c[(i + 1) & 3]; }", ["u32"], "u32")
+    add("k_global_through", "static u16 kg_d; u8 *where_kg_d(void) { return (u8 *)&kg_d; } __attribute__((noinline)) u32 k_global_inner(u32 x) { kg_d ^= x; return kg_d; } "
+        "u32 k_global_through(u32 x) { return k_global_inner(x) + kg_a; }", ["u32"], "u32")
+
     for n in WIDTHS:
         u, s = f"u{n}", f"s{n}"
         for word, sign in (("add", "+"), ("sub", "-"), ("mul", "*"), ("and", "&"), ("or", "|"), ("xor", "^")):
@@ -170,6 +178,10 @@ def main():
         selftest.SPECS[name] = (arguments, returns, tunes[tune], traps)
     lifted, refused = lift.lift_module(text, names, None)
     by_symbol = {record["symbol"]: record for record in lifted}
+    sizes = {"kg_a": 4, "kg_b": 8, "kg_c": 16, "kg_d": 2}
+    for record in lifted:
+        if record["globals"]:
+            selftest.GLOBALS[record["symbol"]] = [("where_" + entry["symbol"], sizes[entry["symbol"]]) for entry in record["globals"]]
     machine = evaluate.Machine(evaluate.read_definitions(module.prelude() + NL + NL.join(record["text"] for record in lifted)))
     failed = []
     agreed = 0
