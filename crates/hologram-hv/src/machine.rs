@@ -32,6 +32,12 @@ pub struct Config {
     pub listeners: Listeners,
     /// The screen's size in pixels; `None` is a machine with no screen.
     pub display: Option<(u32, u32)>,
+    /// The computer has a GPU and the machine is shown in Hologram's own window: the two facts
+    /// `hvGpu` asks of the caller. The third, that the renderer started, is the engine's own.
+    /// Where all three hold the guest draws with the GPU; otherwise in software, as without
+    /// this. Such a machine does not sleep yet.
+    #[cfg(feature = "gpu3d")]
+    pub gpu: bool,
 }
 
 impl Default for Config {
@@ -45,6 +51,8 @@ impl Default for Config {
             echo_console: false,
             listeners: Listeners::default(),
             display: None,
+            #[cfg(feature = "gpu3d")]
+            gpu: false,
         }
     }
 }

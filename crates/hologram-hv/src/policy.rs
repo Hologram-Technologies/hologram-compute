@@ -208,6 +208,77 @@ pub fn screen(width: u32, height: u32) -> bool {
     hologram_hv_policy::hv_screen::run(u64::from(width), u64::from(height))
 }
 
+/// `hvGpu`: whether a guest shown in `window` draws with the computer's GPU. It does exactly
+/// when the window is Hologram's own, the computer has a GPU (`gpu`), and the engine's renderer
+/// started (`renderer`); otherwise it draws in software. Proved: a GPU that is present with a
+/// renderer that started is always used (`gpuAlwaysUsed`), and never without all three
+/// (`gpuNeedsAll`).
+#[must_use]
+pub fn gpu(window: Window, gpu: bool, renderer: bool) -> bool {
+    hologram_hv_policy::hv_gpu::run(window.word(), u64::from(gpu), u64::from(renderer)) == 1
+}
+
+/// What a guest asks of the 3D screen device, as `hvGpuAdmit` sorts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuCommand {
+    /// Make a context.
+    ContextMake = 0,
+    /// Use a context: run commands in it, or destroy it.
+    ContextUse = 1,
+    /// Use a resource in a context.
+    ContextResource = 2,
+    /// Make a resource.
+    ResourceMake = 3,
+    /// Use a resource.
+    ResourceUse = 4,
+}
+
+/// Why the 3D screen device refuses a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuRefusal {
+    /// The context is not one the guest may name here: never made, made already, the
+    /// renderer's own (0), or one past the 256 a guest may hold.
+    Context,
+    /// The resource is not one the guest may name here: never made, made already, or one
+    /// past the 65536 a guest may hold.
+    Resource,
+    /// No such command.
+    Command,
+}
+
+/// `hvGpuAdmit`: whether the 3D screen device passes a guest's command on to the renderer.
+/// The caller says what it knows: whether `context` and the command's resource are ones the
+/// guest made, and how many of each it holds. Proved over those facts: nothing runs in a
+/// context never made, no resource never made is used, and neither count passes its limit.
+/// That the facts are true is the caller's to keep, and what the renderer does with a command
+/// passed on is outside the model.
+///
+/// # Errors
+///
+/// The refusal the device answers the guest with.
+pub fn gpu_admit(
+    command: GpuCommand,
+    context: u32,
+    context_known: bool,
+    resource_known: bool,
+    contexts: usize,
+    resources: usize,
+) -> Result<(), GpuRefusal> {
+    match hologram_hv_policy::hv_gpu_admit::run(
+        command as u64,
+        u64::from(context),
+        u64::from(context_known),
+        u64::from(resource_known),
+        contexts as u64,
+        resources as u64,
+    ) {
+        0 => Ok(()),
+        1 => Err(GpuRefusal::Context),
+        2 => Err(GpuRefusal::Resource),
+        _ => Err(GpuRefusal::Command),
+    }
+}
+
 /// `hvInput`: whether the machine delivers this event. `kind` is 0 for a key (`a` its evdev
 /// code, `b` up or down), 1 for a pointer position (`a`, `b` in 0..=32767), 2 for a pointer
 /// button, 3 for the wheel (`a`, `b` the sizes of the horizontal and vertical steps).
@@ -409,6 +480,19 @@ mod tests {
                 Err(Refusal::Private),
                 "{p}"
             );
+        }
+    }
+
+    /// The GPU is used exactly when the window is ours, a GPU is present and the renderer started.
+    #[test]
+    fn a_guest_draws_with_the_gpu_only_when_all_three_hold() {
+        for window in [Window::Own, Window::Other] {
+            for present in [false, true] {
+                for renderer in [false, true] {
+                    let want = window == Window::Own && present && renderer;
+                    assert_eq!(gpu(window, present, renderer), want);
+                }
+            }
         }
     }
 }

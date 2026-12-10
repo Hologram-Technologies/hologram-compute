@@ -46,7 +46,7 @@ use crate::virtio::input::{Input, InputDevice, InputHost, Kind};
 use crate::virtio::net::{Forwards, Net, PolicyEgress};
 use crate::virtio::serial::Serial;
 use crate::virtio::vsock::{Stream, Vsock, VsockHost};
-use crate::virtio::{GuestMem, Transport};
+use crate::virtio::{Device, GuestMem, Transport};
 use mem::{GuestRam, Pager};
 
 const BACKEND: &[u8] = b"kvm-x86_64";
@@ -71,6 +71,12 @@ struct Bus {
     kick: EventFd,
     stop: AtomicBool,
     why: Mutex<Option<String>>,
+    /// Whether the screen device's work is done on its own thread, not the processor's that
+    /// rang it (the 3D device: the host may draw for milliseconds, and the guest should not
+    /// stand still for them).
+    gpu_later: bool,
+    /// Set when the guest rang the screen device and its thread has not yet taken the work.
+    gpu_due: (Mutex<bool>, Condvar),
 }
 
 impl Bus {
@@ -172,6 +178,12 @@ impl Bus {
             // Sockets live on the device thread.
             drop(t);
             let _ = self.kick.write(1);
+        } else if self.gpu_later && matches!(slot, Slot::Gpu) {
+            drop(t);
+            if let Ok(mut due) = self.gpu_due.0.lock() {
+                *due = true;
+            }
+            self.gpu_due.1.notify_one();
         } else if t.notify(q, &*self.ram) {
             drop(t);
             self.raise(i);
@@ -269,6 +281,8 @@ pub struct KvmMachine {
     vcpus: Vec<VcpuThread>,
     cpuids: Vec<CpuId>,
     device: Option<JoinHandle<()>>,
+    /// The thread that does the screen device's work when it is done later ([`Bus::gpu_later`]).
+    gpu_queue: Option<JoinHandle<()>>,
     store: Arc<PackStore>,
     disk: Arc<Mutex<KappaDisk>>,
     workspace: Workspace,
@@ -347,7 +361,7 @@ impl KvmMachine {
                 forwards.clone(),
             )))),
             Mutex::new(Transport::new(Box::new(Vsock::new(vsock.clone())))),
-            Mutex::new(Transport::new(Box::new(Gpu::new(display.clone())))),
+            Mutex::new(Transport::new(Self::screen_device(&cfg, &display))),
             Mutex::new(Transport::new(Box::new(InputDevice::new(
                 Kind::Keyboard,
                 keys.clone(),
@@ -368,6 +382,9 @@ impl KvmMachine {
                 listeners.call(b);
             }));
         }
+        let gpu_later = transports[Slot::Gpu as usize]
+            .lock()
+            .is_ok_and(|t| t.later());
         let bus = Arc::new(Bus {
             ram: p.ram,
             serial: Mutex::new(serial),
@@ -377,6 +394,8 @@ impl KvmMachine {
             kick: EventFd::new(libc::EFD_NONBLOCK).map_err(host("eventfd"))?,
             stop: AtomicBool::new(false),
             why: Mutex::new(None),
+            gpu_later,
+            gpu_due: (Mutex::new(false), Condvar::new()),
         });
         {
             let b = bus.clone();
@@ -403,6 +422,7 @@ impl KvmMachine {
             vcpus: Vec::new(),
             cpuids,
             device: None,
+            gpu_queue: None,
             store,
             disk,
             workspace: p.workspace,
@@ -451,6 +471,16 @@ impl KvmMachine {
                 .spawn(move || device_loop(&bus))
                 .map_err(host("spawn device thread"))?,
         );
+        if self.bus.gpu_later {
+            let bus = self.bus.clone();
+            self.gpu_queue = Some(
+                std::thread::Builder::new()
+                    .name("hv-gpu-queue".into())
+                    .stack_size(1 << 20)
+                    .spawn(move || gpu_loop(&bus))
+                    .map_err(host("spawn screen device thread"))?,
+            );
+        }
         ready.wait();
         Ok(())
     }
@@ -791,6 +821,10 @@ impl KvmMachine {
         if let Some(d) = self.device.take() {
             let _ = d.join();
         }
+        self.bus.gpu_due.1.notify_all();
+        if let Some(d) = self.gpu_queue.take() {
+            let _ = d.join();
+        }
         if let Some(p) = &self.pager {
             p.stop();
         }
@@ -895,6 +929,38 @@ fn set_memory(vm: &VmFd, ram: &GuestRam, dirty_log: bool) -> Result<(), MachineE
         unsafe { vm.set_user_memory_region(region) }.map_err(host("memory slot"))?;
     }
     Ok(())
+}
+
+/// The screen device's work, when the guest's processors do not wait for it: each time the
+/// guest rings, both of its queues are served here and the guest is interrupted when answers
+/// are ready. The guest goes on preparing its next commands meanwhile.
+fn gpu_loop(bus: &Bus) {
+    seccomp::confine(seccomp::Role::Device);
+    let i = Slot::Gpu as usize;
+    while !bus.stop.load(Ordering::SeqCst) {
+        let due = {
+            let Ok(due) = bus.gpu_due.0.lock() else {
+                return;
+            };
+            let Ok((mut due, _)) =
+                bus.gpu_due
+                    .1
+                    .wait_timeout_while(due, Duration::from_millis(50), |d| !*d)
+            else {
+                return;
+            };
+            std::mem::take(&mut *due)
+        };
+        if !due {
+            continue;
+        }
+        let raised = bus.transports[i]
+            .lock()
+            .is_ok_and(|mut t| t.notify(0, &*bus.ram) | t.notify(1, &*bus.ram));
+        if raised {
+            bus.raise(i);
+        }
+    }
 }
 
 fn device_loop(bus: &Bus) {
@@ -1041,6 +1107,35 @@ impl KvmMachine {
         r
     }
 
+    /// The screen device: the 3D one where `hvGpu` says the guest draws with the GPU (the
+    /// caller's two facts, and the renderer having started), the software one otherwise.
+    #[cfg(feature = "gpu3d")]
+    fn screen_device(cfg: &Config, display: &Display) -> Box<dyn Device> {
+        use crate::policy::{self, Window};
+        use crate::virtio::gpu::gpu3d::{Gpu3d, CAPSET_VIRGL2};
+        // `Config::gpu` is the caller's word for both of its facts.
+        let window = Window::Own;
+        // The renderer is started only where the caller's facts could let it be used.
+        let device = (cfg.gpu && policy::gpu(window, cfg.gpu, true))
+            .then(|| Gpu3d::start(display.clone(), &[CAPSET_VIRGL2]));
+        let started = matches!(device, Some(Ok(_)));
+        match device {
+            Some(Ok(d)) if policy::gpu(window, cfg.gpu, started) => Box::new(d),
+            other => {
+                if let Some(Err(e)) = other {
+                    eprintln!("hv: {e}; the guest draws in software");
+                }
+                Box::new(Gpu::new(display.clone()))
+            }
+        }
+    }
+
+    /// The screen device: the software one.
+    #[cfg(not(feature = "gpu3d"))]
+    fn screen_device(_cfg: &Config, display: &Display) -> Box<dyn Device> {
+        Box::new(Gpu::new(display.clone()))
+    }
+
     /// Replace the workspace with one saved in the emulator's encoding (written while asleep).
     pub fn adopt_workspace(&self, saved: &[u8]) {
         if let (Some(fs), Ok(mut w)) = (
@@ -1059,6 +1154,12 @@ impl KvmMachine {
 
 impl KvmMachine {
     fn sleep_inner(&mut self) -> Result<(Snapshot, Stats), MachineError> {
+        if self.display.gpu() {
+            // The renderer's state is not saved yet; a sleep would wake to a broken screen.
+            return Err(MachineError::Host(
+                "a machine that draws with the GPU does not sleep yet".into(),
+            ));
+        }
         let written_before = self.store.bytes_written();
         let mut stats = self.read_stats();
         self.agent = None;
@@ -1067,6 +1168,10 @@ impl KvmMachine {
         self.bus.stop.store(true, Ordering::SeqCst);
         let _ = self.bus.kick.write(1);
         if let Some(d) = self.device.take() {
+            let _ = d.join();
+        }
+        self.bus.gpu_due.1.notify_all();
+        if let Some(d) = self.gpu_queue.take() {
             let _ = d.join();
         }
         self.vsock.drop_all();

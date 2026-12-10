@@ -268,5 +268,45 @@ definition{
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }
+
+definition{name: drawSoftware, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: drawGpu, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{
+  name: hvGpu,
+  parameters: [window : Nat, gpu : Nat, renderer : Nat],
+  result: Nat,
+  body: (if ((window =? (windowOwn)) && ((gpu =? 1) && (renderer =? 1))) then (drawGpu) else (drawSoftware)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: gpuAdmit, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: gpuNoContext, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: gpuNoResource, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: gpuNoCommand, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: gpuContextMake, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: gpuContextUse, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: gpuContextResource, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: gpuResourceMake, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: gpuResourceUse, parameters: [], result: Nat, body: 4, executable: true}
+
+definition{
+  name: hvGpuAdmit,
+  parameters: [kind : Nat, context : Nat, contextKnown : Nat, resourceKnown : Nat, contexts : Nat, resources : Nat],
+  result: Nat,
+  body: (if (kind =? (gpuContextMake)) then (if ((0 <? context) && ((contextKnown =? 0) && (contexts <? 256))) then (gpuAdmit) else (gpuNoContext)) else (if (kind =? (gpuContextUse)) then (if (contextKnown =? 1) then (gpuAdmit) else (gpuNoContext)) else (if (kind =? (gpuContextResource)) then (if (contextKnown =? 1) then (if (resourceKnown =? 1) then (gpuAdmit) else (gpuNoResource)) else (gpuNoContext)) else (if (kind =? (gpuResourceMake)) then (if ((resourceKnown =? 0) && (resources <? 65536)) then (gpuAdmit) else (gpuNoResource)) else (if (kind =? (gpuResourceUse)) then (if (resourceKnown =? 1) then (gpuAdmit) else (gpuNoResource)) else (gpuNoCommand)))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
 \end{semanticmodule}
 \end{lexlean}

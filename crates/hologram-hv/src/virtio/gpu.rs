@@ -31,6 +31,10 @@ use std::time::{Duration, Instant};
 use super::{Chain, Device, GuestMem, Queue, F_VERSION_1};
 use crate::kappa::Reader;
 
+#[cfg(all(feature = "gpu3d", target_os = "linux", target_arch = "x86_64"))]
+#[path = "gpu3d.rs"]
+pub mod gpu3d;
+
 /// The side of a compared tile, in pixels.
 pub const TILE: u32 = 64;
 /// The widest screen offered.
@@ -66,7 +70,7 @@ const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
 const RESP_ERR_UNSPEC: u32 = 0x1200;
 const RESP_ERR_INVALID_SCANOUT_ID: u32 = 0x1202;
 const RESP_ERR_INVALID_RESOURCE_ID: u32 = 0x1203;
-const RESP_ERR_INVALID_PARAMETER: u32 = 0x1204;
+const RESP_ERR_INVALID_PARAMETER: u32 = 0x1205;
 const FLAG_FENCE: u32 = 1;
 const EVENT_DISPLAY: u32 = 1;
 
@@ -167,11 +171,24 @@ struct Resource {
     height: u32,
     /// Guest pages behind the pixels: `(address, bytes)`, in order.
     backing: Vec<(u64, u32)>,
+    /// The pixels themselves, where the host holds them: a resource the host's renderer drew,
+    /// read back when the guest flushed it. Not carried across a sleep.
+    pixels: Option<Vec<u8>>,
 }
 
 impl Resource {
     /// Copy `out.len()` bytes that start `off` bytes into the backing.
     fn read(&self, mem: &dyn GuestMem, mut off: u64, mut out: &mut [u8]) -> bool {
+        if let Some(p) = &self.pixels {
+            let from = usize::try_from(off).ok().and_then(|o| p.get(o..));
+            return match from.and_then(|p| p.get(..out.len())) {
+                Some(p) => {
+                    out.copy_from_slice(p);
+                    true
+                }
+                None => false,
+            };
+        }
         for &(addr, len) in &self.backing {
             let len = u64::from(len);
             if off >= len {
@@ -267,6 +284,14 @@ struct Shared {
     /// flushed touches, and the band of pixels being compared.
     marked: Vec<bool>,
     band: Vec<u8>,
+    /// Whether the guest's drawing commands are run by the host's GPU renderer.
+    gpu: bool,
+    /// With the renderer: nanoseconds spent waiting for it to finish what a guest fenced,
+    /// nanoseconds spent reading what it drew back for the screen, the bytes read back, and
+    /// nanoseconds spent obeying the guest's control commands in all (the read-back among
+    /// them, the fence waits not). Then, of the guest's frames: nanoseconds from a frame's
+    /// first control command to its flush answered, and the control commands counted.
+    gpu_work: (u64, u64, u64, u64, u64, u64),
 }
 
 impl Shared {
@@ -310,6 +335,13 @@ impl Display {
         d
     }
 
+    /// Whether the guest's drawing commands are run by the host's GPU renderer (false: the
+    /// guest draws in software and sends pixels).
+    #[must_use]
+    pub fn gpu(&self) -> bool {
+        self.0 .0.lock().is_ok_and(|s| s.gpu)
+    }
+
     /// The size offered to the guest.
     #[must_use]
     pub fn size(&self) -> Option<(u32, u32)> {
@@ -348,6 +380,18 @@ impl Display {
             .lock()
             .map(|s| s.pointer_image.clone())
             .unwrap_or_default()
+    }
+
+    /// With the GPU renderer, since the machine started: nanoseconds spent waiting for it to
+    /// finish what the guest fenced, nanoseconds spent reading what it drew back for the screen,
+    /// the bytes read back, and nanoseconds spent obeying the guest's control commands in all
+    /// (the read-back among them, the fence waits not). All zero for a guest that draws in
+    /// software. Then, of the guest's frames: nanoseconds from a frame's first control command
+    /// to its flush answered (the rest of a frame's time the guest spent away from the device),
+    /// and the control commands counted. For measuring.
+    #[must_use]
+    pub fn gpu_work(&self) -> (u64, u64, u64, u64, u64, u64) {
+        self.0 .0.lock().map_or((0, 0, 0, 0, 0, 0), |s| s.gpu_work)
     }
 
     /// How many pixels the guest has flushed to the screen since the machine started, and how
@@ -597,6 +641,7 @@ impl Gpu {
                         width,
                         height,
                         backing: Vec::new(),
+                        pixels: None,
                     },
                 );
                 ok
@@ -876,6 +921,7 @@ impl Device for Gpu {
                         width,
                         height,
                         backing,
+                        pixels: None,
                     },
                 );
             }

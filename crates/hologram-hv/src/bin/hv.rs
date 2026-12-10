@@ -88,6 +88,8 @@ fn main() {
             let (w, h) = v.split_once('x').expect("--screen WxH");
             (w.parse().expect("--screen"), h.parse().expect("--screen"))
         }),
+        #[cfg(feature = "gpu3d")]
+        gpu: a.contains_key("gpu"),
     };
     let fail = |e: hologram_hv::MachineError| -> ! {
         eprintln!("hv: {e}");
@@ -496,6 +498,7 @@ mod screen {
         let (mut bytes, mut copy, mut done) = (Vec::new(), Vec::new(), Vec::new());
         let (mut frames, mut total) = (first.frames, 0u64);
         let (flushed0, read0) = d.work();
+        let gpu0 = d.gpu_work();
         let t0 = Instant::now();
         while t0.elapsed().as_secs_f64() < secs {
             act(m, t0.elapsed().as_secs_f64());
@@ -540,6 +543,20 @@ mod screen {
             per(flushed - flushed0, frames - first.frames),
             per(read - read0, copy.len() as u64),
         );
+        if d.gpu() {
+            // With the renderer: what a frame cost the host, apart from what a look costs.
+            let (wait, back, bytes, obey, span, count) = d.gpu_work();
+            let n = (frames - first.frames).max(1) as f64;
+            println!(
+                "{name}_gpu_fence_wait_ms_per_frame {:.3}\n{name}_gpu_read_back_ms_per_frame {:.3}\n{name}_gpu_read_back_bytes_per_frame {:.0}\n{name}_gpu_commands_ms_per_frame {:.3}\n{name}_gpu_first_command_to_flush_ms_per_frame {:.3}\n{name}_gpu_commands_per_frame {:.1}",
+                (wait - gpu0.0) as f64 / 1e6 / n,
+                (back - gpu0.1) as f64 / 1e6 / n,
+                (bytes - gpu0.2) as f64 / n,
+                (obey - gpu0.3) as f64 / 1e6 / n,
+                (span - gpu0.4) as f64 / 1e6 / n,
+                (count - gpu0.5) as f64 / n,
+            );
+        }
     }
 
     /// Processor time this process has used, in seconds.
@@ -589,6 +606,10 @@ mod screen {
             Ok(o) => {
                 println!("{what}_exit {}", o.exit_code);
                 let text = [o.stdout.as_slice(), o.stderr.as_slice()].concat();
+                let all = String::from_utf8_lossy(&text).lines().count();
+                if all > 60 {
+                    println!("{what}_lines_not_shown {} (the last 60 follow)", all - 60);
+                }
                 for l in String::from_utf8_lossy(&text)
                     .lines()
                     .rev()
