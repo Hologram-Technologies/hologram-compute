@@ -27,6 +27,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -36,6 +37,7 @@ import lane  # noqa: E402
 import lift  # noqa: E402
 
 NL = chr(10)
+TAB = chr(9)
 # Where the lifted objects are linked from: one folder, so that they sit side by side in the
 # kernel and one stretch of addresses holds them all.
 HOME = "lib"
@@ -92,6 +94,78 @@ def body_lines(text, symbol):
         return 0
     _, brace, end = found[symbol]
     return max(0, end - brace - 1)
+
+
+def kit_certified(spec, tree, work):
+    """The kernel-units session's certified functions, made again in this job: its lane at a
+    pinned commit runs `kernel.py tested` over a `PATH COUNT` list of files, and a row counts
+    when LexLean checked its model and its projection agreed with the compiled original.
+    Returns [(source, symbol, folder in work, shape)] and rows; nothing here leaves the run."""
+    import importlib.util
+    commit, lists = spec["commit"], spec["lists"]
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    kit = os.path.join(work, "kit-lane")
+    if not os.path.isdir(kit):
+        kernel.sh(["git", "fetch", "--depth", "1", "origin", commit], cwd=repo)
+        kernel.sh(["git", "worktree", "add", "--detach", kit, commit], cwd=repo)
+    files = os.path.join(work, "kit-files.txt")
+    with open(files, "w", encoding="utf-8", newline=NL) as handle:
+        for name in lists:
+            with open(os.path.join(kit, "vv", "kernel", "lift", name), encoding="utf-8") as listed:
+                handle.write(listed.read().rstrip(NL) + NL)
+    out = os.path.join(work, "kit-tested")
+    env = dict(os.environ, LIFT_FILES=files)
+    started = time.time()
+    said = subprocess.run([sys.executable, os.path.join(kit, "vv", "kernel", "lift", "kernel.py"), "tested", os.path.abspath(tree), out, "40", "0"],
+                          env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    print("the kit's lane at %s: exit %d after %d s" % (commit[:8], said.returncode, time.time() - started), flush=True)
+    print(NL.join(line for line in said.stdout.splitlines() if line.startswith(("**", "- ", "bundle", "###")))[-3000:], flush=True)
+    spec_ = importlib.util.spec_from_file_location("kit_lift", os.path.join(kit, "vv", "kernel", "lift", "lift.py"))
+    kit_lift = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(kit_lift)
+    taken, rows = [], {}
+    with open(os.path.join(out, "tested.tsv"), encoding="utf-8") as handle:
+        head = handle.readline().rstrip(NL).split(TAB)
+        for line in handle:
+            r = dict(zip(head, line.rstrip(NL).split(TAB)))
+            if r.get("in") != "vmlinux" or r.get("checked") != "kernel-checked" or not re.fullmatch(r"\d+ compared, 0 differ", r.get("side by side", "")):
+                continue
+            body = r.get("body", "-")
+            folder = os.path.join(out, "work", body.split(":")[1][:24]) if ":" in body else ""
+            if not os.path.isfile(os.path.join(folder, "projected.rs")):
+                continue
+            symbol = r["symbol"]
+            mine = os.path.join(work, symbol)
+            os.makedirs(mine, exist_ok=True)
+            with open(os.path.join(folder, "row.json"), encoding="utf-8") as kept:
+                first = json.load(kept)["symbol"]
+            with open(os.path.join(folder, "boundary.rs"), encoding="utf-8") as kept:
+                entry = kept.read()
+            # A body shared by several names: the entry is the same code under this name.
+            entry = entry.replace("extern \"C\" fn %s(" % first, "extern \"C\" fn %s(" % symbol)
+            with open(os.path.join(mine, "boundary.rs"), "w", encoding="utf-8", newline=NL) as kept:
+                kept.write(entry)
+            shutil.copy(os.path.join(folder, "projected.rs"), os.path.join(mine, "lifted_model.rs"))
+            with open(os.path.join(folder, "original.ll"), encoding="utf-8", errors="replace") as kept:
+                lifted = kit_lift.Lift(kit_lift.Function(kit_lift.Module(kept.read()), "original"))
+            lifted.check()
+            extent = {}
+            for _, kind, param, offset, width in lifted.inputs:
+                if kind == "load":
+                    extent[param] = max(extent.get(param, 0), offset + width // 8)
+            for which, param, offset, width, _ in lifted.outputs:
+                if which == "store":
+                    extent[param] = max(extent.get(param, 0), offset + width // 8)
+            shape_ = {"scalars": [[n, int(p["type"][1:])] for n, p in enumerate(lifted.f.params) if p["type"] != "ptr"],
+                      "watched": [[param, size] for param, size in sorted(extent.items())],
+                      "result": 0 if lifted.f.result == "void" else int(lifted.f.result[1:])}
+            taken.append((r["source"], symbol, shape_))
+            rows[symbol] = {"symbol": symbol, "key": r.get("key"), "lift": "lifted", "checked": "kernel-checked",
+                            "differential": r["side by side"], "defect": r.get("planted defect", "-"), "causes": {},
+                            "source": r["source"], "module": "vmlinux", "form": FORM, "part": "certified (projected by LexLean)",
+                            "kit_commit": commit}
+    print("the kit's lane certified %d functions in vmlinux" % len(taken), flush=True)
+    return taken, rows
 
 
 def whole_files(b, tree):
@@ -495,7 +569,7 @@ def batch(queue, name, tree, work, register):
                             print(f"{symbol}: planted translator defect {defect}: {row['defect']}", flush=True)
                             break
             good = kept
-        if good:
+        if good or b.get("certified") or b.get("hand"):
             objects = {}
             for _, symbol in good:
                 out = os.path.join(work, symbol)
@@ -508,6 +582,33 @@ def batch(queue, name, tree, work, register):
                 shutil.copy(flawed_translation[2], os.path.join(work, flawed, "defect_model.rs"))
             else:
                 flawed = next((s for _, s in good if os.path.isfile(os.path.join(work, s, "defect_model.rs"))), None)
+            # The kernel-units session's certified functions, its lane run again here.
+            if b.get("certified"):
+                certified, kit_rows = kit_certified(b["certified"], tree, work)
+                have = {symbol for _, symbol in good}
+                for source, symbol, shape_ in certified:
+                    if symbol in have:
+                        # Certified wins over translated: the same function from LexLean's projection.
+                        if symbol in objects and rows[symbol].get("part", "").startswith("translated"):
+                            good = [(s, n) for s, n in good if n != symbol]
+                        else:
+                            continue
+                    if source not in pristine:
+                        path = os.path.join(tree, source)
+                        if not os.path.isfile(path):
+                            print(f"{symbol}: certified, not linked: its unit {source} is not a file of the tree", flush=True)
+                            continue
+                        with open(path, encoding="utf-8") as handle:
+                            pristine[source] = handle.read()
+                    where = shipped.get(symbol, [])
+                    if len(where) != 1 or not where[0][2] or times_defined(pristine[source], symbol) != 1:
+                        print(f"{symbol}: certified, not linked: not one global function written out once in {source}", flush=True)
+                        continue
+                    rows[symbol] = dict(kit_rows[symbol], original_bytes=where[0][1])
+                    objects[symbol] = kernel.kernel_object(os.path.join(work, symbol), os.path.join(work, symbol, "lifted_model.rs"), "model", symbol)
+                    rows[symbol]["model_bytes"], rows[symbol]["model_data_bytes"] = kernel.text_bytes(objects[symbol])
+                    shapes[symbol] = shape_
+                    good.append((source, symbol))
             # Hand models, translated as one object, for the functions the lane did not give.
             hand_object = None
             if b.get("hand"):

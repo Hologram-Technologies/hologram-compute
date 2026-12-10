@@ -115,6 +115,9 @@ core = true
 functions_in_kernel = 21540
 translate = "lane"
 hand = "vv/kernel/translate/hand"
+# The kernel-units session's certified functions: its lane at this commit (today's lifter,
+# after a9274358) over its first whole-file list, run again in this job.
+certified = { commit = "6bba546d79d209bf0888fea936beecabe65d49ed", lists = ["files-b.txt"] }
 files = [
   "lib/bcd.c",
   "arch/x86/lib/cpu.c",
