@@ -43,4 +43,18 @@ python3 "$here/keep.py" load store "$code" v0 back | grep -q "rows from the stor
 python3 "$here/keep.py" load store other v0 none | grep -q "rows from the store: 0"
 python3 -c 'import json, sys; row = json.load(open(sys.argv[1])); assert row["symbol"] == "f" and row["seconds"] == 3.5, row' back/aa.json
 echo "steps: the store writes a settled row once and reads it back"
+# A recorded call is read by position: hex values shaped like an entry's name (e7, e9, e15) in the
+# arguments, the bytes or the result must not be taken for the entry.
+printf 'ffff e7 e9 e15  e7 e0 e7,e1,2,3,4,5 m>n\nffff e1 0 0 e15 e1 e1 1,2,3,4,5,6\nshort e0\n' > calls
+python3 - "$here" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import kernel
+shapes = {"f0": {"scalars": [(0, 64)], "result": 64}, "f1": {"scalars": [(0, 64)], "result": 64}}
+found, recorded, unread = kernel.calls_of("calls", shapes, ["f0", "f1"])
+assert recorded == 3 and unread == 1, (recorded, unread)
+assert found["f0"] == [((0xe7,), ("m>n",), "e7")], found["f0"]
+assert found["f1"] == [((1,), (), "e1")], found["f1"]
+PY
+echo "steps: a recorded call's entry is read by position, not by its look"
 echo "steps: all passed"
