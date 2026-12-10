@@ -115,6 +115,9 @@ core = true
 functions_in_kernel = 21540
 translate = "lane"
 hand = "vv/kernel/translate/hand"
+# The modelled lifter's functions (Phase 1), from its names-only list, lifted again in this job at
+# this commit and translated. Left out, with its cause, if any step fails.
+modelled = { commit = "14d2844a23ad307ffedbb4a798636afac63b5b5e", list = "vv/kernel/builtin/kernel-modelled.tsv" }
 # The kernel-units session's certified functions: its lane at this commit (lane/lift's head,
 # merged here too) over its first whole-file list, run again in this job.
 certified = { commit = "7e154d4109979c0427d45d1f480611e51b483ab2", lists = ["files-b.txt"] }

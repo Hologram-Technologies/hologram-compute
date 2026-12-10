@@ -884,7 +884,12 @@ def batch(queue, name, tree, work, register):
             if b.get("modelled"):
                 with open(os.path.join(work, "translated_hand-snapshot.json"), encoding="utf-8") as handle:
                     eight_snapshot = json.load(handle)
-                modelled_object, modelled_rs, modelled_rows, modelled_shapes = modelled_part(b["modelled"], tree, work, eight_snapshot)
+                try:
+                    modelled_object, modelled_rs, modelled_rows, modelled_shapes = modelled_part(b["modelled"], tree, work, eight_snapshot)
+                except (RuntimeError, subprocess.CalledProcessError, OSError, ValueError, KeyError) as why:
+                    # The modelled part must never block the rest: its cause is said, the others go on.
+                    print("the modelled functions are left out of this kernel: " + str(why)[:400], flush=True)
+                    modelled_object, modelled_rs, modelled_rows, modelled_shapes = None, None, {}, {}
                 have = {symbol for _, symbol in good}
                 left = {}
                 for symbol, row in modelled_rows.items():
