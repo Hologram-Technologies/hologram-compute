@@ -463,3 +463,151 @@ jobs:
         with:
           name: modelled-survey
           path: out
+
+  # A checked model is not yet a tested one. Every function of configuration B that lifts with
+  # everything it calls is called on the host by the projected lane's direct step (generated
+  # inputs, weighted to the code's boundaries) and the lifted definition is run by compiled Lean
+  # on the same calls; then again with constants raised by one. A row is "modelled" only when
+  # calls agree, none differs, and a planted defect is caught where there is a constant to plant.
+  # Rows are kept by key (the function, everything it calls, the lifter, the direct step), so a
+  # later run pays only for what changed. Four parts, after the other jobs, never more at once.
+  tested:
+    name: Lifted functions beside the kernel's compiled function (${{ matrix.part }} of 4)
+    needs: [ten, survey]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    container: debian:trixie-slim
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    env:
+      TEXTS: hologram-smallest.config
+      LEG: hologram
+    steps:
+      - name: Debian's archive at one instant, and the toolchain
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd gzip tar curl libc6-dev gh
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends python3-blake3 || echo "no python3-blake3 in this archive: keys are sha256"
+          clang --version | head -1
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/checkout@v6
+        with:
+          path: lane
+          ref: ${{ env.LANE_COMMIT }}
+      - name: Fetch the kernel by commit
+        run: |
+          set -eu
+          mkdir linux && cd linux
+          git init -q
+          git fetch -q --depth 1 https://github.com/torvalds/linux.git "$LINUX_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$LINUX_COMMIT"
+      - name: Configure
+        run: |
+          set -eu
+          cd linux
+          make LLVM=1 ARCH=x86_64 tinyconfig
+          cp .config ../tiny.config
+          : > ../ours.config
+          for text in $TEXTS; do cat "../repo/vv/kernel-smallest/$text" >> ../ours.config; done
+          ./scripts/kconfig/merge_config.sh -m .config ../ours.config
+          make LLVM=1 ARCH=x86_64 olddefconfig
+          # Every line of our text must hold in the configuration the kernel settled on.
+          missed=0
+          while IFS= read -r line; do
+            case "$line" in
+              CONFIG_*=*) grep -qxF "$line" .config || { echo "not taken: $line"; missed=1; } ;;
+              "# CONFIG_"*" is not set") name=${line#\# }; name=${name% is not set}; if grep -q "^$name=" .config; then echo "still set: $name"; missed=1; fi ;;
+            esac
+          done < ../ours.config
+          test "$missed" = 0
+          echo "options set: tinyconfig $(grep -c '^CONFIG_' ../tiny.config), smallest $(grep -c '^CONFIG_' .config)"
+          grep -E "^(# )?CONFIG_(SMP|MODULES|BLOCK|NET|INET|PCI|64BIT|PVH|HYPERVISOR_GUEST|KVM_GUEST|ACPI|X86_LOCAL_APIC|X86_IO_APIC|VIRTIO_MMIO|VIRTIO_BLK|EXT4_FS|JBD2|FS_MBCACHE|CRC16|CRC32|CRYPTO_CRC32C|VSOCKETS|VIRTIO_VSOCKETS|DEVTMPFS|KERNEL_[A-Z0-9]+|PREEMPT[A-Z_]*)[= ]" .config || true
+      - name: Build
+        run: |
+          set -eu
+          cd linux
+          make LLVM=1 ARCH=x86_64 LOCALVERSION= -j"$(nproc)" vmlinux bzImage
+          ls -l vmlinux arch/x86/boot/bzImage | awk '{print $5, $9}'
+      - name: LexLean by name, Lean by version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p /tmp/lexlean && cd /tmp/lexlean
+          gh release download "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          tar -xzf "$LEXLEAN_BINARIES"
+          bin=$(find . -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          install -m 755 "$bin" /usr/local/bin/lexlean
+          lexlean --version | head -1
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache/restore@v4
+        with:
+          path: kept
+          key: modelled-tested-${{ matrix.part }}-of-4-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            modelled-tested-${{ matrix.part }}-of-4-
+      - name: Called on the host, and the lifted definitions run on the same calls
+        run: |
+          set -eu
+          : > order
+          mkdir -p kept out
+          here=$(pwd)
+          status=0
+          (cd linux && python3 "$here/repo/vv/kernel/modelled-lift/run.py" tested "$here/order" "$RUNNER_TEMP/tested" "$here/lane" ${{ matrix.part }} 4 "$here/kept/rows.tsv" "$here/out/part.md") > tested.log 2>&1 || status=$?
+          grep -E "^(part |the direct step ran|bundle )" tested.log | tail -5 || true
+          if [ "$status" != 0 ]; then tail -30 tested.log | cut -c1-300; exit "$status"; fi
+          cat out/part.md | tee -a "$GITHUB_STEP_SUMMARY"
+          cp kept/rows.tsv out/rows.tsv
+          wc -l out/rows.tsv
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() }}
+        with:
+          path: kept
+          key: modelled-tested-${{ matrix.part }}-of-4-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: modelled-tested-${{ matrix.part }}
+          path: out
+
+  # The four parts as one table. A call that differs is a fault of the lifter or of the direct
+  # step until shown otherwise: it fails this job, by name.
+  tested-whole:
+    name: Lifted functions beside the kernel's compiled function, whole
+    needs: [tested]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: modelled-tested-*
+          path: parts
+      - name: One table
+        run: |
+          set -eu
+          python3 repo/vv/kernel/modelled-lift/whole.py parts 4 whole.md modelled.tsv | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: modelled-tested-whole
+          path: |
+            whole.md
+            modelled.tsv

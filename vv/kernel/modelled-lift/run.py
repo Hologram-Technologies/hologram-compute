@@ -4,6 +4,8 @@
     run.py selftest IR CALLS WORK            the lifter's own functions, through LexLean and Lean
     run.py ten SPECS ORDER CALLS WORK        the trial's ten kernel functions (run in the kept tree)
     run.py survey ORDER WORK OUT.md OUT.tsv  every function compiled into this kernel (run in its tree)
+    run.py tested ORDER WORK LANE PART OF KEPT.tsv OUT.md
+                                             what lifts, run beside the kernel's compiled function
 
 `selftest` and `ten` lift the named functions, hold the module to `lexlean check`, build the
 generated Lean with the driver and run each function on its calls file; then they plant a defect
@@ -533,5 +535,282 @@ def survey():
     print(text)
 
 
+# ---- every lifted function beside the kernel's compiled function ----------------------------
+
+DEFECT_ROUNDS = 2
+BUNDLE = 250000
+
+
+def tested_one(job):
+    """One source: its functions' facts, and its lifted records as they are and with constant
+    0, 1... of every function raised by one."""
+    import census
+    index, source, command = job
+    try:
+        done = subprocess.run(census.as_text_command(command), shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if done.returncode != 0:
+            return index, source, None, None, None, done.stderr.decode(errors="replace")[-300:]
+        text = done.stdout.decode(errors="replace")
+        facts = [{key: record[key] for key in ("name", "file", "line", "lines", "key")} for record in census.read_module(text, source)]
+        lifted, refused = lift.lift_unit(text, index)
+        wrong = [lift.lift_unit(text, index, which)[0] for which in range(DEFECT_ROUNDS)]
+        return index, source, facts, lifted, wrong, None
+    except Exception as problem:
+        return index, source, None, None, None, repr(problem)
+
+
+def digest_of(text):
+    import hashlib
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def direct_batch(job):
+    """One run of the projected lane's direct step, as it stands, on one list of functions."""
+    lane, out, lines = job
+    os.makedirs(out, exist_ok=True)
+    spec = os.path.join(out, "specs.txt")
+    with open(spec, "w", encoding="utf-8", newline=NL) as handle:
+        handle.write(NL.join(lines) + NL)
+    done = subprocess.run([sys.executable, os.path.join(lane, "vv", "kernel", "lift", "direct.py"), ".", out, spec], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    rows = {}
+    try:
+        for row in json.load(open(os.path.join(out, "recorded", "direct.json"), encoding="utf-8")):
+            rows[row["symbol"]] = (bool(row.get("ran")), row.get("why") or ("something left outside: " + ", ".join(row.get("left", [])[:3]) if row.get("left") else ""))
+    except (OSError, ValueError):
+        rows = None
+    return out, rows, done.stdout[-400:] if rows is None else ""
+
+
+def run_bundle(work, name, records, entries):
+    """Check, build, and run each entry on its calls. entries: [(id, record name, calls path)].
+    Returns (check passed, id -> counts or None)."""
+    text = module.module([record["text"] for record in records])
+    folder, passed, said = project(work, name, text)
+    if not passed:
+        return False, {}
+    code, modules = run(["lexlean", "lean-modules"], cwd=folder, check=False)
+    if code != 0:
+        return False, {}
+    with open(os.path.join(folder, "lean-modules.json"), "w", encoding="utf-8") as out:
+        out.write(modules[modules.index("{"):])
+    wanted = {record_name for _, record_name, _ in entries}
+    with open(os.path.join(folder, "lifted.json"), "w", encoding="utf-8") as out:
+        json.dump([dict({key: value for key, value in record.items() if key != "text"}, symbol=record["name"]) for record in records if record["name"] in wanted], out)
+    space = os.path.join(folder, "lean")
+    os.makedirs(space, exist_ok=True)
+    run([sys.executable, os.path.join(HERE, "workspace.py"), os.path.join(folder, "lean-modules.json"), os.path.join(folder, "lifted.json"), space])
+    code, _ = run(["lake", "build", "modelled"], cwd=space, check=False)
+    counts = {}
+    if code == 0:
+        for mark, record_name, path in entries:
+            done = subprocess.run([os.path.join(space, ".lake", "build", "bin", "modelled"), record_name, path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            found = re.search(r"calls (\d+) agree (\d+) differ (\d+) no-claim (\d+) trapped (\d+)", done.stdout)
+            counts[mark] = tuple(int(part) for part in found.groups()) if found else None
+    shutil.rmtree(folder, ignore_errors=True)
+    return code == 0, counts
+
+
+def tested():
+    import census
+    order_path, work, lane, part, parts, kept_path, out_path = sys.argv[2:9]
+    part, parts = int(part), int(parts)
+    machine = [line.strip() for line in open(order_path) if line.strip()]
+    chosen, _ = census.sources(machine)
+    sources = sorted(chosen)
+    jobs = [(index, source, chosen[source][2]) for index, source in enumerate(sources)]
+    with multiprocessing.get_context("fork").Pool(os.cpu_count() or 2) as pool:
+        results = pool.map(tested_one, jobs, chunksize=4)
+    unread = [(source, problem) for _, source, facts, _, _, problem in results if facts is None]
+    assert not unread, f"{len(unread)} sources could not be read: {unread[:3]}"
+    records, wrongs, fact_of = [], [[] for _ in range(DEFECT_ROUNDS)], {}
+    for index, source, facts, lifted, wrong, _ in results:
+        records += lifted
+        for which in range(DEFECT_ROUNDS):
+            wrongs[which] += wrong[which]
+        for fact in facts:
+            fact_of[(index, fact["name"])] = fact
+    final, _, _ = lift.assemble(records)
+    by_mark = {(record["unit"], record["symbol"]): record for record in final}
+    position = {mark: at for at, mark in enumerate(by_mark)}
+    exported = {}
+    for record in final:
+        if not record["internal"]:
+            exported.setdefault(record["symbol"], record["unit"])
+    calls_of = {mark: [(record["unit"], symbol) if (record["unit"], symbol) in by_mark else (exported[symbol], symbol) for symbol, _ in record["calls"]]
+                for mark, record in by_mark.items()}
+
+    def closure(marks):
+        todo, got = list(marks), set()
+        while todo:
+            mark = todo.pop()
+            if mark not in got:
+                got.add(mark)
+                todo.extend(calls_of[mark])
+        return sorted(got, key=position.get)
+
+    # one function seen in many sources is one row, by the census's rule
+    kept, seen = [], set()
+    for index, source, facts, _, _, _ in results:
+        for fact in facts:
+            mark = (fact["file"], fact["line"], fact["name"]) if fact["file"] else (source, fact["name"])
+            if mark not in seen:
+                seen.add(mark)
+                if (index, fact["name"]) in by_mark:
+                    kept.append((index, fact["name"]))
+    # what a row is named by: the function, everything it calls, this lifter and the direct step
+    stamp = digest_of("".join(open(os.path.join(HERE, name), encoding="utf-8").read() for name in ("lift.py", "prelude.lex", "Driver.lean", "run.py", "workspace.py"))
+                      + os.environ.get("LANE_COMMIT", ""))
+
+    def row_key(mark):
+        return digest_of(stamp + "".join(fact_of[m]["key"] if m in fact_of else by_mark[m]["text"] for m in closure([mark])))[:32]
+
+    mine = sorted((mark for mark in kept if int(fact_of[mark]["key"][:8], 16) % parts == part), key=lambda mark: (fact_of[mark]["key"], mark[1]))
+    known = {}
+    if os.path.exists(kept_path):
+        for line in open(kept_path, encoding="utf-8"):
+            cells = line.rstrip(NL).split(TAB)
+            if len(cells) >= 5:
+                known[cells[0]] = cells
+    keys = {mark: row_key(mark) for mark in mine}
+    rows = {mark: known[keys[mark]] for mark in mine if keys[mark] in known}
+    todo = [mark for mark in mine if mark not in rows]
+    print(f"part {part} of {parts}: {len(mine)} lifted functions, {len(rows)} kept from an earlier run, {len(todo)} to run", flush=True)
+
+    # the direct step, a few at once; a name met twice goes to a later list, since it names its files by name
+    width = os.cpu_count() or 2
+    lists, held = [[] for _ in range(width)], []
+    names_in = [set() for _ in range(width)]
+    for at, mark in enumerate(todo):
+        unit, symbol = mark
+        others = sorted({sources[m[0]] for m in closure([mark]) if m[0] != unit})
+        lines = [f"{symbol} {sources[unit]}"] + ([f"  with {' '.join(others)}"] if others else [])
+        slot = at % width
+        if symbol in names_in[slot]:
+            held.append((mark, lines))
+            continue
+        names_in[slot].add(symbol)
+        lists[slot].append((mark, lines))
+    batches = [(os.path.join(work, f"direct{slot}"), chunk) for slot, chunk in enumerate(lists) if chunk]
+    extra = 0
+    while held:
+        names, chunk, rest = set(), [], []
+        for mark, lines in held:
+            (rest if mark[1] in names else chunk).append((mark, lines))
+            names.add(mark[1])
+        batches.append((os.path.join(work, f"direct-again{extra}"), chunk))
+        held, extra = rest, extra + 1
+    with multiprocessing.get_context("fork").Pool(width) as pool:
+        answers = pool.map(direct_batch, [(lane, out, [line for _, lines in chunk for line in lines]) for out, chunk in batches], chunksize=1)
+    direct = {}
+    for (out, chunk), (_, said, problem) in zip(batches, answers):
+        if said is None:
+            print(f"the direct step gave no table for one list of {len(chunk)}: {problem}")
+            raise SystemExit("the direct step did not run: nothing is kept from this part")
+        for mark, _ in chunk:
+            ran, why = (said or {}).get(mark[1], (False, "the direct step gave no row"))
+            path = os.path.join(out, "recorded", mark[1] + ".calls")
+            direct[mark] = (path if ran and os.path.exists(path) else None, why)
+    print(f"the direct step ran {sum(1 for path, _ in direct.values() if path)} of {len(todo)}", flush=True)
+
+    # compiled Lean on those calls, in bundles; then the same with constants raised
+    wrong_marks = [{(record["unit"], record["symbol"]): record for record in lift.assemble(wrongs[which])[0]} for which in range(DEFECT_ROUNDS)]
+    ready = [mark for mark in todo if direct[mark][0] and by_mark[mark]["arguments"] <= 6]
+    bundles, current, size = [], [], 0
+    for mark in ready:
+        current.append(mark)
+        size += sum(len(by_mark[m]["text"]) for m in closure([mark]))
+        if size > BUNDLE:
+            bundles.append(current)
+            current, size = [], 0
+    if current:
+        bundles.append(current)
+    true_counts, caught, planted_any = {}, {}, {}
+    for at, bundle in enumerate(bundles):
+        inside = closure(bundle)
+        entries = [(mark, by_mark[mark]["name"], direct[mark][0]) for mark in bundle]
+        ok, counts = run_bundle(work, f"t{at}", [by_mark[m] for m in inside], entries)
+        if not ok and len(bundle) > 1:
+            # one function the build refuses must not take its neighbours with it
+            for mark in bundle:
+                ok_one, counts_one = run_bundle(work, f"t{at}s", [by_mark[m] for m in closure([mark])], [(mark, by_mark[mark]["name"], direct[mark][0])])
+                true_counts[mark] = counts_one.get(mark) if ok_one else "refused"
+        else:
+            for mark in bundle:
+                true_counts[mark] = counts.get(mark) if ok else "refused"
+        good = [mark for mark in bundle if isinstance(true_counts.get(mark), tuple) and true_counts[mark][2] == 0 and true_counts[mark][1] > 0]
+        for which in range(DEFECT_ROUNDS):
+            pending = [mark for mark in good if mark not in caught]
+            if not pending:
+                break
+            table = wrong_marks[which]
+            with_constant = [mark for mark in pending if any(table[m]["defect"] for m in closure([mark]) if m in table)]
+            for mark in with_constant:
+                planted_any[mark] = True
+            if not with_constant:
+                continue
+            inside = closure(with_constant)
+            if any(m not in table for m in inside):
+                continue
+            ok, counts = run_bundle(work, f"d{at}_{which}", [table[m] for m in inside], [(mark, table[mark]["name"], direct[mark][0]) for mark in with_constant])
+            for mark in with_constant:
+                got = counts.get(mark) if ok else None
+                if got and got[2] > 0:
+                    caught[mark] = got[2]
+        print(f"bundle {at + 1} of {len(bundles)}: {len(bundle)} functions", flush=True)
+
+    for mark in todo:
+        counts = true_counts.get(mark)
+        path, why = direct[mark]
+        if not path:
+            verdict, cells = "not run", ["", "", "", "", "", "", "direct: " + (why or "not run")[:120]]
+        elif by_mark[mark]["arguments"] > 6:
+            verdict, cells = "not run", ["", "", "", "", "", "", "more than six arguments"]
+        elif counts == "refused" or counts is None:
+            verdict, cells = "not built", ["", "", "", "", "", "", "the generated Lean did not build or the driver gave no count"]
+        else:
+            if counts[2] > 0:
+                verdict = "differs"
+            elif counts[1] == 0:
+                verdict = "no claim"
+            elif mark in caught:
+                verdict = "modelled"
+            elif not planted_any.get(mark):
+                verdict = "modelled, no constant to plant"
+            else:
+                verdict = "agrees, defect not caught"
+            cells = [str(part_) for part_ in counts] + [str(caught.get(mark, 0)), ""]
+        rows[mark] = [keys[mark], fact_of[mark]["key"][:32], mark[1], str(fact_of[mark]["lines"]), verdict] + cells
+
+    with open(kept_path, "w", encoding="utf-8", newline=NL) as handle:
+        for mark in mine:
+            handle.write(TAB.join(rows[mark]) + NL)
+    tallies = {}
+    for mark in mine:
+        entry = tallies.setdefault(rows[mark][4], [0, 0, 0, 0, 0, 0])
+        entry[0] += 1
+        entry[1] += int(rows[mark][3])
+        for at in range(4):
+            entry[2 + at] += int(rows[mark][5 + at] or 0) if at < 4 and len(rows[mark]) > 5 + at else 0
+    out = [f"### Lifted functions beside the kernel's compiled function, part {part + 1} of {parts}" + NL,
+           f"{len(mine):,} functions that lift with everything they call; {len(mine) - len(todo):,} rows kept from an earlier run by key, {len(todo):,} run now. Source of the calls: made on the host on generated inputs (the direct step); none recorded in the kernel." + NL,
+           "| Verdict | Functions | Lines | Calls | Agree | Differ | Outside the model's claim |", "|---|---|---|---|---|---|---|"]
+    for verdict, entry in sorted(tallies.items(), key=lambda item: -item[1][0]):
+        out.append(f"| {verdict} | {entry[0]:,} | {entry[1]:,} | {entry[2]:,} | {entry[3]:,} | {entry[4]:,} | {entry[5]:,} |")
+    causes = {}
+    for mark in mine:
+        if rows[mark][4] in ("not run", "not built"):
+            said = re.sub(r"`[^`]*`|\b[\w.]+\.[ch]\b", "...", rows[mark][-1])
+            said = re.sub(r"(something left outside): .*", r"\1 (the kernel proper, or data that is not constant)", said)
+            causes[said] = causes.get(said, 0) + 1
+    out += ["", "| Why a function was not run | Functions |", "|---|---|"]
+    for said, count in sorted(causes.items(), key=lambda item: -item[1])[:15]:
+        out.append(f"| {said} | {count:,} |")
+    differing = sorted(rows[mark][2] for mark in mine if rows[mark][4] == "differs")
+    out += ["", f"Functions where a call differs ({len(differing)}): " + (", ".join(f"`{name}`" for name in differing[:200]) or "none") + "."]
+    with open(out_path, "w", encoding="utf-8", newline=NL) as handle:
+        handle.write(NL.join(out) + NL)
+    print(NL.join(out))
+
+
 if __name__ == "__main__":
-    {"selftest": selftest, "ten": ten, "survey": survey}[sys.argv[1]]()
+    {"selftest": selftest, "ten": ten, "survey": survey, "tested": tested}[sys.argv[1]]()
