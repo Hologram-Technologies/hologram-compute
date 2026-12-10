@@ -397,6 +397,8 @@ def lane_part(waiting, modules, work, known, take, full, rows):
         lifted = [w[1] for w in group]
         for symbol in lifted:
             os.symlink(os.path.join(os.path.abspath(work), symbol), os.path.join(place, symbol))
+        for number, symbol in enumerate(lifted):
+            BUNDLE_OF[symbol] = ("f%dx_root" % number, place)  # where lane.through roots it
         spent_before = dict(lane.SPENT)
         # The bundle, its halves and its side-by-side tests under one 40-minute limit.
         _deadline.until = time.time() + FUNCTION_SECONDS
@@ -987,21 +989,75 @@ def whole_files(b, tree):
     return found
 
 
-def lane_translated(work, symbol, defect=None):
+TRANSLATED_FROM = {}  # symbol -> "the bundle's project" or "its own project"
+BUNDLE_OF = {}  # symbol -> (its root's name in the bundle, the bundle's folder), set by lane_part
+_SNAPSHOT_LOCKS, _SNAPSHOT_GUARD = {}, threading.Lock()
+
+
+def _snapshot(project, said):
+    """LexLean's snapshot of a project, taken once and kept beside it (one taker at a time)."""
+    with _SNAPSHOT_GUARD:
+        lock = _SNAPSHOT_LOCKS.setdefault(project, threading.Lock())
+    with lock:
+        snapshot = project.rstrip(os.sep) + ".snapshot.json"  # beside the project, not in it
+        if not os.path.isfile(snapshot):
+            began = time.time()
+            data = subprocess.run(["lexlean", "snapshot"], cwd=project, stdout=subprocess.PIPE, check=True).stdout
+            with open(snapshot + ".tmp", "wb") as handle:
+                handle.write(data)
+            os.replace(snapshot + ".tmp", snapshot)
+            print(f"{said}: lexlean snapshot {time.time() - began:.1f} s", flush=True)
+        return snapshot
+
+
+def bundle_project(root, place):
+    """The bundle folder that built this root: lane.through tries a bundle, then its halves
+    (bundle-0a, bundle-0ab, ...), so the deepest folder whose model names the root is the one
+    that answered for it."""
+    found = []
+    for name in os.listdir(place) if os.path.isdir(place) else []:
+        model = os.path.join(place, name, "src", "Lifted.lex.tex")
+        if name.startswith("bundle-") and os.path.isfile(model):
+            with open(model, encoding="utf-8", errors="replace") as handle:
+                if re.search(r"\b%s\b" % re.escape(root), handle.read()):
+                    found.append(os.path.join(place, name))
+    return max(found, key=len) if found else None
+
+
+def lane_translated(work, symbol, defect=None, via=None):
     """The lane's model of one function, lowered by LexLean, translated: the model's Rust that
-    stands where LexLean's projection stood beside the lane's own entry. Returns its path."""
+    stands where LexLean's projection stood beside the lane's own entry. Returns its path.
+    From the bundle project LexLean already checked when there is one (one snapshot for all its
+    roots; via: the function whose model this one repeats), else from the function's own."""
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     sys.path.insert(0, os.path.join(here, "translate"))
     import translate
-    project = os.path.join(work, symbol, "project")
-    snapshot = os.path.join(work, symbol, "snapshot.json")
-    if not os.path.isfile(snapshot):
-        began = time.time()
-        with open(snapshot, "wb") as handle:
-            handle.write(subprocess.run(["lexlean", "snapshot"], cwd=project, stdout=subprocess.PIPE, check=True).stdout)
-        print(f"{symbol}: lexlean snapshot {time.time() - began:.1f} s", flush=True)
-    with open(snapshot, encoding="utf-8") as handle:
-        text, address = translate.module(json.load(handle), "root", defect)
+    root, project = "root", None
+    if (via or symbol) in BUNDLE_OF:
+        named, place = BUNDLE_OF[via or symbol]
+        project = bundle_project(named, place)
+        if project:
+            try:
+                snapshot = _snapshot(project, "bundle " + os.path.relpath(project, work))
+                root = named
+            except subprocess.CalledProcessError as why:
+                print(f"{symbol}: the bundle's snapshot failed ({why}); its own project instead", flush=True)
+                project = None
+    text = None
+    if project is not None:
+        with open(snapshot, encoding="utf-8") as handle:
+            try:
+                text, address = translate.module(json.load(handle), root, defect)
+            except translate.Refused as why:
+                if "entry-not-declared" not in str(why):
+                    raise
+                print(f"{symbol}: {root} is not in the bundle's snapshot; its own project instead", flush=True)
+                project = None
+    if project is None:
+        snapshot = _snapshot(os.path.join(work, symbol, "project"), symbol)
+        with open(snapshot, encoding="utf-8") as handle:
+            text, address = translate.module(json.load(handle), "root", defect)
+    TRANSLATED_FROM[symbol] = "its own project" if project is None else "the bundle's project"
     path = os.path.join(work, symbol, "translated_model.rs" if defect is None else "translated_defect.rs")
     with open(path, "w", encoding="utf-8", newline=NL) as handle:
         handle.write(text)
@@ -1354,6 +1410,22 @@ def batch(queue, name, tree, work, register):
             # Each translation is first run beside the compiled original on this machine, as the
             # projection was; one that differs, or is refused, is left out with its cause.
             import translate
+
+            def translated_one(symbol):
+                """The translation and its run beside the original, for one function."""
+                try:
+                    path, address = lane_translated(work, symbol, via=rows[symbol].get("same_model_as"))
+                except (translate.Refused, subprocess.CalledProcessError) as why:
+                    return None, None, None, None, "refused: " + str(why)[:160]
+                counted, problem = lane.side_by_side(os.path.join(work, symbol), path, "differ-translated", [])
+                return path, address, counted, problem, None
+
+            began = time.time()
+            asked = [symbol for _, symbol in good if symbol in translated_set]
+            with ThreadPoolExecutor(max_workers=int(os.environ.get("KERNEL_JOBS") or 4)) as pool:
+                done = dict(zip(asked, pool.map(translated_one, asked)))
+            if asked:
+                print(f"translated: {len(asked)} functions in {time.time() - began:.0f} s", flush=True)
             kept = []
             for source, symbol in good:
                 row = rows[symbol]
@@ -1362,13 +1434,12 @@ def batch(queue, name, tree, work, register):
                     kept.append((source, symbol))
                     continue
                 row["part"] = "translated (lifted model)"
-                try:
-                    path, address = lane_translated(work, symbol)
-                except (translate.Refused, subprocess.CalledProcessError) as why:
-                    row["translated"] = "refused: " + str(why)[:160]
+                path, address, counted, problem, refused = done[symbol]
+                row["translated_from"] = TRANSLATED_FROM.get(symbol, "-")
+                if refused:
+                    row["translated"] = refused
                     print(f"{symbol}: translation {row['translated']}", flush=True)
                     continue
-                counted, problem = lane.side_by_side(os.path.join(work, symbol), path, "differ-translated", [])
                 row["model_id"] = address
                 row["translated_differential"] = problem or "%d compared, %d differ" % counted
                 print(f"{symbol}: translated {address[:23]}, beside the original: {row['translated_differential']}", flush=True)
@@ -1380,7 +1451,7 @@ def batch(queue, name, tree, work, register):
                     # A planted defect in the translator that this function's answers show.
                     for defect in translate.DEFECTS:
                         try:
-                            changed, _ = lane_translated(work, symbol, defect)
+                            changed, _ = lane_translated(work, symbol, defect, via=row.get("same_model_as"))
                         except translate.Refused:
                             continue
                         counted, problem = lane.side_by_side(os.path.join(work, symbol), changed, "differ-defect-translated", [])
