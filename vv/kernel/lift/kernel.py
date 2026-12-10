@@ -483,7 +483,8 @@ def survey_file(job):
     import signal
     tree, source, where, command, keep = job
     # The unit's intermediate code by κ: its compile command, over this tree and compiler.
-    work = kstore.step("ir", os.environ.get("KAPPA_COMPILER", ""), {"command": kstore.of_bytes(command.encode()), "tree": os.environ.get("KAPPA_TREE")})
+    work = None if os.environ.get("KAPPA_IR") == "0" else kstore.step(
+        "ir", os.environ.get("KAPPA_COMPILER", ""), {"command": kstore.of_bytes(command.encode()), "tree": os.environ.get("KAPPA_TREE")})
     text = kstore.look(work)
     if text is None:
         done = subprocess.run(as_text_command(command), shell=True, cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
