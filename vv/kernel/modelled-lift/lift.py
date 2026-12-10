@@ -54,6 +54,26 @@ ALL = (1 << 64) - 1
 MEMORY = "(Map UInt64 UInt8)"
 CALLBACKS = "(Map UInt64 (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) UInt64)))))))"
 NONE = "(ctor Option.none [Ran])"
+# Call boundaries (BOUNDARY on): a body is lifted on its own instructions only. Every call to
+# another kernel function by name, a variadic one too, goes through `imports`, a map from the
+# callee's import id to a function of the memory and six registers that the harness supplies
+# (the original's code, or a recorded answer). A missing import is none: no claim, never a guess.
+BOUNDARY = os.environ.get("MODELLED_BOUNDARY") == "1"
+IMPORTS = "(Map UInt64 (Fn ((Map UInt64 UInt8)) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Fn (UInt64) (Option Ran)))))))))"
+
+
+def import_id(symbol):
+    """The first 8 bytes of sha256(symbol), little-endian (agreed with Kernel units)."""
+    import hashlib
+    return int.from_bytes(hashlib.sha256(symbol.encode()).digest()[:8], "little")
+
+
+def handed():
+    return "callbacks imports" if BOUNDARY else "callbacks"
+
+
+def handed_parameters():
+    return [f"callbacks : {CALLBACKS}"] + ([f"imports : {IMPORTS}"] if BOUNDARY else [])
 NOT_CONSTANT = "a global variable that is not constant"
 ELSEWHERE = "constant data defined in another file"
 # Where the addresses of the globals a function and its callees use are passed: `assemble`
@@ -219,7 +239,7 @@ def read_type(cur):
         raise Refuse("a type the reader does not understand")
     while cur.peek() == "(":  # a function type, as a call writes it
         cur.skip_group()
-        kind = ("function",)
+        kind = ("function", kind)  # the result type kept: a variadic call's value
     return kind
 
 
@@ -512,6 +532,7 @@ class Function:
         self.named_symbols = {}  # that parameter -> (symbol, whether it is this file's own)
         self.count = 0
         self.calls = []  # (symbol, number of arguments) of every function called by name
+        self.boundaries = set()  # with BOUNDARY: (symbol, arguments, variadic) of every import
         self.dry = False
         self.defect = defect  # None, or which constant (counted from 0) to raise by one
         self.constants = 0
@@ -694,6 +715,7 @@ class Function:
         self.constants = 0
         self.planted = None
         self.calls = []
+        self.boundaries = set()
         live = {label: set() for label in self.reach}
         changed = True
         while changed:
@@ -1451,8 +1473,11 @@ class Function:
         cur.expect("call")
         cur.skip_attributes()
         returns = read_type(cur)
-        if returns[0] == "function":
+        variadic = returns[0] == "function"
+        if variadic and not BOUNDARY:
             raise Refuse("a call with a variable number of arguments")
+        if variadic:
+            returns = returns[1]
         if cur.peek() == "asm":
             text = " ".join(tokens[cur.at:])
             if "ud2" in text or "__bug_table" in text or "0x0f, 0x0b" in text or "0x0f,0x0b" in text:
@@ -1489,11 +1514,24 @@ class Function:
                 self.trap = True
                 self.notes.add("a call of a function that does not return, taken as a trap")
                 return ""
+            if BOUNDARY:
+                if len(terms) > 6:
+                    raise Refuse("a call with more than six arguments, at a boundary")
+                self.boundaries.add((symbol, len(terms), variadic))
+                ran, memory, whole = self.fresh("ran"), self.fresh("m"), self.fresh("u")
+                padded = terms + [lit(0)] * (6 - len(terms))
+                text = (f"(match (kImport imports {lit(import_id(symbol))} {self.memory} {' '.join(padded)}) | Option.none => {NONE} "
+                        f"| Option.some {ran} => (match {ran} | Ran.trapped => {TRAPPED} | Ran.returned {memory} {whole} => ")
+                self.memory = memory
+                if target:
+                    # the register comes back whole; a narrower result is its low bits only
+                    text += self.let(target, self.cut(whole, width) if width is not None else whole)
+                return text
             # which definition this is, is settled when the units are put together
             self.calls.append((symbol, len(terms)))
             ran, memory = self.fresh("ran"), self.fresh("m")
             result = target or self.fresh("u")
-            text = (f"(match (@@{symbol}@@ {self.memory} callbacks {self.fuel}{''.join(' ' + term for term in terms)}) | Option.none => {NONE} "
+            text = (f"(match (@@{symbol}@@ {self.memory} {handed()} {self.fuel}{''.join(' ' + term for term in terms)}) | Option.none => {NONE} "
                     f"| Option.some {ran} => (match {ran} | Ran.trapped => {TRAPPED} | Ran.returned {memory} {result} => ")
             self.memory = memory
             return text
@@ -1587,7 +1625,7 @@ class Function:
                 raise Refuse("a phi with no value for a block that jumps to it")
             terms.append(self.term(choices[label], kind))
         terms += [self.value_name(name) for name in sorted(self.live[after])]
-        return f"({self.block_name(after)}{GIVES} {self.memory} callbacks {self.fuel}{''.join(' ' + term for term in terms)})"
+        return f"({self.block_name(after)}{GIVES} {self.memory} {handed()} {self.fuel}{''.join(' ' + term for term in terms)})"
 
     def finish(self, label, tokens):
         word = tokens[0]
@@ -1744,7 +1782,7 @@ class Function:
                 body = self.balance(self.lower_block(label, looping))
                 if looping:
                     body = f"(match fuel | Nat.zero => {NONE} | Nat.succ rest => {body})"
-                parameters = [f"{TAKES}memory : {MEMORY}", f"callbacks : {CALLBACKS}", "fuel : Nat"]
+                parameters = [f"{TAKES}memory : {MEMORY}"] + handed_parameters() + ["fuel : Nat"]
                 parameters += [f"v{clean(name)} : UInt64" for name, _, _ in self.phis[label]]
                 parameters += [f"v{clean(name)} : UInt64" for name in sorted(self.live[label])]
                 text = ("definition{" + NL + f"  name: {self.block_name(label)}," + NL + f"  parameters: [{', '.join(parameters)}]," + NL
@@ -1783,9 +1821,9 @@ class Function:
             if name in self.live[self.entry]:
                 passed.append((name, self.cut(f"r{at}", self.width(kind))))
         terms = "".join(" " + term for _, term in sorted(passed))
-        parameters = [f"{TAKES}memory : {MEMORY}", f"callbacks : {CALLBACKS}", "fuel : Nat"] + registers
+        parameters = [f"{TAKES}memory : {MEMORY}"] + handed_parameters() + ["fuel : Nat"] + registers
         definitions.append("definition{" + NL + f"  name: {self.name}," + NL + f"  parameters: [{', '.join(parameters)}]," + NL + "  result: (Option Ran)," + NL
-                           + f"  body: {opening}({self.block_name(self.entry)}{GIVES} {placed} callbacks fuel{terms}){closing}," + NL + "  axioms: [Quot.sound, propext]" + NL + "}" + NL)
+                           + f"  body: {opening}({self.block_name(self.entry)}{GIVES} {placed} {handed()} fuel{terms}){closing}," + NL + "  axioms: [Quot.sound, propext]" + NL + "}" + NL)
         tagged = self.origins()
         return {
             "symbol": self.symbol,
@@ -1811,6 +1849,8 @@ class Function:
             "passes": tagged[1],
             "globals_own": sorted([parameter, symbol, internal] for parameter, (symbol, internal) in self.named_symbols.items()),
             "calls": sorted(set(self.calls)),
+            # with call boundaries: each callee reached by an import, [symbol, arguments, variadic]
+            "boundaries": sorted([symbol, count, variadic] for symbol, count, variadic in self.boundaries),
             "defect": self.planted,
             "text": NL.join(definitions),
         }

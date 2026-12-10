@@ -490,6 +490,15 @@ jobs:
           # the register's modelled column for this kernel: key, symbol, the row's words, the cause
           sha256sum modelled.tsv | cut -d' ' -f1 > out/modelled.tsv.sha256
           awk -F'	' '$3 != ""' modelled.tsv | wc -l
+      - name: The same with every call a boundary (each body on its own instructions)
+        run: |
+          set -eu
+          : > order
+          here=$(pwd)
+          mkdir -p "$here/boundary"
+          (cd linux && MODELLED_BOUNDARY=1 python3 "$here/repo/vv/kernel/modelled-lift/run.py" survey "$here/order" "$RUNNER_TEMP/survey-boundary" "$here/boundary/survey.md" "$here/boundary/modelled.tsv") > survey-boundary.log || { tail -40 survey-boundary.log; exit 1; }
+          sed -n '/^### The lifter over every function/,/^| Why a function is not lifted/p' boundary/survey.md | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -A 60 '^| Why a function is not lifted' boundary/survey.md | head -60
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

@@ -24,7 +24,13 @@ TAIL = BS + "end{semanticmodule}" + chr(10) + BS + "end{lexlean}" + chr(10)
 def prelude():
     here = os.path.dirname(os.path.abspath(__file__))
     with open(os.path.join(here, "prelude.lex"), encoding="utf-8") as handle:
-        return handle.read()
+        text = handle.read()
+    import lift
+    if lift.BOUNDARY:
+        # call boundaries: kImport, kept apart so models without imports keep their text
+        with open(os.path.join(here, "imports.lex"), encoding="utf-8") as handle:
+            text += chr(10) + handle.read()
+    return text
 
 
 def module(bodies):
