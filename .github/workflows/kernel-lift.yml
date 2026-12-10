@@ -22,6 +22,9 @@ on:
       bundle:
         description: "tested: functions a LexLean project."
         default: "8"
+      lexlean_rev:
+        description: "tested: an unreleased LexLean by exact commit SHA (40 hex), built once and cached; empty is the release. Test only: no rows, no certified files."
+        default: ""
       verify_width:
         description: "tested: LEXLEAN_VERIFY_WIDTH, LexLean's module verification width (its default is 1)."
         default: "1"
@@ -979,6 +982,40 @@ jobs:
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # An unreleased LexLean, asked for by exact commit SHA (never a branch name), built once per
+      # SHA and kept in GitHub's cache by it: the method of UOR-Foundation/compression's
+      # scripts/lexlean-pin.mjs (cargo install --locked --git ... --rev SHA). Its results are a test
+      # only: they carry the SHA, write no rows and keep no certified files.
+      - uses: actions/cache/restore@v4
+        if: inputs.lexlean_rev != ''
+        id: pin
+        with:
+          path: /tmp/lexlean-pin
+          key: lexlean-pin-${{ inputs.lexlean_rev }}-${{ env.RUST_VERSION }}
+      - name: The pinned LexLean, by SHA
+        if: inputs.lexlean_rev != ''
+        env:
+          REV: ${{ inputs.lexlean_rev }}
+        run: |
+          set -eu
+          case "$REV" in *[!0-9a-f]*|"") echo "lexlean_rev must be a 40-hex commit SHA"; exit 1 ;; esac
+          [ ${#REV} -eq 40 ] || { echo "lexlean_rev must be a 40-hex commit SHA"; exit 1; }
+          if [ ! -x /tmp/lexlean-pin/bin/lexlean ]; then
+            start=$(date +%s)
+            CC=clang CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang "$HOME/.cargo/bin/cargo" install -q --locked --git https://github.com/UOR-Foundation/LexLean --rev "$REV" --root /tmp/lexlean-pin --target-dir /tmp/lexlean-pin-build lexlean
+            rm -rf /tmp/lexlean-pin-build
+            echo "built LexLean $REV in $(( $(date +%s) - start )) s"
+          fi
+          install -m 755 /tmp/lexlean-pin/bin/lexlean /usr/local/bin/lexlean
+          echo "LEXLEAN_TAG=rev-$REV" >> "$GITHUB_ENV"
+          echo "LEXLEAN_BIN_SHA256=$(sha256sum /tmp/lexlean-pin/bin/lexlean | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "LANE_COMPILER_LABEL=verified by LexLean at $REV, unreleased" >> "$GITHUB_ENV"
+          lexlean --version || true
+      - uses: actions/cache/save@v4
+        if: inputs.lexlean_rev != '' && steps.pin.outputs.cache-hit != 'true'
+        with:
+          path: /tmp/lexlean-pin
+          key: lexlean-pin-${{ inputs.lexlean_rev }}-${{ env.RUST_VERSION }}
       # A κ store in this job only, for the certified files; it goes to GitHub's cache at the end.
       - name: The κ store of this job
         run: |
@@ -1080,7 +1117,7 @@ jobs:
           key: kernel-lexlean-projects-w${{ inputs.verify_width }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
       # Verdicts for the results branch: names, addresses and verdicts only (one day).
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && inputs.lexlean_rev == ''
         with:
           name: rows-files-${{ matrix.shard }}
           path: tested/rows
@@ -1090,7 +1127,8 @@ jobs:
       # memo/, as the kappa example writes them) at the fixed path /tmp/kernel-certified; the job
       # "certified" merges the parts into one. The cache stays inside GitHub.
       - name: This part's certified files, in the store's layout
-        if: always()
+        # An unreleased compiler's results keep no certified files: nothing built with it ships.
+        if: always() && inputs.lexlean_rev == ''
         run: |
           mkdir -p /tmp/kernel-certified
           for sub in blobs memo; do
@@ -1098,7 +1136,7 @@ jobs:
           done
           echo "files: $(find /tmp/kernel-certified -type f | wc -l)"
       - uses: actions/cache/save@v4
-        if: always()
+        if: always() && inputs.lexlean_rev == ''
         with:
           path: /tmp/kernel-certified
           key: kernel-certified-part-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}

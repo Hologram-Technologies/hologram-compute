@@ -896,6 +896,12 @@ def tested(tree, out, size, limit, shard=0, of=1):
           f"{CERTIFIED_PUT['no files']} without their files (store {'on' if kstore.ON else 'off'}, tools {'set' if tools else 'unset'}); "
           f"LexLean projects: {lane.PROJECTS['built']} built, {lane.PROJECTS['restored']} taken from the store after verify-artifact, "
           f"{lane.PROJECTS['refused on restore']} refused on restore, {lane.PROJECTS['kept']} kept." + NL)
+    label = os.environ.get("LANE_COMPILER_LABEL")
+    if label:
+        # An unreleased compiler: its own column, never counted as certified.
+        print(f"- **Compiler: {label}.** These verdicts are a test only: not certified, no rows kept, no certified files kept." + NL)
+    print(f"- LexLean: {os.environ.get('LEXLEAN_TAG', '-')}, binary sha256 {os.environ.get('LEXLEAN_BIN_SHA256', '-')}; "
+          + "; ".join(f"{name}={os.environ[name]}" for name in sorted(os.environ) if name.startswith("LEXLEAN_VERIFY_")) + "." + NL)
     print(f"- LexLean's time by step, all projects of this part summed (verification width "
           f"{os.environ.get('LEXLEAN_VERIFY_WIDTH') or '1'}): "
           + ", ".join(f"{step} {seconds:.0f} s" for step, seconds in sorted(lane.SPENT.items())) + "." + NL)
