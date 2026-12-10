@@ -627,10 +627,26 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
                         rows[ident]["defect"] = "no defect could be planted in the translated Rust"
         with open(os.path.join(out, "bundle-%d.log" % (start // size)), "w", encoding="utf-8") as handle:
             handle.write((chr(10) + "=" * 80 + chr(10)).join(log))
-        for name in os.listdir(out):
-            if name.startswith("bundle-%d" % (start // size)) and os.path.isdir(os.path.join(out, name)):
-                for heavy in (".lake", ".lexlean"):
-                    shutil.rmtree(os.path.join(out, name, heavy), ignore_errors=True)
+        # This project's folders alone: bundle-N and its halves (bundle-Na, bundle-Nab, ...), never
+        # bundle-N0 and the like, which may be another project still running beside it.
+        base = "bundle-%d" % (start // size)
+        mine = [name for name in os.listdir(out) if name.startswith(base) and set(name[len(base):]) <= {"a", "b"}
+                and os.path.isdir(os.path.join(out, name))]
+        for name in mine:
+            # Asked for (LANE_SNAPSHOTS=1): LexLean's snapshot of a project that answered, beside it
+            # as <folder>.snapshot.json, taken before its build is cleared.
+            if os.environ.get("LANE_SNAPSHOTS") == "1" and os.path.isdir(os.path.join(out, name, ".lexlean")):
+                # Its standard output alone (run() mixes in the errors), so the file is LexLean's JSON.
+                try:
+                    done = subprocess.run(["lexlean", "snapshot"], cwd=os.path.join(out, name), stdout=subprocess.PIPE,
+                                          stderr=subprocess.DEVNULL, timeout=int(os.environ.get("LANE_STEP_SECONDS") or 2400))
+                    if done.returncode == 0:
+                        with open(os.path.join(out, name + ".snapshot.json"), "wb") as handle:
+                            handle.write(done.stdout)
+                except subprocess.TimeoutExpired:
+                    pass
+            for heavy in (".lake", ".lexlean"):
+                shutil.rmtree(os.path.join(out, name, heavy), ignore_errors=True)
         try:
             import resource
             peak = "; largest LexLean or Lean process so far %d MB" % (resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)
