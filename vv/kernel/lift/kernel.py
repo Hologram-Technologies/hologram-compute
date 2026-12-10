@@ -655,11 +655,19 @@ def tested(tree, out, size, limit, shard=0, of=1):
     # already has a settled row is not run again. A kept row holds verdicts and counts, no text.
     kept_at = os.path.join(out, "rows")
     os.makedirs(kept_at, exist_ok=True)
-    KEPT = ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers")
+    KEPT = ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "seconds")
 
     def address(folder):
-        with open(os.path.join(work, folder, "parts.json"), "rb") as handle:
-            return hashlib.sha256(handle.read()).hexdigest()
+        """What a verdict depends on, besides the tools: the model's text, the program that runs
+        it beside the original (with its entry), and the original alone. A change to the lifter
+        that leaves these the same leaves the verdict standing."""
+        digest = hashlib.sha256()
+        for part in ("parts.json", "differ.rs", "original.ll"):
+            path = os.path.join(work, folder, part)
+            if os.path.isfile(path):
+                with open(path, "rb") as handle:
+                    digest.update(part.encode() + b"\0" + hashlib.sha256(handle.read()).digest())
+        return digest.hexdigest()
 
     todo, reused = [], 0
     for folder in order:

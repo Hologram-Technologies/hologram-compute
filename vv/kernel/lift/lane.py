@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -473,7 +474,11 @@ def through(rows, lifted, out, size=40, workers=4):
                     break
                 mutated = [mutated[0]] + ["definition{" + text for text in mutated[1:]]
                 members.append(("lifted_f%dd%d" % (at, which), "f%dd%d_root" % (at, which), parts["shared"], renamed(mutated, "f%dd%d_" % (at, which))))
+        began = time.time()
         got = bundle_or_halves(os.path.join(out, "bundle-%d" % (start // size)), members, log)
+        # LexLean's time for the bundle, shared out evenly: a function's own part of it is not measured.
+        for ident in group:
+            rows[ident]["seconds"] = round((time.time() - began) / len(group), 1)
         for ident in group:
             status = got.get("lifted_f%d" % lifted.index(ident), ("", None))[0]
             if status.startswith("LLV7013"):
@@ -502,6 +507,7 @@ def through(rows, lifted, out, size=40, workers=4):
 
     def beside(ident):
         row, folder, log = rows[ident], os.path.join(out, ident), []
+        began = time.time()
         try:
             library = libraries[ident]
             with open(library, encoding="utf-8") as handle:
@@ -537,6 +543,7 @@ def through(rows, lifted, out, size=40, workers=4):
         except Exception as problem:  # a row must say what stopped it, never be dropped
             row["stopped"] = repr(problem)[:300]
         finally:
+            row["seconds"] = round(row.get("seconds", 0) + time.time() - began, 1)
             with open(os.path.join(folder, "log.txt"), "w", encoding="utf-8") as handle:
                 handle.write((chr(10) + "=" * 80 + chr(10)).join(log))
 

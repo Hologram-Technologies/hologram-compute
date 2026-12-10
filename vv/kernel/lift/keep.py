@@ -22,15 +22,26 @@ import sys
 NL, TAB = chr(10), chr(9)
 LANE = "lane"
 CELLS = ["key", "address", "code", "lexlean", "symbol", "source", "checked", "differential", "defect",
-         "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "run"]
+         "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "seconds", "run"]
 COUNTS = ("projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers")
+FLOATS = ("seconds",)
 
 
 def code(lift_dir):
+    """The tools a verdict depends on beyond the model's address (which already covers the
+    model, the side-by-side program and the original): LexLean, Rust, the Debian snapshot that
+    gives clang, and the lane's planted-defect rule."""
     digest = hashlib.sha256()
-    for part in ("lift.py", "lane.py"):
-        with open(os.path.join(lift_dir, part), "rb") as handle:
-            digest.update(hashlib.sha256(handle.read()).digest())
+    for name in ("LEXLEAN_TAG", "LEXLEAN_BIN_SHA256", "LEAN_TOOLCHAIN", "RUST_VERSION", "DEBIAN_SNAPSHOT"):
+        digest.update(("%s=%s;" % (name, os.environ.get(name, ""))).encode())
+    with open(os.path.join(lift_dir, "lane.py"), encoding="utf-8") as handle:
+        text = handle.read()
+    start = text.index("def with_defect(")
+    digest.update(text[start:text.index(NL + "def ", start + 1)].encode())
+    with open(os.path.join(lift_dir, "lift.py"), encoding="utf-8") as handle:
+        text = handle.read()
+    start = text.index("def mutate(")
+    digest.update(text[start:text.index(NL + "def ", start + 1)].encode())
     return digest.hexdigest()[:32]
 
 
@@ -50,6 +61,11 @@ def put(rows_dir, address, row):
     for count in COUNTS:
         if count in kept and str(kept[count]).lstrip("-").isdigit():
             kept[count] = int(kept[count])
+    for name in FLOATS:
+        try:
+            kept[name] = float(kept[name])
+        except (KeyError, ValueError):
+            kept.pop(name, None)
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(kept, handle)
     return 1
