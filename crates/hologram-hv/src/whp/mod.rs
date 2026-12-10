@@ -1333,6 +1333,9 @@ impl crate::machine::Engine for WhpMachine {
     fn run_cmd(&mut self, cmd: &str, cwd: &str, timeout: Duration) -> Result<Output, MachineError> {
         WhpMachine::run_cmd(self, cmd, cwd, timeout)
     }
+    fn commands(&self) -> Option<crate::agent_proto::Commands> {
+        Some(crate::agent_proto::Commands::new(self.vsock.clone()))
+    }
     fn type_bytes(&self, bytes: &[u8]) {
         WhpMachine::type_bytes(self, bytes);
     }
