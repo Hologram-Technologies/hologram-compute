@@ -61,10 +61,10 @@ jobs:
           # A mistake in the tools or the workload costs a kernel link and a boot: find it here.
           python3 -m py_compile vv/kernel/kit/builtin.py vv/kernel/kit/step_store.py vv/kernel/lift/kernel.py vv/kernel/lift/lane.py vv/kernel/lift/lift.py vv/kernel/translate/translate.py
           sh -n vv/kernel/kit/init
-          # Reuse of a certified function: one changed input (the IR, the config, the lifter,
-          # LexLean, Lean, Rust or the translation rules) must turn reuse into a re-check.
+          # Reuse of a certified function: one changed input (the model, the side-by-side program,
+          # the original, LexLean, Lean, Rust or clang's snapshot) must mean it is checked again.
           command -v b3sum > /dev/null || sudo apt-get install -y -q b3sum > /dev/null
-          python3 vv/kernel/kit/step_store.py planted
+          python3 vv/kernel/kit/builtin.py planted
           all=$(python3 vv/kernel/kit/builtin.py names vv/kernel/builtin/queue.toml)
           if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps(os.environ["ASKED"].split()))'); fi
           # A push runs the queue's last batch alone: one kernel link and one set of boots at a time.
@@ -246,6 +246,17 @@ jobs:
           # The disk used, every 15 seconds, for the peak the last step reports.
           ( while :; do df -B1M --output=used . | tail -1; sleep 15; done ) > /tmp/disk.samples 2>/dev/null &
           before=$(b3sum < out/oracle/vmlinux | cut -d' ' -f1)
+          # Functions Kernel units certified: their rows (verdicts of CI runs) from results/kernel-rows,
+          # read with the same code key that wrote them; their files come from the κ store by step
+          # "certify", each read checked. A function with no row or no files goes through the lane.
+          code=$(python3 repo/vv/kernel/lift/keep.py code repo/vv/kernel/lift)
+          export LANE_TOOLS="lane:$code+lexlean@$LEXLEAN_TAG"
+          if git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" kernel-rows; then
+            python3 repo/vv/kernel/lift/keep.py load kernel-rows "$code" "$LEXLEAN_TAG" work/certified-rows || true
+            export CERTIFIED_ROWS="$PWD/work/certified-rows"
+          fi
+          # Restored stores of the same layout, from GitHub's cache, when Kernel units save them there.
+          export CERTIFIED_STORES="${CERTIFIED_STORES:-}"
           df -h . | tail -1
           python3 repo/vv/kernel/kit/builtin.py batch repo/vv/kernel/builtin/queue.toml "${{ matrix.batch }}" linux work repo/vv/kernel/lift/register.tsv
           # Content addresses of what was linked: the kernel before, and each kernel made here.

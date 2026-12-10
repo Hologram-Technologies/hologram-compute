@@ -82,12 +82,163 @@ def stop_left_in(folder):
 lane.run = _run_within
 
 
+# ---------------------------------------------------------------------------------------------
+# A function Kernel units already certified is not certified again. Its verdict comes only from
+# its row on results/kernel-rows (a CI run's own result, loaded by keep.py into CERTIFIED_ROWS as
+# <address>.json); its projected files come from the κ store under step "certify", each read
+# checked against its κ, from the runner's own store first, then from CERTIFIED_STORES (κ stores
+# of the same layout restored from GitHub's cache), and are kept in the runner's store. This run
+# then runs the side-by-side test and the planted defect again itself. Any miss, any mismatch,
+# any failure: the function goes through the whole lane.
+
+CERTIFIED_ROWS = os.environ.get("CERTIFIED_ROWS") or ""
+CERTIFIED_STORES = [p for p in (os.environ.get("CERTIFIED_STORES") or "").split(":") if p]
+LANE_TOOLS = os.environ.get("LANE_TOOLS") or ""
+
+
+def model_address(out):
+    """The results branch's address of a lifted function: as kernel.py's address() makes it."""
+    import hashlib
+    digest = hashlib.sha256()
+    for part in ("parts.json", "differ.rs", "original.ll"):
+        path = os.path.join(out, part)
+        if os.path.isfile(path):
+            with open(path, "rb") as handle:
+                digest.update(part.encode() + b"\0" + hashlib.sha256(handle.read()).digest())
+    return digest.hexdigest()
+
+
+def certify_key_of(out):
+    """Step "certify" as kernel.py keys it: the three files the verdict rests on, under LANE_TOOLS
+    (the lane's code key, which holds LexLean, Lean, Rust, clang's snapshot and the defect rule)."""
+    return kstore.step_key("certify", {role: kstore.b3_file(os.path.join(out, part)) for role, part in
+                                       (("model", "parts.json"), ("entry", "differ.rs"), ("original", "original.ll"))}, LANE_TOOLS)
+
+
+def certified_files(key, out):
+    """The certified files into out/certified/, from the runner's store or a restored one."""
+    here = os.path.join(out, "certified")
+    os.makedirs(here, exist_ok=True)
+    shapes = ({"projected": "lifted_model.rs", "defect": "defect_model.rs", "boundary": "boundary.rs"},
+              {"projected": "lifted_model.rs", "boundary": "boundary.rs"})
+    for root in [kstore.ROOT] + CERTIFIED_STORES:
+        for shape in shapes:
+            files = {role: os.path.join(here, name) for role, name in shape.items()}
+            if kstore.recall(key, files, root=root):
+                if root != kstore.ROOT:
+                    kstore.settle(key, files)  # a copy kept on this runner
+                return files
+    return None
+
+
+def reused(module, symbol, out, known):
+    """A row like lane.one's for a function certified elsewhere, or None for the whole lane."""
+    if not (CERTIFIED_ROWS and LANE_TOOLS and kstore.ON):
+        return None
+    row = lift.lift(module, symbol, out)
+    if row.get("lift") != "lifted":
+        return None
+    address = model_address(out)
+    path = os.path.join(CERTIFIED_ROWS, address + ".json")
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as handle:
+        earlier = json.load(handle)
+    if earlier.get("checked") != "kernel-checked" or not re.fullmatch(r"\d+ compared, 0 differ", str(earlier.get("differential", ""))):
+        return None
+    files = certified_files(certify_key_of(out), out)
+    if not files:
+        return None
+    with open(files["boundary"], "rb") as a_, open(os.path.join(out, "boundary.rs"), "rb") as b_:
+        if a_.read() != b_.read():
+            return None  # the lift here made another entry than the certified one
+    code, said = lane.run(["clang", "-O2", "-c", "original.ll", "-o", "original.o", "-Wno-override-module"], cwd=out)
+    if code != 0:
+        return None
+    log = []
+    counted, problem = lane.side_by_side(out, files["projected"], "differ", log)
+    if problem or not counted or counted[1] != 0:
+        return None
+    row.update({"checked": "kernel-checked", "certified_by": "results/kernel-rows " + address[:16],
+                "differential": "%d compared, 0 differ" % counted[0], "defect": "not caught", "lockstep": "not run",
+                "inputs": earlier.get("inputs", "-")})
+    for count in ("projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers"):
+        if count in earlier:
+            row[count] = earlier[count]
+    if "defect" in files:
+        flawed, problem = lane.side_by_side(out, files["defect"], "differ-defect", log)
+        if flawed and flawed[1] > 0:
+            row["defect"] = "caught: %d of %d differ" % (flawed[1], flawed[0])
+            shutil.copy(files["defect"], os.path.join(out, "defect_model.rs"))
+    shutil.copy(files["projected"], os.path.join(out, "lifted_model.rs"))
+    with open(os.path.join(out, "log.txt"), "w", encoding="utf-8") as handle:
+        handle.write(("\n" + "=" * 80 + "\n").join(log))
+    print(f"{symbol}: certified by its row, checked here again: {row['differential']}, defect {row['defect']}", flush=True)
+    return row
+
+
+def planted():
+    """The planted test of reuse: the certify key and the row's address must change with every
+    input a verdict depends on, so that one changed input means the function is checked again."""
+    import tempfile
+    import keep
+    lift_dir = os.path.join(os.path.dirname(HERE), "lift")
+    base = {"LEXLEAN_TAG": "v0.4.6", "LEXLEAN_BIN_SHA256": "1" * 64, "LEAN_TOOLCHAIN": "leanprover/lean4:v4.32.2",
+            "RUST_VERSION": "1.97.1", "DEBIAN_SNAPSHOT": "20261201T000000Z"}
+    out = tempfile.mkdtemp()
+    for part in ("parts.json", "differ.rs", "original.ll"):
+        with open(os.path.join(out, part), "w") as handle:
+            handle.write(part + " as lifted\n")
+
+    def key_and_address(env):
+        os.environ.update(env)
+        global LANE_TOOLS
+        LANE_TOOLS = "lane:%s+lexlean@%s" % (keep.code(lift_dir), env["LEXLEAN_TAG"])
+        return certify_key_of(out), model_address(out)
+
+    first = key_and_address(base)
+    assert first == key_and_address(dict(base)), "the key is not stable"
+    changed = []
+    for name in base:
+        changed.append((name, key_and_address(dict(base, **{name: base[name] + "x"}))))
+    key_and_address(base)
+    for part in ("parts.json", "differ.rs", "original.ll"):
+        with open(os.path.join(out, part), "a") as handle:
+            handle.write("changed\n")
+        changed.append((part, key_and_address(base)))
+        with open(os.path.join(out, part), "w") as handle:
+            handle.write(part + " as lifted\n")
+    for name, (key, address) in changed:
+        assert key != first[0], "changing %s did not change the certify key" % name
+    for name, (key, address) in changed[len(base):]:
+        assert address != first[1], "changing %s did not change the row's address" % name
+    # With a store that gives back anything, only the key decides what is found.
+    real = kstore.recall
+    kstore.recall = lambda key, files, root=None: key == first[0]
+    try:
+        assert certified_files(first[0], out), "the unchanged key was not found"
+        for name, (key, _) in changed:
+            assert not certified_files(key, out), "changing %s still found the certified files" % name
+    finally:
+        kstore.recall = real
+        shutil.rmtree(out)
+    print("planted: each of %d inputs changed means the function is checked again" % len(changed))
+
+
 def lane_one_within(module, symbol, out, known):
     """lane.one under the function's deadline; a function that ran out says so in its causes."""
     _deadline.until = time.time() + FUNCTION_SECONDS
     started = time.time()
     try:
-        row = lane.one(module, symbol, out, known)
+        try:
+            row = reused(module, symbol, out, known)
+        except Exception as problem:  # reuse is only a shortcut: any failure takes the whole lane
+            print(f"{symbol}: reuse not possible ({problem!r:.200}); the whole lane", flush=True)
+            row = None
+        if row is None:
+            if os.path.isdir(out):
+                shutil.rmtree(out)
+            row = lane.one(module, symbol, out, known)
     except Exception as problem:  # a row must say what stopped it, never be dropped
         row = {"symbol": symbol, "key": None, "lift": "refused", "causes": {}, "stopped": repr(problem)[:300]}
     finally:
@@ -1557,8 +1708,10 @@ def main(argv):
         places(argv[2], argv[3], argv[4])
     elif len(argv) == 4 and argv[1] == "verdict":
         verdict(argv[2], argv[3])
+    elif len(argv) == 2 and argv[1] == "planted":
+        planted()
     else:
-        sys.exit("usage: builtin.py names QUEUE | batch QUEUE NAME TREE WORK REGISTER | places WORK LEG KERNEL | verdict WORK RUNS")
+        sys.exit("usage: builtin.py names QUEUE | batch QUEUE NAME TREE WORK REGISTER | places WORK LEG KERNEL | verdict WORK RUNS | planted")
 
 
 if __name__ == "__main__":
