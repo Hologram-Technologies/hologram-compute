@@ -1231,7 +1231,17 @@ class Function:
             if text.startswith("%") and text[1:].lower() in asm.REGISTERS:
                 reg, width = asm.REGISTERS[text[1:].lower()]
                 return {"kind": "named", "reg": reg, "width": width}, width
-            raise refuse("an operand the reader does not understand")
+            # what kind of operand it is, in words (the table never shows the text)
+            if "(%rip)" in text:
+                raise refuse("an operand: an address relative to the instruction")
+            if re.search(r"%[gf]s:", text):
+                raise refuse("an operand: per-CPU memory")
+            modifier = re.fullmatch(r"\$\{?\d+:(\w)\}?", text)
+            if modifier:
+                raise refuse(f"an operand: one with the modifier {modifier.group(1)}")
+            if re.search(r"\(", text):
+                raise refuse("an operand: memory at an offset")
+            raise refuse("an operand of another form")
 
         def get(op, width):
             if op["kind"] == "imm":
@@ -1313,6 +1323,30 @@ class Function:
             (source, _), (target_op, _) = places
             if name == "mov":
                 put(target_op, width, get(source, width))
+                continue
+            if name in ("bsf", "bsr", "tzcnt", "lzcnt", "popcnt"):
+                value = self.fresh("w")
+                out.append(self.let(value, get(source, width)))
+                empty = f"(prim equal {value} {lit(0)} : Bool)"
+                trailing = f"(kTrailing {value} {width} {lit(0)})"
+                leading = f"(kLeading {value} {lit(1 << (width - 1))} {width} {lit(0)})"
+                if name in ("bsf", "bsr"):
+                    # a zero source leaves the destination as it was, as these processors do
+                    old = get(target_op, width)
+                    found_bit = trailing if name == "bsf" else f"(kSub {lit(width - 1)} {leading})"
+                    made = f"(if {empty} then {old} else {found_bit})"
+                else:
+                    made = {"tzcnt": trailing, "lzcnt": leading, "popcnt": f"(kOnes {value} {width} {lit(0)})"}[name]
+                result = self.fresh("w")
+                out.append(self.let(result, made))
+                put(target_op, width, result)
+                if name in ("tzcnt", "lzcnt"):
+                    flag("c", truth(empty))
+                    flag("z", truth(f"(prim equal {result} {lit(0)} : Bool)"))
+                else:
+                    flag("z", truth(empty))
+                    flags["c"] = lit(0) if name == "popcnt" else None
+                flags["s"] = None
                 continue
             if name in ("bt", "bts", "btr", "btc"):
                 index = get(source, source.get("width") or width) if source["kind"] != "imm" else lit(source["value"] & (width - 1))

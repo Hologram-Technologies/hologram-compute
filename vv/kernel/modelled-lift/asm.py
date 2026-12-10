@@ -24,7 +24,7 @@ import re
 # and what a newer processor would run in its place (the first form is the one read).
 BOOKS = {".smp_locks", ".altinstructions", ".altinstr_replacement", ".altinstr_aux"}
 NOTHING = {"pause", "nop", "mfence", "lfence", "sfence", "prefetch", "prefetchw", "prefetcht0", "prefetchnta"}
-PLAIN = {"mov", "add", "sub", "and", "or", "xor", "inc", "dec", "neg", "not", "xadd", "xchg", "cmpxchg", "bt", "bts", "btr", "btc", "cmp", "test", "sbb", "adc"}
+PLAIN = {"bsf", "bsr", "tzcnt", "lzcnt", "popcnt", "mov", "add", "sub", "and", "or", "xor", "inc", "dec", "neg", "not", "xadd", "xchg", "cmpxchg", "bt", "bts", "btr", "btc", "cmp", "test", "sbb", "adc"}
 CONDITIONS = {
     "c": "c", "b": "c", "nae": "c", "nc": "nc", "ae": "nc", "nb": "nc", "e": "z", "z": "z", "ne": "nz", "nz": "nz",
     "a": "a", "nbe": "a", "be": "be", "na": "be", "s": "s", "ns": "ns",
@@ -45,7 +45,7 @@ STATE = {
     "the stack pointer": {"push", "pop"},
     "a string instruction": {"rep", "repe", "repne", "movs", "stos", "cmps", "scas", "lods"},
 }
-OTHER_ARITHMETIC = {"bsf", "bsr", "tzcnt", "lzcnt", "popcnt", "bswap", "shl", "shr", "sar", "sal", "rol", "ror", "rcl", "rcr", "imul", "mul", "div", "idiv", "lea", "crc32", "movz", "movs", "cmov", "set",
+OTHER_ARITHMETIC = {"bswap", "shl", "shr", "sar", "sal", "rol", "ror", "rcl", "rcr", "imul", "mul", "div", "idiv", "lea", "crc32", "movz", "movs", "cmov", "set",
                     "shld", "shrd", "andn", "cwtl", "cltq", "cqto", "cltd", "movzb", "movzw", "movsb", "movsw", "movsl"}
 REGISTERS = {}
 for base in ("a", "b", "c", "d"):

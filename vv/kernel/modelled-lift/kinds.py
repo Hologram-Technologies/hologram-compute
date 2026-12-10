@@ -71,6 +71,12 @@ def functions():
     add("k_asm_neg_not", 'u32 k_asm_neg_not(u32 a) { __asm__ volatile("negl %0; notl %0" : "+r"(a) : : "cc"); return a; }', ["u32"], "u32")
     add("k_asm_adc", 'u64 k_asm_adc(u64 a, u64 b, u64 c) { __asm__ volatile("addq %1,%0; adcq %2,%0" : "+r"(a) : "r"(b), "r"(c) : "cc"); return a; }', ["u64", "u64", "u64"], "u64")
     add("k_asm_mov", 'u32 k_asm_mov(u32 *p) { u32 v; __asm__ volatile("movl %1,%0" : "=r"(v) : "m"(*p)); return v; }', ["mem:32"], "u32")
+    add("k_asm_fls", 'u32 k_asm_fls(u32 x) { s32 r; __asm__("bsrl %1,%0" : "=r"(r) : "rm"(x), "0"(-1)); return r + 1; }', ["u32"], "u32", tune="sparse")
+    add("k_asm_fls64", 'u64 k_asm_fls64(u64 x) { s64 r = -1; __asm__("bsrq %1,%q0" : "+r"(r) : "rm"(x)); return r + 1; }', ["u64"], "u64", tune="sparse")
+    add("k_asm_ffs", 'u32 k_asm_ffs(u32 x) { s32 r; __asm__("bsfl %1,%0" : "=r"(r) : "rm"(x), "0"(-1)); return r + 1; }', ["u32"], "u32", tune="sparse")
+    add("k_asm_tzcnt", 'u64 k_asm_tzcnt(u64 x) { u64 r; __asm__("tzcnt %1,%0" : "=r"(r) : "rm"(x)); return r; }', ["u64"], "u64", tune="sparse")
+    add("k_asm_lzcnt", 'u32 k_asm_lzcnt(u32 x) { u32 r; __asm__("lzcntl %1,%0" : "=r"(r) : "rm"(x)); return r; }', ["u32"], "u32", tune="sparse")
+    add("k_asm_popcnt", 'u64 k_asm_popcnt(u64 x) { u64 r; __asm__("popcntq %1,%0" : "=r"(r) : "rm"(x)); return r; }', ["u64"], "u64")
     add("k_asm_pause", 'u32 k_asm_pause(u32 x) { __asm__ volatile("rep; nop"); return x + 1; }', ["u32"], "u32")
     add("k_asm_barrier", 'u32 k_asm_barrier(u32 x) { __asm__ volatile("" : : "r"(x) : "memory"); return x ^ 5; }', ["u32"], "u32")
     # the compiler's own atomic steps: on one processor, a load, a step and a store
