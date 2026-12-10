@@ -790,7 +790,10 @@ def tested(tree, out, size, limit, shard=0, of=1):
     # A project at a time, its rows kept as soon as it is done: a run that is stopped loses only
     # the project in flight. No new project is started once the time allowed is nearly spent.
     # Several projects side by side (LANE_BUNDLES_AT_ONCE), each its own LexLean folder and lock.
-    at_once = max(1, int(os.environ.get("LANE_BUNDLES_AT_ONCE") or 1))
+    # "auto": one project per two cores, LexLean's build and the Lean beside it each a core at full
+    # load (UORust's production_build, UOR-Foundation/UORust, crates/uorust/src/certify.rs).
+    asked = os.environ.get("LANE_BUNDLES_AT_ONCE") or "1"
+    at_once = max(1, (os.cpu_count() or 2) // 2 if asked == "auto" else int(asked))
     project_size, size = size, size * at_once
     began, allowed, unreached = time.time(), float(os.environ.get("LIFT_SECONDS") or 0), 0
     for start in range(0, len(todo), size):

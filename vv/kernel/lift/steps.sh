@@ -154,6 +154,38 @@ for at, (kind, text) in enumerate(kinds):
     assert answer(text, "d%d" % at) != first, kind
 PY
 echo "steps: defects are planted in the translated Rust, build, and change the answer"
+# A project's build with LexLean stood in for: a root it refuses is taken out and the rest built
+# again in the same checked project; a root rejected inside a batch (LLV7015) is built alone.
+python3 - "$here" <<'PY'
+import json, os, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+import lane
+builds = []
+def stand_in(argv, cwd=None, limit=3600):
+    if argv[:3] == ["lexlean", "production", "targets"]:
+        return 0, '{"id": "rust-core", "digest": "d1"}'
+    if argv[:3] != ["lexlean", "production", "build"]:
+        return 0, ""
+    roots = [r["root"].split(".")[-1] for r in json.load(open(os.path.join(cwd, "request.json")))["roots"]]
+    builds.append(roots)
+    if "f2x_root" in roots:
+        return 1, "error[LLB6005]: refused `KernelUnit.Lifted.f2x_root`"
+    if "f1x_root" in roots and len(roots) > 1:
+        return 1, "error[LLV7015]: rejected `KernelUnit.Lifted.f1x_root`"
+    bundle, result = os.path.join(cwd, ".lexlean", "production", "b"), {"roots": []}
+    for root in roots:
+        package = "lifted_f" + root[1:root.index("x")]
+        os.makedirs(os.path.join(bundle, "packages", "rust-core", package, "src"))
+        open(os.path.join(bundle, "packages", "rust-core", package, "src", "lib.rs"), "w").write("pub fn run() {}")
+        result["roots"].append({"package": package, "certification": {"status": "kernel-checked"}})
+    json.dump(result, open(os.path.join(bundle, "result.json"), "w"))
+    return 0, ""
+lane.run = stand_in
+got = lane.project_bundle(os.path.join(tempfile.mkdtemp(), "bundle-0"), [("lifted_f%d" % i, "f%dx_root" % i, [], "definition{x}") for i in range(4)], [])
+assert {k: v[0] for k, v in got.items()} == {"lifted_f0": "kernel-checked", "lifted_f1": "kernel-checked", "lifted_f2": "LLB6005: refused `KernelUnit.Lifted.f2x_root`", "lifted_f3": "kernel-checked"}, got
+assert builds == [["f0x_root", "f1x_root", "f2x_root", "f3x_root"], ["f0x_root", "f1x_root", "f3x_root"], ["f0x_root", "f3x_root"], ["f1x_root"]], builds
+PY
+echo "steps: a refused root leaves its project's build, and a batch's kernel rejection is built alone"
 # The κ store, when this job built `kappa`: a result bound to a key comes back, an unbound key
 # misses, and a built tree goes in without its source and comes back joined to it.
 if [ -n "${KAPPA_BIN:-}" ]; then

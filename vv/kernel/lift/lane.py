@@ -307,28 +307,66 @@ def project_bundle(folder, members, log):
     if len(digests) != 1:
         return all_refused("no one rust-core target is offered")
     digest = digests.pop()
-    request = {"spec": "lexlean/production-request/2",
-               "roots": [{"root": "KernelUnit.Lifted." + root, "package": {"name": package, "version": "0.1.0"},
-                          "targets": [{"id": "rust-core", "digest": digest}]}
-                         # LexLean takes the roots of a request only in ascending order of name.
-                         for package, root, _, _ in sorted(members, key=lambda member: member[1])]}
-    with open(os.path.join(folder, "request.json"), "w", encoding="utf-8") as handle:
-        json.dump(request, handle, separators=(",", ":"))
-    shutil.rmtree(os.path.join(folder, ".lexlean", "production"), ignore_errors=True)
-    refused = settle(["lexlean", "production", "build", "--request", "request.json"])
-    if refused:
-        return all_refused(refused)
-    produced = os.path.join(folder, ".lexlean", "production")
-    bundles = [os.path.join(produced, name) for name in sorted(os.listdir(produced)) if os.path.isdir(os.path.join(produced, name))]
-    if len(bundles) != 1:
-        return all_refused("the projection left %d bundles" % len(bundles))
-    code, said = run(["lexlean", "production", "verify-artifact", bundles[0]], cwd=folder)
-    log.append(said)
-    if code != 0:
-        return all_refused(code_of(said))
-    if key and run(["env", "KAPPA_ROOT=" + roots[0], "sh", kappa_sh, "dirs-put", key, "production=" + produced], cwd=folder)[0] == 0:
-        PROJECTS["kept"] += 1
-    return read_result(folder, members, bundles[0], log)
+    # The build, after UORust's production_build (UOR-Foundation/UORust, crates/uorust/src/certify.rs,
+    # MIT or Apache-2.0): a root LexLean names in a refusal is taken out and the rest built again
+    # in this same checked project (no new check, no halving); a root the kernel rejects inside a
+    # batch (LLV7015) is built alone afterwards, as such roots are accepted alone. A refusal naming
+    # no root is the project's, and goes to the halves as before.
+    def at_of(text):
+        return {int(n) for n in re.findall(r"KernelUnit\.Lifted\.f(\d+)x_", text)}
+
+    by_at = {int(re.match(r"f(\d+)x_root", member[1]).group(1)): member for member in members}
+    pending, alone, out, builds = [sorted(by_at)], [], {}, 0
+    while pending or alone:
+        batch = pending.pop(0) if pending else [alone.pop(0)]
+        chosen = [by_at[at] for at in batch]
+        request = {"spec": "lexlean/production-request/2",
+                   "roots": [{"root": "KernelUnit.Lifted." + root, "package": {"name": package, "version": "0.1.0"},
+                              "targets": [{"id": "rust-core", "digest": digest}]}
+                             # LexLean takes the roots of a request only in ascending order of name.
+                             for package, root, _, _ in sorted(chosen, key=lambda member: member[1])]}
+        with open(os.path.join(folder, "request.json"), "w", encoding="utf-8") as handle:
+            json.dump(request, handle, separators=(",", ":"))
+        produced = os.path.join(folder, ".lexlean", "production")
+        shutil.rmtree(produced, ignore_errors=True)
+        refused = settle(["lexlean", "production", "build", "--request", "request.json"])
+        if refused:
+            named = at_of(log[-1]) & set(batch)
+            if not named:
+                # Not one root's: the whole first build goes to the halves; a later one is refused.
+                if not out and len(batch) == len(by_at):
+                    return all_refused(refused)
+                out.update({by_at[at][0]: (refused, None) for at in batch})
+                continue
+            for at in sorted(named):
+                if refused.startswith("LLV7015") and len(batch) > 1:
+                    alone.append(at)
+                else:
+                    out[by_at[at][0]] = (refused + (" (built alone)" if len(batch) == 1 else ""), None)
+            rest = [at for at in batch if at not in named]
+            if rest:
+                pending.insert(0, rest)
+            print("project %s: %d roots refused (%s), %d built again without them"
+                  % (os.path.basename(folder), len(named), refused[:40], len(rest)), file=sys.stderr, flush=True)
+            continue
+        bundles = [os.path.join(produced, name) for name in sorted(os.listdir(produced)) if os.path.isdir(os.path.join(produced, name))]
+        if len(bundles) != 1:
+            out.update({by_at[at][0]: ("the projection left %d bundles" % len(bundles), None) for at in batch})
+            continue
+        code, said = run(["lexlean", "production", "verify-artifact", bundles[0]], cwd=folder)
+        log.append(said)
+        if code != 0:
+            out.update({by_at[at][0]: (code_of(said), None) for at in batch})
+            continue
+        builds += 1
+        if len(batch) == len(by_at) and key and \
+                run(["env", "KAPPA_ROOT=" + roots[0], "sh", kappa_sh, "dirs-put", key, "production=" + produced], cwd=folder)[0] == 0:
+            PROJECTS["kept"] += 1
+        # Each build's bundle kept apart, so the next build does not clear what this one made.
+        place = os.path.join(folder, "built-%d" % builds)
+        shutil.move(bundles[0], place)
+        out.update(read_result(folder, chosen, place, log))
+    return out
 
 
 def read_result(folder, members, bundle, log):
@@ -645,7 +683,7 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
                             handle.write(done.stdout)
                 except subprocess.TimeoutExpired:
                     pass
-            for heavy in (".lake", ".lexlean"):
+            for heavy in [".lake", ".lexlean"] + [n for n in os.listdir(os.path.join(out, name)) if n.startswith("built-")]:
                 shutil.rmtree(os.path.join(out, name, heavy), ignore_errors=True)
         try:
             import resource

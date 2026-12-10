@@ -26,8 +26,8 @@ on:
         description: "tested: LEXLEAN_VERIFY_WIDTH, LexLean's module verification width (its default is 1)."
         default: "1"
       at_once:
-        description: "tested: LexLean projects run side by side in one part (bounded by memory; the log gives the peak)."
-        default: "2"
+        description: "tested: LexLean projects run side by side in one part; auto is one per two cores (the log gives the memory peak)."
+        default: "auto"
       shards:
         description: "tested: runners to spread the bodies over."
         default: "1"
