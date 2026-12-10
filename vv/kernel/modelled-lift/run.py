@@ -586,6 +586,26 @@ def survey():
         for (name, cause), entry in sorted(blocks.items(), key=lambda item: (-item[1][order], item[0]))[:40]:
             out.append(f"| `{name}` ({cause}) | {entry[0]:,} | {entry[1]:,} | {entry[2]:,} | {entry[3]:,} |")
         out.append("")
+    # what the translator (lane/translator) takes today: no call through a pointer and no address
+    # the lifter made up (own stack, placed constant data), in the function or anything it calls.
+    # Names only: symbol, unit, source, and the callees it needs with it. `run.py emit` lifts
+    # these inside any job from the same kernel tree, so no lifted text leaves a run.
+    source_of = {index: source for index, source, _, _, _, _ in results}
+
+    def fits(record):
+        return not record.get("indirect") and not any("made up" in note for note in record["notes"])
+
+    takes = [mark for mark in lifted_final if all(fits(by_mark[m]) for m in closure([mark]))]
+    with open(os.path.join(os.path.dirname(out_path) or ".", "translatable.tsv"), "w", encoding="utf-8", newline=NL) as handle:
+        for mark in takes:
+            record = by_mark[mark]
+            inside = [m for m in closure([mark]) if m != mark]
+            line = TAB.join([record["symbol"], str(mark[0]), source_of[mark[0]], str(len(record.get("globals", []))),
+                             ",".join(f"{m[1]}@{m[0]}" for m in inside)])
+            handle.write(line + NL)
+            print("TRANSLATABLE" + TAB + line)
+    out.append(f"The translator takes today (no call through a pointer, no made-up address, in the function or its callees): {len(takes):,} of {len(lifted_final):,} "
+               f"({sum(fact_of[m]['lines'] for m in takes):,} lines); {sum(1 for m in takes if by_mark[m].get('globals')):,} of them name a global." + NL)
     with open(os.path.join(os.path.dirname(out_path) or ".", "base.tsv"), "w", encoding="utf-8", newline=NL) as handle:
         for (name, cause), entry in sorted(blocks.items(), key=lambda item: (-item[1][0], item[0])):
             handle.write(f"{name}{TAB}{cause}{TAB}{entry[0]}{TAB}{entry[1]}{TAB}{entry[2]}{TAB}{entry[3]}{NL}")
@@ -782,6 +802,54 @@ def run_bundle(work, name, records, entries):
             counts[mark] = tuple(int(part) for part in found.groups()) if found else None
     shutil.rmtree(folder, ignore_errors=True)
     return code == 0, counts
+
+
+def emit():
+    """Lift the functions a list names, with everything they call, into one LexLean module.
+
+        run.py emit ORDER LIST.tsv OUT
+
+    ORDER is the same machine order the survey read (so unit numbers match); LIST is lines of
+    `symbol<TAB>unit` (the survey's translatable.tsv will do). Writes OUT/Lifted.lex.tex (the
+    prelude and every needed definition), OUT/records.json (each record without its text) and
+    OUT/entries.tsv (symbol, unit, entry definition). Lifted text of kernel functions: keep OUT
+    inside the run."""
+    import census
+    order_path, list_path, out = sys.argv[2:5]
+    machine = [line.strip() for line in open(order_path) if line.strip()]
+    chosen, _ = census.sources(machine)
+    jobs = [(index, source, command) for index, (source, (_, _, command)) in enumerate(sorted(chosen.items()))]
+    wanted = []
+    for line in open(list_path, encoding="utf-8"):
+        cells = line.rstrip(NL).split(TAB)
+        if len(cells) >= 2 and cells[1].isdigit():
+            wanted.append((int(cells[1]), cells[0]))
+            for callee in (cells[4].split(",") if len(cells) > 4 and cells[4] else []):
+                symbol, _, unit = callee.rpartition("@")
+                wanted.append((int(unit), symbol))
+    units = sorted({unit for unit, _ in wanted})
+    with multiprocessing.get_context("fork").Pool(os.cpu_count() or 2) as pool:
+        results = pool.map(survey_one, [jobs[unit] for unit in units], chunksize=1)
+    unread = [(source, problem) for _, source, facts, _, _, problem in results if facts is None]
+    if unread:
+        raise SystemExit(f"{len(unread)} sources could not be read, first {unread[0]}")
+    records = [record for result in results for record in result[3]]
+    final = lift.assemble(records)[0]
+    by_mark = {(record["unit"], record["symbol"]): record for record in final}
+    missing = [mark for mark in wanted if mark not in by_mark]
+    if missing:
+        raise SystemExit(f"{len(missing)} listed functions do not lift here, first {missing[0]}: is this the survey's kernel, configuration and lifter?")
+    chosen_marks = set(wanted)
+    keep = [record for record in final if (record["unit"], record["symbol"]) in chosen_marks]
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, "Lifted.lex.tex"), "w", encoding="utf-8", newline=NL) as handle:
+        handle.write(module.module([record["text"] for record in keep]))
+    with open(os.path.join(out, "records.json"), "w", encoding="utf-8") as handle:
+        json.dump([{key: value for key, value in record.items() if key != "text"} for record in keep], handle)
+    with open(os.path.join(out, "entries.tsv"), "w", encoding="utf-8", newline=NL) as handle:
+        for record in keep:
+            handle.write(f"{record['symbol']}{TAB}{record['unit']}{TAB}{record['name']}{NL}")
+    print(f"emitted {len(keep):,} definitions' functions ({len(set(wanted)):,} listed with their callees) into {out}")
 
 
 def tested():
@@ -1031,4 +1099,4 @@ def tested():
 
 
 if __name__ == "__main__":
-    {"selftest": selftest, "ten": ten, "survey": survey, "tested": tested}[sys.argv[1]]()
+    {"selftest": selftest, "ten": ten, "survey": survey, "tested": tested, "emit": emit}[sys.argv[1]]()
