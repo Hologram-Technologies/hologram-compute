@@ -61,6 +61,21 @@ def step_key(step, inputs, tool):
     return b3_bytes(text.encode())
 
 
+COUNTS = {}  # step -> [hits, misses], for the run log
+
+
+def counted(step, hit):
+    pair = COUNTS.setdefault(step, [0, 0])
+    pair[0 if hit else 1] += 1
+    return hit
+
+
+def report():
+    """One line a step: how often the store had it."""
+    for step, (hit, miss) in sorted(COUNTS.items()):
+        print("κ store, step %s: %d hit, %d miss (%.0f%%)" % (step, hit, miss, 100.0 * hit / max(1, hit + miss)), flush=True)
+
+
 def recall(key, outputs_to, root=None):
     """Copy a settled step's outputs to the given paths ({role: path}). True on a full hit.
     root: another store of the same layout (one restored from GitHub's cache); default ROOT."""

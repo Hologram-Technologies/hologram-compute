@@ -124,7 +124,9 @@ def certified_files(key, out):
             if kstore.recall(key, files, root=root):
                 if root != kstore.ROOT:
                     kstore.settle(key, files)  # a copy kept on this runner
+                kstore.counted("certify", True)
                 return files
+    kstore.counted("certify", False)
     return None
 
 
@@ -149,29 +151,39 @@ def reused(module, symbol, out, known):
     with open(files["boundary"], "rb") as a_, open(os.path.join(out, "boundary.rs"), "rb") as b_:
         if a_.read() != b_.read():
             return None  # the lift here made another entry than the certified one
+    if not recheck(out, files, row, earlier):
+        return None
+    row["certified_by"] = "results/kernel-rows " + address[:16]
+    print(f"{symbol}: certified by its row, checked here again: {row['differential']}, defect {row['defect']}", flush=True)
+    return row
+
+
+def recheck(out, files, row, earlier):
+    """The checked model's files ({"projected", "defect"?}) beside this function's own compiled
+    original, side by side, and the planted defect: this run's own check. True when it agrees."""
     code, said = lane.run(["clang", "-O2", "-c", "original.ll", "-o", "original.o", "-Wno-override-module"], cwd=out)
     if code != 0:
-        return None
+        return False
     log = []
     counted, problem = lane.side_by_side(out, files["projected"], "differ", log)
     if problem or not counted or counted[1] != 0:
-        return None
-    row.update({"checked": "kernel-checked", "certified_by": "results/kernel-rows " + address[:16],
-                "differential": "%d compared, 0 differ" % counted[0], "defect": "not caught", "lockstep": "not run",
-                "inputs": earlier.get("inputs", "-")})
+        return False
+    row.update({"checked": "kernel-checked", "differential": "%d compared, 0 differ" % counted[0], "defect": "not caught",
+                "lockstep": "not run", "inputs": earlier.get("inputs", "-")})
     for count in ("projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers"):
         if count in earlier:
             row[count] = earlier[count]
-    if "defect" in files:
+    if files.get("defect"):
         flawed, problem = lane.side_by_side(out, files["defect"], "differ-defect", log)
         if flawed and flawed[1] > 0:
             row["defect"] = "caught: %d of %d differ" % (flawed[1], flawed[0])
-            shutil.copy(files["defect"], os.path.join(out, "defect_model.rs"))
-    shutil.copy(files["projected"], os.path.join(out, "lifted_model.rs"))
+            if os.path.abspath(files["defect"]) != os.path.abspath(os.path.join(out, "defect_model.rs")):
+                shutil.copy(files["defect"], os.path.join(out, "defect_model.rs"))
+    if os.path.abspath(files["projected"]) != os.path.abspath(os.path.join(out, "lifted_model.rs")):
+        shutil.copy(files["projected"], os.path.join(out, "lifted_model.rs"))
     with open(os.path.join(out, "log.txt"), "w", encoding="utf-8") as handle:
         handle.write(("\n" + "=" * 80 + "\n").join(log))
-    print(f"{symbol}: certified by its row, checked here again: {row['differential']}, defect {row['defect']}", flush=True)
-    return row
+    return True
 
 
 def planted():
@@ -234,13 +246,25 @@ def planted():
     print("planted: each of %d inputs changed means the function is checked again" % len(changed))
 
 
+def model_kappa(out):
+    """The κ of the model LexLean checks (parts.json): two functions with the same model get the
+    same check. The lifter names every function's code `original`, so a body repeated under
+    another name gives the same model."""
+    path = os.path.join(out, "parts.json")
+    return kstore.b3_file(path) if os.path.isfile(path) else None
+
+
 def lane_part(waiting, modules, work, known, take, full, rows):
-    """The lane's part of a batch; rows filled in place. Returns how many passed in all."""
-    # The lane's functions: first those Kernel units certified (reused, checked again here),
-    # then the rest in bundles of LANE_BUNDLE through one LexLean project each (lane.through,
-    # Kernel units' own path: Lean's start and imports paid once a bundle, each function's
-    # planted defects as further roots of the same project), and last, one by one, any a
-    # bundle could not finish in its 40 minutes. take is honoured between bundles.
+    """The lane's part of a batch; rows filled in place. Returns how many passed in all.
+
+    First the functions Kernel units certified (reused, checked again here). Then every other
+    function is lifted (seconds), and only one function a distinct model goes through LexLean:
+    the rest take its projected files and run their own side-by-side test and planted defect
+    here ("same model as X"). The distinct models go in bundles of LANE_BUNDLE through one
+    LexLean project each (lane.through, Kernel units' own path: Lean's start and imports paid
+    once a bundle, each function's planted defects as further roots of the same project), and
+    any that a bundle could not finish in its 40 minutes go one by one. take is honoured
+    between bundles."""
     width = int(os.environ.get("KERNEL_JOBS") or 0) or 4
     size = int(os.environ.get("LANE_BUNDLE") or 0) or 40
     passed = lambda row: (row["lift"] == "lifted" and row.get("checked") == "kernel-checked"
@@ -275,33 +299,73 @@ def lane_part(waiting, modules, work, known, take, full, rows):
         else:
             settle_row(*w, row, "reused")
     print(f"reused: {len(waiting) - len(rest)} of {len(waiting)} in {time.time() - began:.0f} s", flush=True)
-    for at in range(0, len(rest), size):
-        group = rest[at:at + size]
+
+    # Every other function lifted, and grouped by its model's κ.
+    began = time.time()
+    lane_rows, first_of, copies = {}, {}, {}
+    for source, symbol, _ in rest:
+        out = os.path.join(work, symbol)
+        if os.path.isdir(out):
+            shutil.rmtree(out)
+        row = lift.lift(modules[source], symbol, out)
+        row.update({"checked": "not run", "differential": "not run", "defect": "not run", "lockstep": "not run",
+                    "source": source})
+        lane_rows[symbol] = row
+        if row["lift"] == "lifted":
+            kappa = model_kappa(out)
+            if kappa in first_of:
+                copies.setdefault(first_of[kappa], []).append(symbol)
+            else:
+                first_of[kappa] = symbol
+    distinct = [w for w in rest if w[1] in first_of.values()]
+    same = sum(len(v) for v in copies.values())
+    print(f"lifted: {len(first_of) + same} of {len(rest)} in {time.time() - began:.0f} s; "
+          f"{len(first_of)} distinct models, {same} functions repeat one of them", flush=True)
+    for w in rest:
+        if lane_rows[w[1]]["lift"] != "lifted":
+            settle_row(*w, lane_rows[w[1]], "lift")
+    by_symbol = {w[1]: w for w in rest}
+
+    def from_first(symbol, first):
+        """A function whose model is the first's: the first's projected files, checked here."""
+        out, there = os.path.join(work, symbol), os.path.join(work, first)
+        row = dict(lane_rows[symbol])
+        files = {"projected": os.path.join(there, "lifted_model.rs")}
+        if os.path.isfile(os.path.join(there, "defect_model.rs")):
+            files["defect"] = os.path.join(there, "defect_model.rs")
+        try:
+            agreed = passed(rows[first]) and recheck(out, files, row, rows[first])
+        except Exception as problem:  # a row must say what stopped it, never be dropped
+            agreed, row["stopped"] = False, repr(problem)[:300]
+        if agreed:
+            row["checked"] = rows[first]["checked"]
+            row["same_model_as"] = first
+            return row, "same model as " + first
+        if not passed(rows[first]):
+            # The same model gets the same answer from LexLean: the first's, said for this one.
+            row.update({"checked": rows[first].get("checked", "-"), "differential": "not run",
+                        "same_model_as": first})
+            return row, "same model as " + first
+        return None, None
+
+    for at in range(0, len(distinct), size):
+        group = distinct[at:at + size]
         if full >= take:
-            for source, symbol, _ in rest[at:]:
-                # The batch has as many functions as it asked for: the rest are not put through.
-                rows[symbol] = {"symbol": symbol, "key": None, "lift": "not tried", "causes": {"the-batch-is-full": 1},
-                                "source": source, "module": "vmlinux", "form": FORM}
+            for source, symbol, _ in distinct[at:]:
+                for name in [symbol] + copies.get(symbol, []):
+                    # The batch has as many functions as it asked for: the rest are not put through.
+                    rows[name] = {"symbol": name, "key": None, "lift": "not tried", "causes": {"the-batch-is-full": 1},
+                                  "source": by_symbol[name][0], "module": "vmlinux", "form": FORM}
             break
         began = time.time()
         for name in os.listdir(work):
             if name.startswith("bundle-0"):  # through names each call's bundle bundle-0
                 (shutil.rmtree if os.path.isdir(os.path.join(work, name)) else os.remove)(os.path.join(work, name))
-        lane_rows, lifted, spent_before = {}, [], dict(lane.SPENT)
-        for source, symbol, _ in group:
-            out = os.path.join(work, symbol)
-            if os.path.isdir(out):
-                shutil.rmtree(out)
-            row = lift.lift(modules[source], symbol, out)
-            row.update({"checked": "not run", "differential": "not run", "defect": "not run", "lockstep": "not run",
-                        "source": source})
-            lane_rows[symbol] = row
-            if row["lift"] == "lifted":
-                lifted.append(symbol)
+        lifted, spent_before = [w[1] for w in group], dict(lane.SPENT)
         # The bundle, its halves and its side-by-side tests under one 40-minute limit.
         _deadline.until = time.time() + FUNCTION_SECONDS
         try:
-            lane.through(lane_rows, lifted, work, size, width)
+            lane.through({s: lane_rows[s] for s in lifted}, lifted, work, size, width)
         except Exception as problem:  # a bundle that breaks sends its functions one by one
             print(f"bundle at {at}: stopped ({problem!r:.200}); its functions one by one", flush=True)
             for symbol in lifted:
@@ -309,9 +373,9 @@ def lane_part(waiting, modules, work, known, take, full, rows):
         finally:
             _deadline.until = None
         spent = {step: round(lane.SPENT.get(step, 0) - spent_before.get(step, 0)) for step in lane.SPENT}
-        print(f"bundle at {at}: {len(group)} functions, {len(lifted)} lifted, {time.time() - began:.0f} s; "
-              f"LexLean seconds by step: {spent}", flush=True)
-        again = [w for w in group if w[1] in lifted and str(lane_rows[w[1]].get("checked", "")).startswith("timed out")]
+        print(f"bundle at {at}: {len(group)} distinct models, {time.time() - began:.0f} s, "
+              f"{(time.time() - began) / max(1, len(group)):.0f} s a model; LexLean seconds by step: {spent}", flush=True)
+        again = [w for w in group if str(lane_rows[w[1]].get("checked", "")).startswith("timed out")]
         for w in group:
             if w not in again:
                 settle_row(*w, lane_rows[w[1]], "bundle")
@@ -320,6 +384,22 @@ def lane_part(waiting, modules, work, known, take, full, rows):
             with ThreadPoolExecutor(max_workers=width) as pool:
                 for w, row in zip(again, pool.map(lambda w: lane_one_within(modules[w[0]], w[1], os.path.join(work, w[1]), known), again)):
                     settle_row(*w, row, "alone")
+        # The functions that repeat a model of this bundle, each checked here against its own original.
+        pairs = [(c, w[1]) for w in group for c in copies.get(w[1], [])]
+        if pairs:
+            with ThreadPoolExecutor(max_workers=width) as pool:
+                done = list(pool.map(lambda pair: from_first(*pair), pairs))
+            hits = 0
+            for (symbol, first), (row, how) in zip(pairs, done):
+                if row is None:
+                    _deadline.until = None
+                    row, how = lane_one_within(modules[by_symbol[symbol][0]], symbol, os.path.join(work, symbol), known), "alone"
+                else:
+                    hits += 1
+                settle_row(*by_symbol[symbol], row, how)
+            kstore.COUNTS.setdefault("same-model", [0, 0])
+            kstore.COUNTS["same-model"][0] += hits
+            kstore.COUNTS["same-model"][1] += len(pairs) - hits
     return full
 
 
@@ -684,7 +764,7 @@ def modelled_part(spec, tree, work, eight_snapshot):
     os.makedirs(surveyed, exist_ok=True)
     translatable = os.path.join(surveyed, "translatable.tsv")
     survey_key = kstore.step_key("survey", {"tree": tree_kappa}, lifter_tool)
-    if not os.path.isfile(listed) and kstore.recall(survey_key, {"list": translatable}):
+    if not os.path.isfile(listed) and kstore.counted("survey", kstore.recall(survey_key, {"list": translatable})):
         print("the modelled lifter's survey: settled before (step %s)" % survey_key, flush=True)
     elif not os.path.isfile(listed):
         started = time.time()
@@ -715,7 +795,7 @@ def modelled_part(spec, tree, work, eight_snapshot):
     os.makedirs(out, exist_ok=True)
     emitted = {"lifted": os.path.join(out, "Lifted.lex.tex"), "records": os.path.join(out, "records.json"),
                "entries": os.path.join(out, "entries.tsv")}
-    if kstore.recall(emit_key, emitted):
+    if kstore.counted("emit", kstore.recall(emit_key, emitted)):
         print("the modelled lifter's emit: settled before (step %s)" % emit_key, flush=True)
     else:
         # The lifter makes its own folder: leave none behind from the look-up.
@@ -795,7 +875,7 @@ def translated_chunk(translate, snapshot, memory, chunk, work, unit, rustc):
     key = kstore.step_key("translate", inputs, tool)
     paths = {"object": os.path.join(build, "translated.o"), "rust": os.path.join(build, "translated.rs"),
              "report": os.path.join(build, "report.json")}
-    if kstore.recall(key, paths):
+    if kstore.counted("translate", kstore.recall(key, paths)):
         with open(paths["report"], encoding="utf-8") as handle:
             report = json.load(handle)
         print("%s: %d entries, settled before (step %s)" % (unit, len(chunk), key), flush=True)
@@ -1450,7 +1530,7 @@ def batch(queue, name, tree, work, register):
                 out = os.path.join(work, "unit-out", label + ".vmlinux")
                 warnings_file = out + ".warnings"
                 # The second link exists to show the build reproducible: it never reads the store.
-                if label != "model-again" and kstore.recall(key, {"vmlinux": out, "warnings": warnings_file}):
+                if label != "model-again" and kstore.counted("relink", kstore.recall(key, {"vmlinux": out, "warnings": warnings_file})):
                     with open(warnings_file, encoding="utf-8") as handle:
                         warned = [line for line in handle.read().split(NL) if line]
                     print(f"{label}: relink settled before (step {key})", flush=True)
@@ -1783,6 +1863,8 @@ def main(argv):
     if len(argv) == 3 and argv[1] == "names":
         print(json.dumps([b["name"] for b in queue_of(argv[2])]))
     elif len(argv) == 7 and argv[1] == "batch":
+        import atexit
+        atexit.register(kstore.report)  # each memo's hits and misses, at the end, however it ends
         batch(*argv[2:7])
     elif len(argv) == 5 and argv[1] == "places":
         places(argv[2], argv[3], argv[4])
