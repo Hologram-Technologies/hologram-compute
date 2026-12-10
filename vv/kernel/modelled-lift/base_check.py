@@ -15,6 +15,9 @@ text = module.module([open(os.path.join(HERE, "base.lex"), encoding="utf-8").rea
 _, ok, said = run.project(sys.argv[1], "base", text)
 print(("The hand-written base passes `lexlean check`: " if ok else "The hand-written base is REFUSED by `lexlean check`: ") + said.strip().splitlines()[-1])
 # planted defect: a body that names nothing must be refused
-_, wrong, _ = run.project(sys.argv[1] + "-defect", "base", text.replace("(bCurrent machine))", "(bNowhere machine))", 1))
+planted = text.replace("(bCurrent machine)", "(bNowhere machine)", 1)
+if planted == text:
+    raise SystemExit("the planted defect changed nothing: the check of the check is not made")
+_, wrong, _ = run.project(sys.argv[1] + "-defect", "base", planted)
 print("Planted defect (an undefined name): " + ("refused." if not wrong else "NOT REFUSED."))
 raise SystemExit(0 if ok and not wrong else 1)

@@ -46,6 +46,8 @@ def placed(address, value):
 
 
 def outcome(answer):
+    if isinstance(answer, bool):
+        return answer
     if isinstance(answer, tuple) and answer[0] == "Step.fault":
         return "Step.fault " + answer[1][0].split(".")[-1]
     return answer[0] if isinstance(answer, tuple) else answer
@@ -92,6 +94,19 @@ def cases():
         ("mutex_lock of a lock outside every region is a fault: outside", "base_mutex_lock", [free, record([(block, 64)]), heap_lock], "Step.fault outside", None),
         ("mutex_unlock by the owner releases the lock", "base_mutex_unlock", [mine, record(live), heap_lock], "Step.returned",
          lambda answer: all(answer[1].get(heap_lock + at) == 0 for at in range(8))),
+        ("mutex_unlock by the owner of a lock someone waited on (waiters bit set) releases it", "base_mutex_unlock", [{**placed(heap_lock, TASK | 1)}, record(live), heap_lock], "Step.returned",
+         lambda answer: all(answer[1].get(heap_lock + at) == 0 for at in range(8))),
+        ("mutex_lock of a lock with no owner but a flag bit takes it and keeps the flag", "base_mutex_lock", [{**placed(heap_lock, 1)}, record(live), heap_lock], "Step.returned",
+         lambda answer: all(answer[1].get(heap_lock + at) == byte for at, byte in word(TASK | 1).items())),
+        ("mutex_lock by the task that holds it is a fault: relock", "base_mutex_lock", [mine, record(live), heap_lock], "Step.fault relock", None),
+        ("mutex_lock with no current task is a fault: no task", "base_mutex_lock", [free, record(live, current=0), heap_lock], "Step.fault no_task", None),
+        ("mutex_unlock with no current task is a fault: no task", "base_mutex_unlock", [{}, record(live, current=0), heap_lock], "Step.fault no_task", None),
+        ("a machine with disjoint ranges, a task and a stack is sound", "base_sound", [record(live, (), statics)], True, None),
+        ("a machine whose live ranges overlap is not sound", "base_sound", [record([(block, 64), (block + 32, 8)])], False, None),
+        ("a machine with a live range on the stack is not sound", "base_sound", [record([(STACK_LOW + 8, 8)])], False, None),
+        ("a machine with no task is not sound", "base_sound", [record(live, current=0)], False, None),
+        ("a machine with an empty live range is not sound", "base_sound", [record([(block, 0)])], False, None),
+        ("kmalloc next to an empty range does not overlap it", "base_kmalloc", [{}, ("Machine.record", ranges((NEXT + 8, 0)), ranges(), ranges(), STACK_LOW, STACK_HIGH, TASK), 24, 0, NEXT], "Step.returned", None),
         ("mutex_unlock by another task is a fault: not the owner", "base_mutex_unlock", [held, record(live), heap_lock], "Step.fault not_owner", None),
     ]
 
@@ -113,7 +128,7 @@ def main():
     for said, holds, got in results:
         print(f"| {said} | {got} | {'yes' if holds else 'NO'} |")
     # planted defect: a lock that is always taken, never "would block"
-    wrong = text.replace("          else (ctor Step.blocked)))", "          else (ctor Step.returned memory machine (0 : UInt64))))")
+    wrong = text.replace("else (ctor Step.blocked))))", "else (ctor Step.returned memory machine (0 : UInt64)))))")
     assert wrong != text
     caught = [said for said, holds, _ in run_all(wrong) if not holds]
     print(NL + "Planted defect (a held lock taken anyway): " + (f"caught by: {caught[0]}." if caught else "NOT CAUGHT."))

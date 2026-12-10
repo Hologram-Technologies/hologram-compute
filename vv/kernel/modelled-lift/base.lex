@@ -26,7 +26,9 @@ inductive{
     {name: double_free, fields: []},
     {name: not_a_start, fields: []},
     {name: not_owner, fields: []},
-    {name: overlaps, fields: []}
+    {name: overlaps, fields: []},
+    {name: relock, fields: []},
+    {name: no_task, fields: []}
   ]
 }
 
@@ -128,8 +130,10 @@ definition{
   name: bMeets,
   parameters: [start : UInt64, length : UInt64, address : UInt64, count : UInt64],
   result: Bool,
-  body: (if (prim less_than address start : Bool) then (prim less_than (kSub start address) count : Bool)
-    else (prim less_than (kSub address start) length : Bool)),
+  body: (if (prim equal length (0 : UInt64) : Bool) then false
+    else (if (prim equal count (0 : UInt64) : Bool) then false
+      else (if (prim less_than address start : Bool) then (prim less_than (kSub start address) count : Bool)
+        else (prim less_than (kSub address start) length : Bool)))),
   axioms: [Quot.sound, propext]
 }
 
@@ -145,6 +149,14 @@ definition{
 }
 
 definition{
+  name: bStack,
+  parameters: [low : UInt64, high : UInt64],
+  result: UInt64,
+  body: (if (prim less_than high low : Bool) then (0 : UInt64) else (kSub high low)),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
   name: bValid,
   parameters: [machine : Machine, address : UInt64, count : UInt64],
   result: Bool,
@@ -152,7 +164,7 @@ definition{
     | Machine.record live freed globals low high current =>
       (if (bHolds live address count) then true
         else (if (bHolds globals address count) then true
-          else (if (prim less_than high low : Bool) then false else (bWithin low (kSub high low) address count))))),
+          else (if (prim equal (bStack low high) (0 : UInt64) : Bool) then false else (bWithin low (bStack low high) address count))))),
   axioms: [Quot.sound, propext]
 }
 
@@ -183,7 +195,7 @@ definition{
             (if (prim less_than (kAdd given size) given : Bool) then (ctor Step.fault (ctor Why.overlaps))
               else (if (bMeetsAny live given size) then (ctor Step.fault (ctor Why.overlaps))
                 else (if (bMeetsAny globals given size) then (ctor Step.fault (ctor Why.overlaps))
-                  else (if (bMeets low (kSub high low) given size) then (ctor Step.fault (ctor Why.overlaps))
+                  else (if (bMeets low (bStack low high) given size) then (ctor Step.fault (ctor Why.overlaps))
                     else (ctor Step.returned memory
                       (ctor Machine.record (ctor Ranges.more given size live) (bWithout freed given) globals low high current)
                       given))))))))),
@@ -215,18 +227,27 @@ definition{
 }
 
 definition{
+  name: bOwner,
+  parameters: [word : UInt64],
+  result: UInt64,
+  body: (prim bit_and word (18446744073709551608 : UInt64) : UInt64),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
   name: base_mutex_lock,
   parameters: [memory : (Map UInt64 UInt8), machine : Machine, lock : UInt64],
   result: Step,
-  body: (if (bValid machine lock (8 : UInt64)) then
+  body: (if (prim less_than (bCurrent machine) (17 : UInt64) : Bool) then (ctor Step.fault (ctor Why.no_task))
+    else (if (bValid machine lock (8 : UInt64)) then
       (match (load64 memory lock)
         | Option.none => (ctor Step.fault (ctor Why.outside))
-        | Option.some owner => (if (prim equal owner (0 : UInt64) : Bool) then
-            (match (store64 memory lock (bCurrent machine))
+        | Option.some word => (if (prim equal (bOwner word) (0 : UInt64) : Bool) then
+            (match (store64 memory lock (prim bit_or (bCurrent machine) (prim bit_and word (7 : UInt64) : UInt64) : UInt64))
               | Option.none => (ctor Step.fault (ctor Why.outside))
               | Option.some taken => (ctor Step.returned taken machine (0 : UInt64)))
-          else (ctor Step.blocked)))
-    else (ctor Step.fault (ctor Why.outside))),
+          else (if (prim equal (bOwner word) (bCurrent machine) : Bool) then (ctor Step.fault (ctor Why.relock)) else (ctor Step.blocked))))
+    else (ctor Step.fault (ctor Why.outside)))),
   axioms: [Quot.sound, propext]
 }
 
@@ -234,14 +255,44 @@ definition{
   name: base_mutex_unlock,
   parameters: [memory : (Map UInt64 UInt8), machine : Machine, lock : UInt64],
   result: Step,
-  body: (if (bValid machine lock (8 : UInt64)) then
+  body: (if (prim less_than (bCurrent machine) (17 : UInt64) : Bool) then (ctor Step.fault (ctor Why.no_task))
+    else (if (bValid machine lock (8 : UInt64)) then
       (match (load64 memory lock)
         | Option.none => (ctor Step.fault (ctor Why.outside))
-        | Option.some owner => (if (prim equal owner (bCurrent machine) : Bool) then
+        | Option.some word => (if (prim equal (bOwner word) (bCurrent machine) : Bool) then
             (match (store64 memory lock (0 : UInt64))
               | Option.none => (ctor Step.fault (ctor Why.outside))
               | Option.some released => (ctor Step.returned released machine (0 : UInt64)))
           else (ctor Step.fault (ctor Why.not_owner))))
-    else (ctor Step.fault (ctor Why.outside))),
+    else (ctor Step.fault (ctor Why.outside)))),
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: bApart,
+  parameters: [ranges : Ranges, globals : Ranges, low : UInt64, high : UInt64],
+  result: Bool,
+  body: (match ranges
+    | Ranges.empty => true
+    | Ranges.more start length rest =>
+      (if (prim equal length (0 : UInt64) : Bool) then false
+        else (if (prim less_than (kAdd start length) start : Bool) then false
+          else (if (bMeetsAny rest start length) then false
+            else (if (bMeetsAny globals start length) then false
+              else (if (bMeets low (bStack low high) start length) then false
+                else (bApart rest globals low high))))))),
+  axioms: [Quot.sound, propext],
+  recursive_argument: ranges
+}
+
+definition{
+  name: base_sound,
+  parameters: [machine : Machine],
+  result: Bool,
+  body: (match machine
+    | Machine.record live freed globals low high current =>
+      (if (prim less_than current (17 : UInt64) : Bool) then false
+        else (if (prim less_than high low : Bool) then false
+          else (if (bApart live globals low high) then (bApart globals (ctor Ranges.empty) low high) else false)))),
   axioms: [Quot.sound, propext]
 }
