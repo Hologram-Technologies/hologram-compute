@@ -826,6 +826,32 @@ def survey():
         return not record.get("indirect") and not any("made up" in note for note in record["notes"])
 
     takes = [mark for mark in lifted_final if all(fits(by_mark[m]) for m in closure([mark]))]
+    # a function whose lifted definition differs from the kernel's compiled function, by a row of
+    # the comparison (MODELLED_ROWS: a copy of the results branch's modelled/ folder), is left
+    # out, and so is anything that calls one; matched by symbol and census key
+    rows_folder = os.environ.get("MODELLED_ROWS", "")
+    differing = set()
+    if rows_folder and os.path.isdir(rows_folder):
+        for folder_, _, names_ in os.walk(rows_folder):
+            for name_ in names_:
+                if name_.endswith(".tsv"):
+                    for row in open(os.path.join(folder_, name_), encoding="utf-8"):
+                        cells = row.rstrip(NL).split(TAB)
+                        if len(cells) > 4 and cells[4] == "differs":
+                            differing.add((cells[2], cells[1]))
+        bad = {m for m in fact_of if (fact_of[m]["name"], fact_of[m]["key"][:32]) in differing}
+        before_ = len(takes)
+        dropped_self = sum(1 for m in takes if m in bad)
+        takes = [mark for mark in takes if not any(m in bad for m in closure([mark]))]
+        out.append(f"Left out of the list because a comparison row says the lifted definition differs from the kernel's compiled function: {dropped_self:,} functions, "
+                   f"and {before_ - len(takes) - dropped_self:,} more that call one ({len(differing):,} differing rows read from MODELLED_ROWS)." + NL)
+        names_here = {fact_of[m]["name"] for m in fact_of}
+        unmatched = sum(1 for name_, key_ in differing if name_ in names_here and not any(fact_of[m]["key"][:32] == key_ for m in fact_of if fact_of[m]["name"] == name_))
+        if unmatched:
+            # the same symbol with another census key: another tree, compiler or hash; said, not guessed
+            out.append(f"WARNING: {unmatched:,} differing rows name a function of this tree under another census key (another build, compiler or hash), so they were not matched." + NL)
+    else:
+        out.append("No comparison rows given (MODELLED_ROWS unset or missing): nothing was left out for differing from the kernel's compiled function." + NL)
     with open(os.path.join(os.path.dirname(out_path) or ".", "translatable.tsv"), "w", encoding="utf-8", newline=NL) as handle:
         for mark in takes:
             record = by_mark[mark]
