@@ -28,6 +28,9 @@ on:
       limit:
         description: "tested: take only this many functions (0: all)."
         default: "0"
+      part:
+        description: "tested: run only this part of the shards (blank: every part). Its kept rows are read as before."
+        default: ""
   push:
     branches: ["lane/**"]
     paths:
@@ -208,9 +211,10 @@ jobs:
         env:
           ASKED: ${{ inputs.batches }}
           SHARDS: ${{ inputs.shards }}
+          PART: ${{ inputs.part }}
         run: |
           set -eu
-          echo "shards=$(python3 -c 'import json,os; print(json.dumps(list(range(max(1, min(20, int(os.environ.get("SHARDS") or 1)))))))')" | tee -a "$GITHUB_OUTPUT"
+          echo "shards=$(python3 -c 'import json,os; n=max(1, min(20, int(os.environ.get("SHARDS") or 1))); p=(os.environ.get("PART") or "").strip(); print(json.dumps([int(p)] if p.isdigit() and int(p) < n else list(range(n))))')" | tee -a "$GITHUB_OUTPUT"
           all=$(python3 vv/kernel/lift/kernel.py names vv/kernel/lift/queue.toml)
           survey=false
           case " ${ASKED:-} " in *" census "*) survey=true ;; esac

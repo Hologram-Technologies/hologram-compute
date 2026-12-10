@@ -678,6 +678,9 @@ def tested(tree, out, size, limit, shard=0, of=1):
         if allowed and time.time() - began > allowed:
             unreached += len(group)
             continue
+        # Said as it goes, to the log and not the report: which project, and how long so far.
+        print("project %d of %d begins at %d seconds; %d bodies kept from earlier runs"
+              % (start // size + 1, (len(todo) + size - 1) // size, time.time() - began, reused), file=sys.stderr, flush=True)
         lane.through(by_folder, group, work, size, os.cpu_count() or 2)
         for folder in group:
             row = by_folder[folder]
