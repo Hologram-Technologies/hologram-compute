@@ -1056,12 +1056,19 @@ def tested():
                 if (index, fact["name"]) in by_mark:
                     kept.append((index, fact["name"]))
     # what a row is named by: the function, everything it calls, this lifter and the direct step
-    stamp = digest_of("".join(open(os.path.join(HERE, name), encoding="utf-8").read() for name in ("lift.py", "prelude.lex", "Driver.lean", "run.py", "workspace.py", "footprint.py", "evaluate.py"))
-                      + os.environ.get("LANE_COMMIT", ""))
+    # A row's answer depends on the kernel's compiled body (the direct step), the lifted text (the
+    # model), and the programs that run and judge them; not on the rest of the lifter or of this
+    # file. So the key is those: a change to the lifter that leaves a function's lifted text as it
+    # was keeps its row, and only what changed is run again.
+    stamp = digest_of("".join(open(os.path.join(HERE, name), encoding="utf-8").read() for name in ("prelude.lex", "Driver.lean", "workspace.py", "footprint.py", "evaluate.py"))
+                      + os.environ.get("LANE_COMMIT", "") + f"model seconds {MODEL_SECONDS}; defect rounds {DEFECT_ROUNDS}; planted by lift {lift.DEFECT_FORM}")
 
     def row_key(mark):
-        # the bodies of it and everything it calls (names taken out), in a fixed order
-        return digest_of(stamp + "".join(fact_of[m]["body"] if m in fact_of else by_mark[m]["text"] for m in closure([mark])))[:32]
+        return digest_of(stamp + "".join((fact_of[m]["body"] if m in fact_of else "") + by_mark[m]["text"] for m in closure([mark])))[:32]
+
+    def twin_key(mark):
+        # the bodies of it and everything it calls, names taken out: one answer for all who share it
+        return digest_of("".join(fact_of[m]["body"] if m in fact_of else by_mark[m]["text"] for m in closure([mark])))
 
     # parted by body, so one body's functions meet in one part and are run once
     mine = sorted((mark for mark in kept if int(fact_of[mark]["body"][:8], 16) % parts == part), key=lambda mark: (fact_of[mark]["body"], mark[1]))
@@ -1084,6 +1091,7 @@ def tested():
                         known[cells[0]] = cells + [""] * (13 - len(cells))
     stored = set(known)
     keys = {mark: row_key(mark) for mark in mine}
+    twins_of = {mark: twin_key(mark) for mark in mine}
     import kstore
     for mark in mine:
         if keys[mark] not in known:
@@ -1095,7 +1103,7 @@ def tested():
     def own(cells, mark):
         """A row answered for a key, said of this function: the key covers the bodies of it and
         everything it calls, so another function with the same bodies has the same answer."""
-        return [cells[0], fact_of[mark]["key"][:32], mark[1], str(fact_of[mark]["lines"])] + cells[4:]
+        return [keys[mark], fact_of[mark]["key"][:32], mark[1], str(fact_of[mark]["lines"])] + cells[4:]
 
     rows = {mark: own(known[keys[mark]], mark) for mark in mine if keys[mark] in known}
     # one function a key is run; the others with the same bodies take its row
@@ -1103,10 +1111,10 @@ def tested():
     for mark in mine:
         if mark in rows:
             continue
-        if keys[mark] in first_of:
+        if twins_of[mark] in first_of:
             twins.append(mark)
         else:
-            first_of[keys[mark]] = mark
+            first_of[twins_of[mark]] = mark
             todo.append(mark)
     print(f"part {part} of {parts}: {len(mine)} lifted functions, {len(rows)} kept from an earlier run, {len(todo)} to run, "
           f"{len(twins)} with the same bodies as one of those", flush=True)
@@ -1179,8 +1187,8 @@ def tested():
 
     def save():
         for mark in twins:
-            if first_of[keys[mark]] in rows and mark not in rows:
-                rows[mark] = own(rows[first_of[keys[mark]]], mark)
+            if first_of[twins_of[mark]] in rows and mark not in rows:
+                rows[mark] = own(rows[first_of[twins_of[mark]]], mark)
         with open(kept_path, "w", encoding="utf-8", newline=NL) as handle:
             for mark in mine:
                 if mark in rows:

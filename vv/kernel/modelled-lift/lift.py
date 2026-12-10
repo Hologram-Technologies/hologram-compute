@@ -1823,6 +1823,11 @@ class Function:
         return body + ")" * opened
 
 
+# how a defect is planted (see Function.constant); part of a comparison row's key, so change it
+# when that changes
+DEFECT_FORM = "the chosen constant, counted from 0, raised by one"
+
+
 def lift_unit(text, unit=0, defect=None):
     """Every function of one unit's text, each on its own. Returns (records, refusals by symbol).
 

@@ -609,14 +609,25 @@ jobs:
           git config --global user.email "kernel-modelled@users.noreply.github.com"
           git clone -q --depth 1 --branch results/kernel-rows "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" store
           find store/modelled -name '*.tsv' 2>/dev/null | wc -l | sed 's/^/rows already kept: /'
+          # Each push starts from a fresh copy of the branch and lays the rows on it, so another
+          # lane's push, even one that rewrote the branch, cannot leave this one stuck; what git
+          # says on a failed try goes to push.log, shown after the step.
           cat > push-rows.sh <<'EOS'
-          set -e
-          cd "$ROWS_STORE"
-          git add -A modelled
-          git diff --cached --quiet && exit 0
-          git commit -q -m "modelled rows: run $GITHUB_RUN_ID, part $PART"
+          set -u
+          url=$(git -C "$ROWS_STORE" remote get-url origin)
+          log="$GITHUB_WORKSPACE/push.log"
           for wait in 2 5 10 20 40 60; do
-            if git pull -q --rebase origin results/kernel-rows && git push -q origin HEAD:results/kernel-rows; then exit 0; fi
+            rm -rf "$RUNNER_TEMP/rows-push"
+            if git clone -q --depth 1 --branch results/kernel-rows "$url" "$RUNNER_TEMP/rows-push" >> "$log" 2>&1; then
+              mkdir -p "$RUNNER_TEMP/rows-push/modelled"
+              cp -r "$ROWS_STORE/modelled/." "$RUNNER_TEMP/rows-push/modelled/"
+              cd "$RUNNER_TEMP/rows-push"
+              git add -A modelled
+              git diff --cached --quiet && exit 0
+              git commit -q -m "modelled rows: run $GITHUB_RUN_ID, part $PART"
+              git push -q origin HEAD:results/kernel-rows >> "$log" 2>&1 && exit 0
+              cd "$GITHUB_WORKSPACE"
+            fi
             sleep "$wait"
           done
           exit 1
@@ -639,6 +650,7 @@ jobs:
           if [ "$status" != 0 ]; then grep -E "^(Traceback|  File|[A-Za-z]*Error|AssertionError)" tested.log | tail -20 | cut -c1-300; exit "$status"; fi
           cat out/part.md | tee -a "$GITHUB_STEP_SUMMARY"
           cp kept/rows.tsv out/rows.tsv
+          if [ -s push.log ]; then echo "what git said on pushes that failed:"; sed 's#x-access-token:[^@]*@#x-access-token:***@#' push.log | tail -20; fi
           wc -l out/rows.tsv
       - uses: actions/cache/save@v4
         if: ${{ always() }}
