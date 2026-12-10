@@ -25,6 +25,9 @@ on:
       lexlean_rev:
         description: "tested: an unreleased LexLean by exact commit SHA (40 hex), built once and cached; empty is the release. Test only: no rows, no certified files."
         default: ""
+      project_cache:
+        description: "tested: keep and reuse LexLean projects by κ (on), or build every project (off, for timing LexLean itself)."
+        default: "on"
       verify_width:
         description: "tested: LEXLEAN_VERIFY_WIDTH, LexLean's module verification width (its default is 1)."
         default: "1"
@@ -1016,6 +1019,22 @@ jobs:
         with:
           path: /tmp/lexlean-pin
           key: lexlean-pin-${{ inputs.lexlean_rev }}-${{ env.RUST_VERSION }}
+      # LexLean's own process store (LEXLEAN_VERIFY_STORE), for a compiler that has one: on a
+      # hosted runner GitHub's cache, by the compiler's SHA and the part. LexLean checks every
+      # restored file's digest itself; a miss means the process runs.
+      - uses: actions/cache/restore@v4
+        if: inputs.lexlean_rev != ''
+        with:
+          path: /tmp/lexlean-verify-store
+          key: lexlean-verify-store-${{ inputs.lexlean_rev }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            lexlean-verify-store-${{ inputs.lexlean_rev }}-${{ matrix.shard }}-
+      - name: LexLean's process store
+        if: inputs.lexlean_rev != ''
+        run: |
+          mkdir -p /tmp/lexlean-verify-store
+          echo "LEXLEAN_VERIFY_STORE=/tmp/lexlean-verify-store" >> "$GITHUB_ENV"
+          echo "LexLean's process store: $(du -sh /tmp/lexlean-verify-store | cut -f1) restored"
       # A κ store in this job only, for the certified files; it goes to GitHub's cache at the end.
       - name: The κ store of this job
         run: |
@@ -1066,7 +1085,7 @@ jobs:
             kernel-lexlean-projects-w${{ inputs.verify_width }}-${{ matrix.shard }}-
       - name: The listed files, lifted, checked and run beside their originals
         env:
-          LANE_PROJECT_ROOTS: /tmp/kernel-lexlean-projects
+          LANE_PROJECT_ROOTS: ${{ inputs.project_cache == 'off' && 'none' || '/tmp/kernel-lexlean-projects' }}
           # Kept apart by width in the cache's name, so a measurement never takes another width's project.
           LEXLEAN_VERIFY_WIDTH: ${{ inputs.verify_width }}
           LANE_BUNDLES_AT_ONCE: ${{ inputs.at_once }}
@@ -1077,8 +1096,10 @@ jobs:
           LIFT_SECONDS: "9900"
         run: |
           set -eu
-          mkdir -p "$LANE_PROJECT_ROOTS"
-          echo "LexLean projects kept: $(du -sh "$LANE_PROJECT_ROOTS" | cut -f1), $(ls "$LANE_PROJECT_ROOTS/memo" 2>/dev/null | wc -l) memos"
+          if [ "$LANE_PROJECT_ROOTS" = none ]; then echo "LexLean projects: not kept or reused in this run"; else
+            mkdir -p "$LANE_PROJECT_ROOTS"
+            echo "LexLean projects kept: $(du -sh "$LANE_PROJECT_ROOTS" | cut -f1), $(ls "$LANE_PROJECT_ROOTS/memo" 2>/dev/null | wc -l) memos"
+          fi
           cat repo/vv/kernel/lift/files-b.txt repo/vv/kernel/lift/files-b2.txt > lift-files.txt
           export LIFT_FILES="$PWD/lift-files.txt"
           # Units' intermediate code stays out of this job's store: only certified files leave it.
@@ -1108,10 +1129,16 @@ jobs:
           cut -f2,3,5,6,7,8,17 tested/tested.tsv | head -3000
           grep -v "lifted" tested/survey.tsv | cut -f2,3,5,6 | head -1500
           date +%s > /tmp/t-save
-          echo "LexLean projects kept now: $(du -sh "$LANE_PROJECT_ROOTS" | cut -f1)"
+          [ "$LANE_PROJECT_ROOTS" = none ] || echo "LexLean projects kept now: $(du -sh "$LANE_PROJECT_ROOTS" | cut -f1)"
+          [ -z "${LEXLEAN_VERIFY_STORE:-}" ] || echo "LexLean's process store now: $(du -sh "$LEXLEAN_VERIFY_STORE" | cut -f1)"
           exit "$status"
       - uses: actions/cache/save@v4
-        if: always()
+        if: always() && inputs.lexlean_rev != ''
+        with:
+          path: /tmp/lexlean-verify-store
+          key: lexlean-verify-store-${{ inputs.lexlean_rev }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/cache/save@v4
+        if: always() && inputs.project_cache != 'off'
         with:
           path: /tmp/kernel-lexlean-projects
           key: kernel-lexlean-projects-w${{ inputs.verify_width }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}

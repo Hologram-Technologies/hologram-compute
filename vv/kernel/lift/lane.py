@@ -744,6 +744,10 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
             with open(library, encoding="utf-8") as handle:
                 rust = handle.read()
             row["projected_lines"] = len(rust.splitlines())
+            # The projected Rust's bytes by hash only (never the text), to compare two compilers.
+            import hashlib
+            with open(library, "rb") as handle:
+                print("projected Rust: %s sha256 %s" % (row.get("symbol", ident), hashlib.sha256(handle.read()).hexdigest()), flush=True)
             row["unsafe_projected"] = rust.count("unsafe") - rust.count("unsafe_code")
             with open(os.path.join(folder, "boundary.rs"), encoding="utf-8") as handle:
                 entry = [line for line in handle.read().splitlines() if not line.lstrip().startswith("//")]
