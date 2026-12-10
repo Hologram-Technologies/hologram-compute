@@ -190,6 +190,12 @@ const RESP_ERR_OUT_OF_MEMORY: u32 = 0x1201;
 
 /// What a 3D resource of these sizes is counted as, or `None` past the bounds above.
 fn counted(c: &ResourceCreate3D) -> Option<u64> {
+    // Target 0 is a buffer (vertices, uniforms, uploads): its width is its length in bytes, not
+    // a side, and a desktop makes them megabytes long.
+    if c.target == 0 {
+        let all = u64::from(c.width) * u64::from(c.height.max(1)) * u64::from(c.depth.max(1));
+        return (all <= MAX_RESOURCE_BYTES).then_some(all);
+    }
     let deep = u64::from(c.depth.max(1)) * u64::from(c.array_size.max(1));
     if c.width > MAX_SIDE || c.height > MAX_SIDE || deep > MAX_DEEP || c.nr_samples > 16 {
         return None;
@@ -570,9 +576,21 @@ impl Inner {
                 }
                 // What it may ask of the host is bounded before the renderer hears of it.
                 let Some(bytes) = counted(&c) else {
+                    // Said a few times only, as a refusal by the renderer is.
+                    static SAID: AtomicU32 = AtomicU32::new(0);
+                    if SAID.fetch_add(1, Ordering::Relaxed) < 8 {
+                        eprintln!(
+                            "hv: a 3D resource past the bounds was refused: target {}, {} by {} by {}, {} layers",
+                            c.target, c.width, c.height, c.depth, c.array_size
+                        );
+                    }
                     return Some(bad_parameter);
                 };
                 if !room(taken_now(&self.held, &self.twins, s), bytes, self.max_held) {
+                    static SAID: AtomicU32 = AtomicU32::new(0);
+                    if SAID.fetch_add(1, Ordering::Relaxed) < 8 {
+                        eprintln!("hv: a 3D resource of {bytes} bytes was refused: the guest's resources are at their bound");
+                    }
                     return Some((RESP_ERR_OUT_OF_MEMORY, Vec::new()));
                 }
                 if rutabaga.resource_create_3d(id, c).is_err() {
@@ -1098,6 +1116,16 @@ mod tests {
         );
         g.on(|d| d.max_held = MAX_HELD_BYTES).expect("the thread");
 
+        // A buffer megabytes long, as a desktop makes (target 0, format 64 is R8, bind 0x10 is a
+        // vertex buffer), is within the bounds: the renderer hears of it and makes it.
+        g.reset();
+        let buffer = cmd(
+            CMD_RESOURCE_CREATE_3D,
+            0,
+            &[50, 0, 64, 0x10, 8 << 20, 1, 1, 1, 0, 0, 0, 0],
+        );
+        assert_eq!(say(&mut g, buffer).0, RESP_OK_NODATA);
+
         // A resource past the bounds is refused before the renderer hears of it.
         g.reset();
         for sizes in [
@@ -1203,6 +1231,16 @@ mod tests {
         );
         assert_eq!(counted(&c(16384, 16384, 2, 0)), None);
         assert_eq!(counted(&c(MAX_SIDE + 1, 1, 1, 0)), None);
+        // A buffer is counted by its length, which is far past any side.
+        let buffer = |width| ResourceCreate3D {
+            target: 0,
+            width,
+            height: 1,
+            ..c(1, 1, 1, 0)
+        };
+        assert_eq!(counted(&buffer(64 << 20)), Some(64 << 20));
+        assert_eq!(counted(&buffer(1 << 30)), Some(1 << 30));
+        assert_eq!(counted(&buffer((1 << 30) + 1)), None);
     }
 
     /// One command of the storm: a known type more often than not, with numbers that are
