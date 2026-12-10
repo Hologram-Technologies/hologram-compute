@@ -347,14 +347,42 @@ def modelled_part(spec, tree, work, eight_snapshot):
         kernel.sh(["git", "fetch", "--depth", "1", "origin", spec["commit"]], cwd=repo)
         kernel.sh(["git", "worktree", "add", "--detach", lifter, spec["commit"]], cwd=repo)
     # The list is made inside this run (a machine extraction from the kernel stays in the run).
+    # Made as the lifter's own job makes it: the survey over the built tree (its .o.cmd files and
+    # vmlinux.a), then the filter (no globals, at most six arguments), then emit with the same
+    # empty order file, so the unit numbers match.
     listed = os.path.join(work, spec["list"])
-    if not os.path.isfile(listed):
-        raise RuntimeError("no list at %s: it is made in the run by the modelled lifter's survey, which this job does not run yet" % spec["list"])
     out = os.path.join(work, "modelled")
     order = os.path.join(work, "modelled-order")
     open(order, "w").close()
+    run_py = os.path.join(lifter, "vv", "kernel", "modelled-lift", "run.py")
+    if not os.path.isfile(listed):
+        surveyed = os.path.join(work, "modelled-survey")
+        os.makedirs(surveyed, exist_ok=True)
+        started = time.time()
+        said = subprocess.run([sys.executable, run_py, "survey", order, os.path.join(surveyed, "scratch"),
+                               os.path.join(surveyed, "survey.md"), os.path.join(surveyed, "modelled.tsv")],
+                              cwd=tree, env=pool_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        with open(os.path.join(surveyed, "survey.log"), "w", encoding="utf-8") as handle:
+            handle.write(said.stdout)
+        print("the modelled lifter's survey: exit %d after %d s; %s" % (said.returncode, time.time() - started,
+              said.stdout.strip().splitlines()[-1][:300] if said.stdout.strip() else ""), flush=True)
+        shutil.rmtree(os.path.join(surveyed, "scratch"), ignore_errors=True)
+        translatable = os.path.join(surveyed, "translatable.tsv")
+        if said.returncode != 0 or not os.path.isfile(translatable):
+            raise RuntimeError("the modelled lifter's survey made no list")
+        kept_lines = 0
+        with open(translatable, encoding="utf-8") as source, open(listed, "w", encoding="utf-8", newline=NL) as target:
+            for line in source:
+                if line.startswith("#"):
+                    target.write(line)
+                    continue
+                cells = line.rstrip(NL).split("\t")
+                if len(cells) > 5 and cells[3] == "0" and cells[5].isdigit() and int(cells[5]) <= 6:
+                    target.write(line)
+                    kept_lines += 1
+        print("the modelled list, made here: %d functions with no global and at most six arguments" % kept_lines, flush=True)
     started = time.time()
-    said = subprocess.run([sys.executable, os.path.join(lifter, "vv", "kernel", "modelled-lift", "run.py"), "emit", order, listed, out],
+    said = subprocess.run([sys.executable, run_py, "emit", order, listed, out],
                           cwd=tree, env=pool_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     print("the modelled lifter at %s: exit %d after %d s; %s" % (spec["commit"][:8], said.returncode, time.time() - started,
                                                                 said.stdout.strip().splitlines()[-1][:300] if said.stdout.strip() else ""), flush=True)
