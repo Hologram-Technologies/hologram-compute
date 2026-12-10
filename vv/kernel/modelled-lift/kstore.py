@@ -1,19 +1,32 @@
 #!/usr/bin/env python3
-"""Finished rows kept in a κ store, in hologram-store's FileKappaStore layout.
+"""The kernel track's κ store: hologram-store's FileKappaStore layout plus memos of work done.
 
-A blob is stored under its κ, `blake3:<hex>` of its bytes, at `blobs/blake3-<hex>` (the colon
-spelled as a dash, as crates/hologram-store's `file` backend does), so a κ made here is the one
-the Rust store makes for the same bytes. Beside it, `names/<lane>/<key[0:2]>/<key>` holds the κ
-line of the answer for a key; a name is written once by rename and never changed.
+Layout under the root (the format agreed by Kernel units, the translator and this lane):
 
-The root is KAPPA_STORE when set (the local runner's /__w/_kappa, kept across jobs), else none.
-BLAKE3 comes from the `blake3` module when present, else the `b3sum` program.
+    blobs/blake3-<hex>      content, <hex> the BLAKE3 of its bytes (as crates/hologram-store's
+                            `file` backend spells a κ, the colon as a dash)
+    memo/blake3-<hex>       this work was already done: compact JSON {"outputs":{role: κ}}
+    tmp/                    in-flight writes; everything lands by rename
+
+A step's key is the BLAKE3 of compact JSON with sorted keys and no spaces:
+{"inputs":{role: κ, ...},"spec":"hologram/kernel-step/1","step":NAME,"tool":"name@version"}.
+A memo is trusted only when every output blob is present and matches its κ; otherwise the work
+is done again. The root is KAPPA_STORE when set (the local runner's /__w/_kappa), else none.
+
+As a program, for a job's shell steps:
+    kstore.py kappa FILE                          print FILE's κ
+    kstore.py key STEP TOOL ROLE=κ...             print the step's key
+    kstore.py get KEY ROLE=PATH...                write each output to PATH; exit 1 on a miss
+    kstore.py put KEY ROLE=PATH...                keep each file and the memo
 """
+import json
 import os
 import subprocess
+import sys
 import tempfile
 
 ROOT = os.environ.get("KAPPA_STORE") or ""
+SPEC = "hologram/kernel-step/1"
 
 
 def kappa(data):
@@ -25,11 +38,16 @@ def kappa(data):
         return "blake3:" + done.stdout.decode().split()[0]
 
 
+def _file(folder, label):
+    return os.path.join(ROOT, folder, label.replace(":", "-", 1))
+
+
 def _place(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     if os.path.exists(path):
         return
-    handle, temporary = tempfile.mkstemp(dir=os.path.dirname(path))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.makedirs(os.path.join(ROOT, "tmp"), exist_ok=True)
+    handle, temporary = tempfile.mkstemp(dir=os.path.join(ROOT, "tmp"))
     with os.fdopen(handle, "wb") as out:
         out.write(data)
         out.flush()
@@ -40,26 +58,91 @@ def _place(path, data):
         os.unlink(temporary)
 
 
-def put(lane, key, data):
-    """Keep data for key under its κ; returns the κ, or None with no store."""
-    if not ROOT:
-        return None
+def compact(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def step_key(step, inputs, tool):
+    return kappa(compact({"spec": SPEC, "step": step, "inputs": inputs, "tool": tool}))
+
+
+def blob_put(data):
     label = kappa(data)
-    _place(os.path.join(ROOT, "blobs", label.replace(":", "-", 1)), data)
-    _place(os.path.join(ROOT, "names", lane, key[:2], key), (label + "\n").encode())
+    if ROOT:
+        _place(_file("blobs", label), data)
     return label
 
 
-def get(lane, key):
-    """The bytes kept for key, checked against their κ; None when absent or not matching."""
+def blob_get(label):
+    path = _file("blobs", label)
+    if not ROOT or not os.path.exists(path):
+        return None
+    data = open(path, "rb").read()
+    return data if kappa(data) == label else None
+
+
+def memo_get(key):
+    """{role: bytes} for a step done before, or None."""
+    if not ROOT or not os.path.exists(_file("memo", key)):
+        return None
+    try:
+        outputs = json.load(open(_file("memo", key), encoding="utf-8"))["outputs"]
+    except (ValueError, KeyError):
+        return None
+    found = {role: blob_get(label) for role, label in outputs.items()}
+    return None if any(data is None for data in found.values()) else found
+
+
+def memo_put(key, outputs):
+    """Keep {role: bytes} and then the memo naming them."""
     if not ROOT:
         return None
-    name = os.path.join(ROOT, "names", lane, key[:2], key)
-    if not os.path.exists(name):
-        return None
-    label = open(name, encoding="utf-8").read().strip()
-    blob = os.path.join(ROOT, "blobs", label.replace(":", "-", 1))
-    if not os.path.exists(blob):
-        return None
-    data = open(blob, "rb").read()
-    return data if kappa(data) == label else None
+    labels = {role: blob_put(data) for role, data in outputs.items()}
+    _place(_file("memo", key), compact({"outputs": labels}))
+    return labels
+
+
+# a comparison row: the step "modelled-row", its one input the κ of the row's key (the key
+# covers the bodies of the function and everything it calls, with the lifter's files), its
+# output the row's line
+def _row_key(key, tool):
+    return step_key("modelled-row", {"bodies": kappa(key.encode("ascii"))}, tool)
+
+
+def put(lane, key, data, tool="modelled-lifter"):
+    return memo_put(_row_key(key, tool), {"row": data})
+
+
+def get(lane, key, tool="modelled-lifter"):
+    found = memo_get(_row_key(key, tool))
+    return found["row"] if found else None
+
+
+def main(argv):
+    command = argv[1]
+    if command == "kappa":
+        print(kappa(open(argv[2], "rb").read()))
+        return 0
+    if command == "key":
+        print(step_key(argv[2], dict(pair.split("=", 1) for pair in argv[4:]), argv[3]))
+        return 0
+    if not ROOT:
+        print("no KAPPA_STORE: nothing kept", file=sys.stderr)
+        return 1
+    pairs = [pair.split("=", 1) for pair in argv[3:]]
+    if command == "get":
+        found = memo_get(argv[2])
+        if found is None or any(role not in found for role, _ in pairs):
+            return 1
+        for role, path in pairs:
+            with open(path, "wb") as out:
+                out.write(found[role])
+        return 0
+    if command == "put":
+        memo_put(argv[2], {role: open(path, "rb").read() for role, path in pairs})
+        return 0
+    raise SystemExit("kstore.py kappa|key|get|put")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
