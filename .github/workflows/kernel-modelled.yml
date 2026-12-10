@@ -492,7 +492,10 @@ jobs:
     # commit whose message has [compare] or by hand, not on every push.
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[compare]') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 330
+    timeout-minutes: 240
+    # rows go to the results branch as they finish: keys, symbols, counts and verdicts only
+    permissions:
+      contents: write
     container: debian:trixie-slim
     strategy:
       fail-fast: false
@@ -510,7 +513,7 @@ jobs:
           apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
           DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
-            python3 perl xz-utils b3sum zstd gzip tar curl libc6-dev gh
+            python3 perl xz-utils b3sum zstd gzip tar curl git libc6-dev gh
           DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends python3-blake3 || echo "no python3-blake3 in this archive: keys are sha256"
           clang --version | head -1
       - uses: actions/checkout@v6
@@ -578,7 +581,33 @@ jobs:
           key: modelled-tested-${{ matrix.part }}-of-4-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             modelled-tested-${{ matrix.part }}-of-4-
+      - name: The results branch, where finished rows are kept
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git config --global --add safe.directory '*'
+          git config --global user.name "kernel-modelled"
+          git config --global user.email "kernel-modelled@users.noreply.github.com"
+          git clone -q --depth 1 --branch results/kernel-rows "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" store
+          find store/modelled -name '*.tsv' 2>/dev/null | wc -l | sed 's/^/rows already kept: /'
+          cat > push-rows.sh <<'EOS'
+          set -e
+          cd "$ROWS_STORE"
+          git add -A modelled
+          git diff --cached --quiet && exit 0
+          git commit -q -m "modelled rows: run $GITHUB_RUN_ID, part $PART"
+          for wait in 2 5 10 20 40 60; do
+            if git pull -q --rebase origin results/kernel-rows && git push -q origin HEAD:results/kernel-rows; then exit 0; fi
+            sleep "$wait"
+          done
+          exit 1
+          EOS
       - name: Called on the host, and the lifted definitions run on the same calls
+        env:
+          ROWS_STORE: ${{ github.workspace }}/store
+          ROWS_PUSH: sh ${{ github.workspace }}/push-rows.sh
+          PART: ${{ matrix.part }}
         run: |
           set -eu
           : > order
@@ -587,7 +616,7 @@ jobs:
           # The whole log stays in the job (a compiler's complaint may quote the kernel); only this
           # step's own progress lines are shown, as they come.
           echo 0 > status
-          { (cd linux && TESTED_MINUTES=240 python3 -u "$here/repo/vv/kernel/modelled-lift/run.py" tested "$here/order" "$RUNNER_TEMP/tested" "$here/lane" ${{ matrix.part }} 4 "$here/kept/rows.tsv" "$here/out/part.md") 2>&1 || echo $? > status; }             | tee tested.log | grep --line-buffered -E "^(part |direct list |the direct step ran|bundle )" || true
+          { (cd linux && TESTED_MINUTES=180 python3 -u "$here/repo/vv/kernel/modelled-lift/run.py" tested "$here/order" "$RUNNER_TEMP/tested" "$here/lane" ${{ matrix.part }} 4 "$here/kept/rows.tsv" "$here/out/part.md") 2>&1 || echo $? > status; }             | tee tested.log | grep --line-buffered -E "^(part |direct list |the direct step ran|bundle )" || true
           status=$(cat status)
           if [ "$status" != 0 ]; then grep -E "^(Traceback|  File|[A-Za-z]*Error|AssertionError)" tested.log | tail -20 | cut -c1-300; exit "$status"; fi
           cat out/part.md | tee -a "$GITHUB_STEP_SUMMARY"

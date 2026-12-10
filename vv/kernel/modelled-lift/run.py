@@ -642,7 +642,7 @@ def survey():
 # ---- every lifted function beside the kernel's compiled function ----------------------------
 
 DEFECT_ROUNDS = 2
-BUNDLE = 250000
+BUNDLE = 120000
 
 
 def tested_one(job):
@@ -681,8 +681,9 @@ def direct_batch(job):
     spec = os.path.join(out, "specs.txt")
     with open(spec, "w", encoding="utf-8", newline=NL) as handle:
         handle.write(NL.join(line for _, lines in entries for line in lines) + NL)
+    said = open(os.path.join(out, "said.txt"), "w")  # stays in the job's work folder
     child = subprocess.Popen([sys.executable, os.path.join(lane, "vv", "kernel", "lift", "direct.py"), ".", out, spec],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                             stdout=said, stderr=subprocess.STDOUT, start_new_session=True)
     rows = None
     try:
         child.communicate(timeout=120 + 45 * len(entries))
@@ -811,6 +812,18 @@ def tested():
             cells = line.rstrip(NL).split(TAB)
             if len(cells) >= 5:
                 known[cells[0]] = cells
+    # The results branch: one file a finished row, named by its key, which a cache eviction
+    # cannot take. Rows only: keys, a symbol, counts and a verdict.
+    store = os.environ.get("ROWS_STORE")
+    shelf = os.path.join(store, "modelled") if store else None
+    if shelf and os.path.isdir(shelf):
+        for folder, _, files in os.walk(shelf):
+            for name in files:
+                if name.endswith(".tsv"):
+                    cells = open(os.path.join(folder, name), encoding="utf-8").read().rstrip(NL).split(TAB)
+                    if len(cells) >= 5:
+                        known[cells[0]] = cells
+    stored = set(known)
     keys = {mark: row_key(mark) for mark in mine}
     rows = {mark: known[keys[mark]] for mark in mine if keys[mark] in known}
     todo = [mark for mark in mine if mark not in rows]
@@ -884,6 +897,22 @@ def tested():
             for mark in mine:
                 if mark in rows:
                     handle.write(TAB.join(rows[mark]) + NL)
+        if not shelf:
+            return
+        fresh = 0
+        for mark in mine:
+            # a row is kept for good only when its answer is the function's, not this job's luck
+            passing = ("left no table", "did not finish in time", "gave no row", "did not build")
+            if mark in rows and rows[mark][0] not in stored and rows[mark][4] != "not built" and not any(word in rows[mark][-1] for word in passing):
+                folder = os.path.join(shelf, rows[mark][0][:2])
+                os.makedirs(folder, exist_ok=True)
+                with open(os.path.join(folder, rows[mark][0] + ".tsv"), "w", encoding="utf-8", newline=NL) as handle:
+                    handle.write(TAB.join(rows[mark]) + NL)
+                stored.add(rows[mark][0])
+                fresh += 1
+        if fresh and os.environ.get("ROWS_PUSH"):
+            done = subprocess.run(os.environ["ROWS_PUSH"], shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            print(f"stored {fresh} rows" + ("" if done.returncode == 0 else " (the push failed; kept for the next one)"), flush=True)
 
     for mark in todo:
         if mark not in ready:
