@@ -25,6 +25,12 @@ nothing it writes is certified, verified or proved.
 
 usage: translate.py ids SNAPSHOT
        translate.py rust SNAPSHOT MEMORY ENTRIES OUT [--trusted TABLE] [--defect NAME]
+       translate.py module SNAPSHOT ROOT OUT [--defect NAME]
+
+`module` is for a model that is a word over numbers, as the lane's lifter writes it: no
+memory, every parameter and the result a fixed-width integer. It writes a Rust module with
+`pub fn run`, taking the root's parameters and giving its result, to stand where LexLean's
+projection of the same model stood.
 """
 import hashlib
 import json
@@ -220,12 +226,12 @@ class Translator:
             if declaration["kind"] == "inductive" and any(f == MEMORY for c in declaration["constructors"] for f in c["fields"]):
                 CARRIERS.add(name)
         by_id = {model.identity(name): name for name in model.declarations if model.declarations[name]["kind"] == "definition"}
-        for operation, pinned in memory_table["operations"].items():
+        for operation, pinned in (memory_table or {"operations": {}})["operations"].items():
             kind, bits = ("load", int(operation[4:])) if operation.startswith("load") else ("store", int(operation[5:]))
             if pinned not in by_id:
                 refuse("memory-operation-not-in-the-model", f"{operation} {pinned}")
             self.memory[by_id[pinned]] = (kind, bits)
-        if len(self.memory) != 8:
+        if memory_table is not None and len(self.memory) != 8:
             refuse("memory-table-is-not-eight", str(len(self.memory)))
         for row in trusted:
             if row["id"] not in by_id:
@@ -924,7 +930,46 @@ def rust(snapshot, memory_table, entries, trusted, defect=None):
     return "\n".join(parts), report
 
 
+def module(snapshot, root, defect=None):
+    """A module with `pub fn run` for a model over numbers alone. Returns (text, address)."""
+    model = Model(snapshot)
+    translator = Translator(model, None, [], defect)
+    declaration = model.declarations.get(root)
+    if not declaration or declaration["kind"] != "definition":
+        refuse("entry-not-declared", root)
+    for p in declaration["parameters"] + [{"name": "result", "type": declaration["result"]}]:
+        if p["type"]["kind"] not in UNSIGNED:
+            refuse("entry-argument-that-is-not-a-number", root)
+    translator.definition(root)
+    parameters = ", ".join("%s: %s" % (ident(p["name"]), translator.rust_type(p["type"], root)) for p in declaration["parameters"])
+    passed = ", ".join(ident(p["name"]) for p in declaration["parameters"])
+    parts = ["// Translated from a checked LexLean model, tested against the original.",
+             "// Not projected, certified, verified or built by LexLean. Do not edit: translate again.",
+             "#![allow(non_snake_case, non_camel_case_types, unused_parens, unused_braces, unused_mut, unused_variables, dead_code, unreachable_code, clippy::all)]",
+             "", translator.prelude(), ""]
+    parts += [translator.done[name] + "\n" for name in translator.order]
+    parts += ["/// The model's `%s` (%s)." % (root, model.identity(root)),
+              "#[inline(always)]",
+              "pub fn run(%s) -> %s {\n    f_%s(%s)\n}" % (parameters, translator.rust_type(declaration["result"], root), root, passed)]
+    return "\n".join(parts) + "\n", model.identity(root)
+
+
 def main(argv):
+    if len(argv) >= 5 and argv[1] == "module":
+        defect = argv[argv.index("--defect") + 1] if "--defect" in argv else None
+        if defect and defect not in DEFECTS:
+            sys.exit("no such planted defect: " + defect)
+        with open(argv[2], encoding="utf-8") as handle:
+            snapshot = json.load(handle)
+        try:
+            text, address = module(snapshot, argv[3], defect)
+        except Refused as refused:
+            print(json.dumps({"refused": str(refused)}))
+            return 1
+        with open(argv[4], "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        print(json.dumps({"root": argv[3], "id": address}))
+        return 0
     if len(argv) == 3 and argv[1] == "ids":
         with open(argv[2], encoding="utf-8") as handle:
             model = Model(json.load(handle))
