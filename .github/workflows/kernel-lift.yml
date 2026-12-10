@@ -28,6 +28,9 @@ on:
       limit:
         description: "tested: take only this many functions (0: all)."
         default: "0"
+      only:
+        description: "files: only these functions, by name, comma-separated (empty: all)."
+        default: ""
       part:
         description: "tested: run only this part of the shards (blank: every part). Its kept rows are read as before."
         default: ""
@@ -45,7 +48,7 @@ permissions:
 concurrency:
   # The recording job alone is its own group: it is small, and must neither cancel a long run on
   # this branch nor wait for it. A new branch could not read this branch's cached oracle.
-  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'toolchain' && '-toolchain' || '' }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || (inputs.batches == 'files' || inputs.batches == 'outline') && '-files' || inputs.batches == 'tree' && '-tree' || startsWith(inputs.batches, 'steps') && '-steps' || '' }}${{ inputs.limit && inputs.limit != '0' && format('-small-{0}', github.run_id) || '' }}
+  group: kernel-lift-${{ github.ref }}${{ inputs.batches == 'toolchain' && '-toolchain' || '' }}${{ inputs.batches == 'record' && '-record' || inputs.batches == 'direct' && '-direct' || (inputs.batches == 'files' || inputs.batches == 'outline') && '-files' || inputs.batches == 'tree' && '-tree' || startsWith(inputs.batches, 'steps') && '-steps' || '' }}${{ ((inputs.limit && inputs.limit != '0') || inputs.only) && format('-small-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
@@ -1002,6 +1005,7 @@ jobs:
           BUNDLE: ${{ inputs.bundle }}
           ASKED: ${{ inputs.batches }}
           LIMIT: ${{ inputs.limit }}
+          LANE_ONLY: ${{ inputs.only }}
           LIFT_SECONDS: "9900"
         run: |
           set -eu

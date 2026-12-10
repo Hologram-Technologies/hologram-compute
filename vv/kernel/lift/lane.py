@@ -356,7 +356,14 @@ def project_bundle(folder, members, log):
     return out
 
 
-def rejected(out, bundle, ident, row, status):
+def shape(line):
+    """A line of LexLean's or Lean's output with its quoted names and long words masked: the
+    form of the message, not the model's text."""
+    line = re.sub(r"`[^`]*`", "`…`", line)
+    return re.sub(r"[A-Za-z0-9_.]{25,}", "…", line)[:240]
+
+
+def rejected(out, bundle, ident, row, status, log=()):
     """A certificate LexLean rejected with no error it could read: the function's name, LexLean's
     whole message, and the certificate compiled again by hand with Lean's own words, exit code
     and peak memory. All to the log; the certificate and the program stay inside the run."""
@@ -376,6 +383,24 @@ def rejected(out, bundle, ident, row, status):
     big = [m for m in re.finditer(r"\((\d+) : UInt64\)", text) if int(m.group(1)) > 65536]
     compared = sum(1 for m in big if re.search(r"\(prim (equal|less_than) [^()]*(\([^()]*\)[^()]*)*$", text[max(0, m.start() - 200):m.start()]))
     say("numbers above 65,536 in the model: %d, of which in a comparison: %d, in arithmetic or as a value: %d" % (len(big), compared, len(big) - compared))
+    values = sorted({int(m.group(1)) for m in big})
+    if values:
+        say("their range: %d to %d; distinct: %d; between 65,536 and 16,777,216: %d; "
+            "a negative 32-bit value written unsigned (2^32-4096 to 2^32-1): %d; a negative 64-bit value (2^64-4096 and up): %d"
+            % (values[0], values[-1], len(values), sum(1 for v in values if v < 16777216),
+               sum(1 for v in values if (1 << 32) - 4096 <= v < (1 << 32)), sum(1 for v in values if v >= (1 << 64) - 4096)))
+        say("as negative numbers where they are: %s" % ", ".join(
+            str(v - (1 << 64)) if v >= (1 << 64) - 4096 else str(v - (1 << 32)) if (1 << 32) - 4096 <= v < (1 << 32) else str(v) for v in values))
+    raw = chr(10).join(log)
+    for pattern in ("deep recursion", "maximum recursion", "out of memory", "uncaught exception", "Could not find any oleans", "stack overflow", "Killed"):
+        hits = [line for line in raw.splitlines() if pattern.lower() in line.lower()]
+        say("raw output, %r: %d lines%s" % (pattern, len(hits), (": " + shape(hits[0])) if hits else ""))
+    codes = sorted(set(re.findall(r"exit (?:code|status)[: ]+(-?\d+)", raw)))
+    say("exit codes named in the raw output: %s" % (", ".join(codes) or "none"))
+    lines = [line for line in raw.splitlines() if line.strip()]
+    say("the raw output's last 20 lines, shape only:")
+    for line in lines[-20:]:
+        say("  " + shape(line))
     found = re.search(r"`(LexLeanPreserve\.\w+?)(?:\.R\d+)?`", status)
     module = found.group(1) if found else None
     say("certificate module: %s" % module)
@@ -484,7 +509,7 @@ def through(rows, lifted, out, size=40, workers=4):
         for ident in group:
             status = got.get("lifted_f%d" % lifted.index(ident), ("", None))[0]
             if status.startswith("LLV7013"):
-                rejected(out, start // size, ident, rows[ident], status)
+                rejected(out, start // size, ident, rows[ident], status, log)
         with open(os.path.join(out, "bundle-%d.log" % (start // size)), "w", encoding="utf-8") as handle:
             handle.write((chr(10) + "=" * 80 + chr(10)).join(log))
         for ident in group:

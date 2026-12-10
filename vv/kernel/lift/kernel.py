@@ -712,6 +712,10 @@ def tested(tree, out, size, limit, shard=0, of=1):
     taken = [r for r in rows if r["lift"] == "lifted" and r.get("folder")]
     # vmlinux first, then modules; a fixed order so a limit cuts the same functions each time.
     taken.sort(key=lambda r: (r["where"] != "vmlinux", r["source"], r["symbol"]))
+    only = os.environ.get("LANE_ONLY")
+    if only:
+        # One function, or a few by name, alone: to see whether a refusal follows it out of its bundle.
+        taken = [r for r in taken if r["symbol"] in only.split(",")]
     if limit:
         taken = taken[:limit]
     # One model a body: functions that are the same code under other names share its row.
