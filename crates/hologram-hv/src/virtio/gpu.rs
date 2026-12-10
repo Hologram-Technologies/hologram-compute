@@ -91,15 +91,16 @@ pub const TILE_BYTES: usize = 16 + (TILE * TILE) as usize * BPP;
 /// sender.
 pub fn name_tiles(tiles: &mut [u8], names: &mut Vec<[u8; 32]>) {
     names.clear();
-    for tile in tiles.chunks_exact_mut(TILE_BYTES) {
+    const ROW: usize = TILE as usize * BPP;
+    for tile in tiles.as_chunks_mut::<TILE_BYTES>().0 {
         let side = |at: usize| {
             let v = u32::from_le_bytes([tile[at], tile[at + 1], tile[at + 2], tile[at + 3]]);
             v.min(TILE) as usize
         };
         let (wide, high) = (side(8), side(12));
         let pixels = &mut tile[16..];
-        for row in pixels.chunks_exact_mut(TILE as usize * BPP).take(high) {
-            for px in row.chunks_exact_mut(BPP).take(wide) {
+        for row in pixels.as_chunks_mut::<ROW>().0.iter_mut().take(high) {
+            for px in row.as_chunks_mut::<BPP>().0.iter_mut().take(wide) {
                 px[3] = 255;
             }
         }
@@ -1074,7 +1075,7 @@ mod tests {
         assert_ne!(names[0], names[2]);
         assert_eq!(all[all.len() - 3..], [1, 2, 3]);
         // The name is the plain BLAKE3 of the pixels as they now stand: a reader checks it so.
-        for (t, name) in all.chunks_exact(TILE_BYTES).zip(&names) {
+        for (t, name) in all.as_chunks::<TILE_BYTES>().0.iter().zip(&names) {
             assert_eq!(blake3::hash(&t[16..]).as_bytes(), name);
         }
         // The picture is opaque and the padding is zero, fourth bytes too.
