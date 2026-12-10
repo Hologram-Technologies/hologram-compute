@@ -734,7 +734,7 @@ def tested(tree, out, size, limit, shard=0, of=1):
     # already has a settled row is not run again. A kept row holds verdicts and counts, no text.
     kept_at = os.path.join(out, "rows")
     os.makedirs(kept_at, exist_ok=True)
-    KEPT = ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "seconds", "inputs")
+    KEPT = ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "seconds", "inputs", "defect_in", "defect_kind")
     tools = os.environ.get("LANE_TOOLS")
 
     def certify_key(folder):
@@ -760,6 +760,9 @@ def tested(tree, out, size, limit, shard=0, of=1):
             todo.append(folder)
     # A project at a time, its rows kept as soon as it is done: a run that is stopped loses only
     # the project in flight. No new project is started once the time allowed is nearly spent.
+    # Several projects side by side (LANE_BUNDLES_AT_ONCE), each its own LexLean folder and lock.
+    at_once = max(1, int(os.environ.get("LANE_BUNDLES_AT_ONCE") or 1))
+    project_size, size = size, size * at_once
     began, allowed, unreached = time.time(), float(os.environ.get("LIFT_SECONDS") or 0), 0
     for start in range(0, len(todo), size):
         group = todo[start:start + size]
@@ -770,7 +773,7 @@ def tested(tree, out, size, limit, shard=0, of=1):
         print("project %d of %d begins at %d seconds; %d bodies kept from earlier runs"
               % (start // size + 1, (len(todo) + size - 1) // size, time.time() - began, reused), file=sys.stderr, flush=True)
         measured_bundles()
-        lane.through(by_folder, group, work, size, os.cpu_count() or 2)
+        lane.through(by_folder, group, work, project_size, os.cpu_count() or 2, at_once)
         for folder in group:
             row = by_folder[folder]
             # A certified body's projection, for a run that links it into a kernel (the built-in
@@ -831,7 +834,9 @@ def tested(tree, out, size, limit, shard=0, of=1):
           f"{len(taken) - len(order)} functions took a row of another name's same body; "
           f"memo reads {kstore.READS['hit']} found, {kstore.READS['miss']} not there; "
           f"certified files into the store: {CERTIFIED_PUT['stored']} stored, {CERTIFIED_PUT['failed']} failed, "
-          f"{CERTIFIED_PUT['no files']} without their files (store {'on' if kstore.ON else 'off'}, tools {'set' if tools else 'unset'})." + NL)
+          f"{CERTIFIED_PUT['no files']} without their files (store {'on' if kstore.ON else 'off'}, tools {'set' if tools else 'unset'}); "
+          f"LexLean projects: {lane.PROJECTS['built']} built, {lane.PROJECTS['restored']} taken from the store after verify-artifact, "
+          f"{lane.PROJECTS['refused on restore']} refused on restore, {lane.PROJECTS['kept']} kept." + NL)
 
     def ranked(title, values):
         counts = {}

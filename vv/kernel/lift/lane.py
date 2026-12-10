@@ -227,17 +227,6 @@ def renamed(own, prefix):
     return blob
 
 
-def with_defect(own, folder, which):
-    """The same definitions with the planted defect, or None where there is nothing to change."""
-    path = os.path.join(folder, "defect-%d.lex.tex" % which)
-    with open(path, "w", encoding="utf-8", newline=chr(10)) as handle:
-        handle.write(chr(10).join(own))
-    if lift.mutate(path, which * 7 + 1) != 0:
-        return None
-    with open(path, encoding="utf-8") as handle:
-        return handle.read().split(chr(10) + chr(10) + "definition{")
-
-
 def project_bundle(folder, members, log):
     """LexLean's check and projection of one bundle. `members` is a list of (package, root word,
     shared definitions, own definitions already renamed). Returns {package: (status, library)}
@@ -282,8 +271,33 @@ def project_bundle(folder, members, log):
                 return code_of(said)
         return "axiom lists did not settle"
 
+    # The project's LexLean output, kept by the κ of its exact inputs: taken back only after
+    # LexLean's own verify-artifact accepts it again; refused, it is built as if never kept.
+    # Stores of their own (LANE_PROJECT_ROOTS, colon-separated, read in order: on the owner's
+    # runner its κ store first, GitHub's slow cache second), apart from the certified files'; the
+    # first is written. None there, no keeping. The key is made after the lock is written.
+    roots = [root for root in os.environ.get("LANE_PROJECT_ROOTS", "").split(":") if root and os.path.isdir(root)]
+    kappa_sh = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kappa.sh")
+    produced = os.path.join(folder, ".lexlean", "production")
     code, said = run(["lexlean", "lock"], cwd=folder)
     log.append(said)
+    key = project_key(folder) if roots else None
+    restored = None
+    for root in roots if key else []:
+        if run(["env", "KAPPA_ROOT=" + root, "sh", kappa_sh, "dirs-get", key, "production=" + produced], cwd=folder)[0] != 0:
+            continue
+        kept = [os.path.join(produced, name) for name in sorted(os.listdir(produced)) if os.path.isdir(os.path.join(produced, name))]
+        code, said = run(["lexlean", "production", "verify-artifact", kept[0]], cwd=folder) if len(kept) == 1 else (1, "not one bundle")
+        log.append("kept project %s from %s: verify-artifact said: %s" % (key, root, said[-2000:]))
+        if code == 0:
+            restored = kept[0]
+            PROJECTS["restored"] += 1
+            break
+        PROJECTS["refused on restore"] += 1
+        shutil.rmtree(produced, ignore_errors=True)
+    if restored:
+        return read_result(folder, members, restored, log)
+    PROJECTS["built"] += 1
     refused = settle(["lexlean", "check"])
     if refused:
         return all_refused(refused)
@@ -312,7 +326,14 @@ def project_bundle(folder, members, log):
     log.append(said)
     if code != 0:
         return all_refused(code_of(said))
-    with open(os.path.join(bundles[0], "result.json"), encoding="utf-8") as handle:
+    if key and run(["env", "KAPPA_ROOT=" + roots[0], "sh", kappa_sh, "dirs-put", key, "production=" + produced], cwd=folder)[0] == 0:
+        PROJECTS["kept"] += 1
+    return read_result(folder, members, bundles[0], log)
+
+
+def read_result(folder, members, bundle, log):
+    """What LexLean's verified record says of each member: (status, projected library)."""
+    with open(os.path.join(bundle, "result.json"), encoding="utf-8") as handle:
         result = json.load(handle)
     log.append("the record's first 3000 characters: " + json.dumps(result)[:3000])
     # What LexLean's record says, package by package: the smallest part of the record that
@@ -350,7 +371,7 @@ def project_bundle(folder, members, log):
     walk(result)
     out = {}
     for package, _, _, _ in members:
-        library = os.path.join(bundles[0], "packages", "rust-core", package, "src", "lib.rs")
+        library = os.path.join(bundle, "packages", "rust-core", package, "src", "lib.rs")
         status = statuses(stated[package][1]) if package in stated else statuses(result)
         out[package] = (status, library) if os.path.isfile(library) else ("no projected Rust was written", None)
     return out
@@ -479,58 +500,163 @@ def many(entries, out, size=40, workers=4):
     return through(rows, lifted, out, size, workers)
 
 
-def through(rows, lifted, out, size=40, workers=4):
-    """Functions already lifted into OUT/<folder>, through LexLean in bundles and then beside
-    their originals. `rows` is {folder: row}; `lifted` the folders to take, in order."""
+RUST_INT = re.compile(r"(?<![\w.])(0x[0-9A-Fa-f_]+|0b[01_]+|[0-9][0-9_]*)(u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize)?(?![\w.])")
+
+
+def planted(rust, seed):
+    """Planted defects for the projected Rust of a function, each a (kind, text): a constant's low
+    bit flipped, a bit operation swapped, and the answer's low bit flipped, in that order. Which
+    constant and which operation follow `seed` (from the model's κ), so a run is repeatable.
+    The verified Rust is changed after LexLean, never the model, so the defect costs no LexLean
+    work; the side-by-side test must then tell it from the original."""
+    out, lines = [], rust.split(chr(10))
+    # Places that can hold a defect: lines of code, not attributes, imports or the entry's signature.
+    usable = [at for at, line in enumerate(lines)
+              if line.strip() and not line.lstrip().startswith(("#", "//", "use ", "pub fn run", "fn run")) and "const " not in line.split("=")[0]]
+    constants = [(at, m) for at in usable for m in RUST_INT.finditer(lines[at])]
+    if constants:
+        at, m = constants[seed % len(constants)]
+        text, suffix = m.group(1), m.group(2) or ""
+        base = 16 if text.startswith("0x") else 2 if text.startswith("0b") else 10
+        value = int(text.replace("_", "")[2:] if base != 10 else text.replace("_", ""), base) ^ 1
+        new = ("0x%x" % value if base == 16 else "0b%s" % bin(value)[2:] if base == 2 else str(value)) + suffix
+        changed = lines[:]
+        changed[at] = lines[at][:m.start()] + new + lines[at][m.end():]
+        out.append(("a constant's low bit", chr(10).join(changed)))
+    swaps = {" ^ ": " | ", " & ": " | ", " | ": " & "}
+    operators = [(at, m) for at in usable for m in re.finditer(r"(?<![&|])( \^ | & | \| )(?![&|=])", lines[at])]
+    if operators:
+        at, m = operators[(seed // 7) % len(operators)]
+        changed = lines[:]
+        changed[at] = lines[at][:m.start()] + swaps[m.group(1)] + lines[at][m.end():]
+        out.append(("a bit operation", chr(10).join(changed)))
+    entry = re.search(r"pub fn run\s*\(", rust)
+    if entry:
+        depth, at = 1, entry.end()
+        while at < len(rust) and depth:
+            depth += {"(": 1, ")": -1}.get(rust[at], 0)
+            at += 1
+        params, rest = rust[entry.end():at - 1], rust[at:]
+        result = re.match(r"\s*->\s*([^{]+?)\s*(where\b[^{]*)?\{", rest)
+        names, depth, piece = [], 0, ""
+        for ch in params + ",":
+            if ch == "," and depth == 0:
+                if piece.strip():
+                    names.append(piece.split(":")[0].replace("mut ", "").strip())
+                piece = ""
+                continue
+            depth += {"<": 1, "(": 1, "[": 1, ">": -1, ")": -1, "]": -1}.get(ch, 0)
+            piece += ch
+        if result and all(re.fullmatch(r"\w+", name) for name in names):
+            answer = result.group(1).strip()
+            call = "run_as_projected(%s)" % ", ".join(names)
+            body = "%s ^ 1" % call if answer == "u64" else "%s.map(|value| value ^ 1)" % call if answer.startswith("Result<u64") else None
+            if body:
+                head = rust[entry.start():at] + " -> " + answer
+                wrapper = chr(10) + "#[allow(dead_code)]" + chr(10) + head + " {" + chr(10) + "    " + body + chr(10) + "}" + chr(10)
+                out.append(("the answer's low bit", rust[:entry.start()] + "pub fn run_as_projected(" + rust[entry.end():] + wrapper))
+    return out
+
+
+def project_key(folder):
+    """The κ of one project's exact inputs (every file in it: model, manifest, lake files, lock,
+    glossary, toolchain) and the tools that
+    read them: LexLean's tag and binary, and Lean's toolchain. None where the κ store is off."""
+    import kstore
+    inputs = {}
+    for where, folders, names in os.walk(folder):
+        # LexLean's and Lake's own output is not an input.
+        folders[:] = [name for name in folders if name not in (".lexlean", ".lake")]
+        for name in names:
+            path = os.path.join(where, name)
+            inputs[os.path.relpath(path, folder).replace(chr(92), "/")] = kstore.of_file(path)
+    tool = "lexlean %s %s; %s" % (os.environ.get("LEXLEAN_TAG", ""), os.environ.get("LEXLEAN_BIN_SHA256", ""), os.environ.get("LEAN_TOOLCHAIN", ""))
+    return kstore.step("lexlean-project", tool, inputs) if inputs else None
+
+
+PROJECTS = {"restored": 0, "refused on restore": 0, "kept": 0, "built": 0}
+
+
+def through(rows, lifted, out, size=8, workers=4, at_once=1):
+    """Functions already lifted into OUT/<folder>, through LexLean in projects of `size`, `at_once`
+    projects side by side, and then beside their originals. `rows` is {folder: row}; `lifted`
+    the folders to take, in order."""
     import concurrent.futures
+    import hashlib
+    import threading
     out = os.path.abspath(out)
-    libraries, changed = {}, {}
-    for start in range(0, len(lifted), size):
+    libraries, changed, lock = {}, {}, threading.Lock()
+
+    def project(start):
         group = lifted[start:start + size]
         members, log = [], []
         for ident in group:
-            folder = os.path.join(out, ident)
-            with open(os.path.join(folder, "parts.json"), encoding="utf-8") as handle:
+            with open(os.path.join(out, ident, "parts.json"), encoding="utf-8") as handle:
                 parts = json.load(handle)
             at = lifted.index(ident)
+            # The original alone: no defect roots in the project (they are planted in its Rust).
             members.append(("lifted_f%d" % at, "f%dx_root" % at, parts["shared"], renamed(parts["own"], "f%dx_" % at)))
-            # The planted defect rides in the same bundle, as a second root of the same function.
-            for which in range(2):
-                mutated = with_defect(parts["own"], folder, which)
-                if mutated is None:
-                    break
-                mutated = [mutated[0]] + ["definition{" + text for text in mutated[1:]]
-                members.append(("lifted_f%dd%d" % (at, which), "f%dd%d_root" % (at, which), parts["shared"], renamed(mutated, "f%dd%d_" % (at, which))))
         began = time.time()
         got = bundle_or_halves(os.path.join(out, "bundle-%d" % (start // size)), members, log)
-        # LexLean's time for the bundle, shared out evenly: a function's own part of it is not measured.
-        for ident in group:
-            rows[ident]["seconds"] = round((time.time() - began) / len(group), 1)
-        for ident in group:
-            status = got.get("lifted_f%d" % lifted.index(ident), ("", None))[0]
-            if status.startswith("LLV7013"):
-                rejected(out, start // size, ident, rows[ident], status, log)
+        with lock:
+            # LexLean's time for the project, shared out evenly: a function's own part is not measured.
+            for ident in group:
+                rows[ident]["seconds"] = round((time.time() - began) / len(group), 1)
+            for ident in group:
+                status = got.get("lifted_f%d" % lifted.index(ident), ("", None))[0]
+                if status.startswith("LLV7013"):
+                    rejected(out, start // size, ident, rows[ident], status, log)
+            for ident in group:
+                at = lifted.index(ident)
+                status, library = got.get("lifted_f%d" % at, ("no answer", None))
+                rows[ident]["checked"] = status
+                # What LexLean projected is kept beside the function; the project's own build is not.
+                if library:
+                    libraries[ident] = shutil.copy(library, os.path.join(out, ident, "projected.rs"))
+                    with open(libraries[ident], encoding="utf-8") as handle:
+                        rust = handle.read()
+                    with open(os.path.join(out, ident, "parts.json"), "rb") as handle:
+                        seed = int(hashlib.sha256(handle.read()).hexdigest()[:12], 16)
+                    changed[ident] = []
+                    for which, (kind, text) in enumerate(planted(rust, seed)):
+                        path = os.path.join(out, ident, "projected-defect-%d.rs" % which)
+                        with open(path, "w", encoding="utf-8", newline=chr(10)) as handle:
+                            handle.write(text)
+                        changed[ident].append((kind, path))
+                    if not changed[ident]:
+                        rows[ident]["defect"] = "no defect could be planted in the translated Rust"
         with open(os.path.join(out, "bundle-%d.log" % (start // size)), "w", encoding="utf-8") as handle:
             handle.write((chr(10) + "=" * 80 + chr(10)).join(log))
-        for ident in group:
-            at = lifted.index(ident)
-            status, library = got.get("lifted_f%d" % at, ("no answer", None))
-            rows[ident]["checked"] = status
-            # What LexLean projected is kept beside the function; the bundle's own build is not.
-            if library:
-                libraries[ident] = shutil.copy(library, os.path.join(out, ident, "projected.rs"))
-            changed[ident] = []
-            for which, name in enumerate(("lifted_f%dd0" % at, "lifted_f%dd1" % at)):
-                if name in got and got[name][1]:
-                    changed[ident].append(shutil.copy(got[name][1], os.path.join(out, ident, "projected-defect-%d.rs" % which)))
-            if "lifted_f%dd0" % at not in got:
-                rows[ident]["defect"] = "no constant to change"
-        for name in os.listdir(out):
-            if name.startswith("bundle-%d" % (start // size)) and os.path.isdir(os.path.join(out, name)):
-                for heavy in (".lake", ".lexlean"):
-                    shutil.rmtree(os.path.join(out, name, heavy), ignore_errors=True)
-        print("bundle %d: %d functions, %d projected, %s" % (start // size, len(group), sum(1 for i in group if i in libraries),
-                                                              sorted({rows[i]["checked"] for i in group})), flush=True)
+        # This project's folders alone: bundle-N and its halves (bundle-Na, bundle-Nab, ...), never
+        # bundle-N0 and the like, which may be another project still running beside it.
+        base = "bundle-%d" % (start // size)
+        mine = [name for name in os.listdir(out) if name.startswith(base) and set(name[len(base):]) <= {"a", "b"}
+                and os.path.isdir(os.path.join(out, name))]
+        for name in mine:
+            # Asked for (LANE_SNAPSHOTS=1): LexLean's snapshot of a project that answered, beside it
+            # as <folder>.snapshot.json, taken before its build is cleared.
+            if os.environ.get("LANE_SNAPSHOTS") == "1" and os.path.isdir(os.path.join(out, name, ".lexlean")):
+                # Its standard output alone (run() mixes in the errors), so the file is LexLean's JSON.
+                try:
+                    done = subprocess.run(["lexlean", "snapshot"], cwd=os.path.join(out, name), stdout=subprocess.PIPE,
+                                          stderr=subprocess.DEVNULL, timeout=int(os.environ.get("LANE_STEP_SECONDS") or 2400))
+                    if done.returncode == 0:
+                        with open(os.path.join(out, name + ".snapshot.json"), "wb") as handle:
+                            handle.write(done.stdout)
+                except subprocess.TimeoutExpired:
+                    pass
+            for heavy in (".lake", ".lexlean"):
+                shutil.rmtree(os.path.join(out, name, heavy), ignore_errors=True)
+        try:
+            import resource
+            peak = "; largest LexLean or Lean process so far %d MB" % (resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)
+        except (ImportError, AttributeError):
+            peak = ""
+        print("bundle %d: %d functions, %d projected, %s, %d s%s" % (start // size, len(group), sum(1 for i in group if i in libraries),
+                                                                   sorted({rows[i]["checked"] for i in group}), time.time() - began, peak), flush=True)
+
+    with concurrent.futures.ThreadPoolExecutor(max(1, at_once)) as pool:
+        list(pool.map(project, range(0, len(lifted), size)))
 
     def beside(ident):
         row, folder, log = rows[ident], os.path.join(out, ident), []
@@ -559,15 +685,19 @@ def through(rows, lifted, out, size=40, workers=4):
                 first = [line for line in log[-1].splitlines() if line.startswith("first difference")]
                 print("differs from its original: %s in %s; %s" % (row["symbol"], row["source"], (first or ["-"])[0][:3000]), file=sys.stderr, flush=True)
             if changed.get(ident):
+                row["defect_in"] = "translated Rust"
                 row["defect"] = "not caught"
-                for other in changed[ident]:
+                tried = []
+                for kind, other in changed[ident]:
                     counted, problem = side_by_side(folder, other, "differ-defect", log)
+                    tried.append("%s: %s" % (kind, problem or "%d of %d differ" % (counted[1], counted[0])))
                     if counted and counted[1] > 0:
                         row["defect"] = "caught: %d of %d differ" % (counted[1], counted[0])
+                        row["defect_kind"] = kind
                         shutil.copy(other, os.path.join(folder, "defect_model.rs"))
                         break
-            elif row["defect"] == "not run":
-                row["defect"] = "the changed model was refused"
+                else:
+                    row["defect"] = "not caught (planted in the translated Rust; " + "; ".join(tried)[:400] + ")"
             shutil.copy(library, os.path.join(folder, "lifted_model.rs"))
         except Exception as problem:  # a row must say what stopped it, never be dropped
             row["stopped"] = repr(problem)[:300]

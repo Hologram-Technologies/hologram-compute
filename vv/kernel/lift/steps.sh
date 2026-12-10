@@ -106,6 +106,32 @@ assert found["f0"] == [((0xe7,), ("m>n",), "e7")], found["f0"]
 assert found["f1"] == [((1,), (), "e1")], found["f1"]
 PY
 echo "steps: a recorded call's entry is read by position, not by its look"
+# Planted defects go into the Rust LexLean projected, never the model: each of the three kinds
+# changes the text, every one still builds, and each answers differently from the original.
+python3 - "$here" <<'PY'
+import os, subprocess, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+import lane
+rust = "fn helper(x: u64) -> u64 {\n    (x & 0xffu64) ^ 3\n}\npub fn run(selector: u64, mut a: u64, b: u64) -> u64 {\n    helper(a) | b\n}\n"
+kinds = lane.planted(rust, 12345)
+assert [k for k, _ in kinds] == ["a constant's low bit", "a bit operation", "the answer's low bit"], kinds
+assert all(text != rust for _, text in kinds) and lane.planted(rust, 12345) == kinds
+work = tempfile.mkdtemp()
+def answer(text, name):
+    source = os.path.join(work, name + ".rs")
+    open(source, "w").write(text + "\nfn main() { println!(\"{}\", run(0, 0x1230, 0)); }\n")
+    subprocess.run(["rustc", "-A", "warnings", "--edition", "2021", source, "-o", os.path.join(work, name)], check=True)
+    return subprocess.run([os.path.join(work, name)], stdout=subprocess.PIPE, text=True).stdout
+try:
+    subprocess.run(["rustc", "--version"], stdout=subprocess.PIPE, check=True)
+except (OSError, subprocess.CalledProcessError):
+    print("steps: no rustc here; the planted defects are not built in this job")
+    sys.exit(0)
+first = answer(rust, "original")
+for at, (kind, text) in enumerate(kinds):
+    assert answer(text, "d%d" % at) != first, kind
+PY
+echo "steps: defects are planted in the translated Rust, build, and change the answer"
 # The κ store, when this job built `kappa`: a result bound to a key comes back, an unbound key
 # misses, and a built tree goes in without its source and comes back joined to it.
 if [ -n "${KAPPA_BIN:-}" ]; then
