@@ -29,6 +29,8 @@ on:
         value: ${{ jobs.oracle.outputs.oracle_key }}
       tree_key:
         value: ${{ jobs.oracle.outputs.tree_key }}
+      tree_kappa:
+        value: ${{ jobs.oracle.outputs.tree_kappa }}
       root_key:
         value: ${{ jobs.root.outputs.root_key }}
       debian_snapshot:
