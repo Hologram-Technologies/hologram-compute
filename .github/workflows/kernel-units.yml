@@ -158,7 +158,9 @@ jobs:
   oracle:
     name: The oracle, built once
     needs: configuration
-    runs-on: ubuntu-24.04
+    # The owner's own machine when the repository names it (one job at a time, about 7 GB of
+    # memory, 26 GB of disk); GitHub's runner otherwise.
+    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     container: debian:trixie-slim
     outputs:
       oracle_key: ${{ steps.keys.outputs.oracle }}
@@ -265,7 +267,14 @@ jobs:
           set -eu
           cd linux
           export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
-          make LLVM=1 LOCALVERSION= -j"$(nproc)" vmlinux modules
+          # As many compilers at once as the memory holds (about 1.5 GB each at worst), no more
+          # than the processors: a machine with little memory must not run out mid-build.
+          jobs=$(awk -v cpus="$(nproc)" '/^MemAvailable:/ { n = int($2 / 1500000); if (n < 1) n = 1; if (n > cpus) n = cpus; print n }' /proc/meminfo)
+          echo "building with $jobs at once; memory and disk now:"
+          grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
+          df -h . | tail -1
+          make LLVM=1 LOCALVERSION= -j"$jobs" vmlinux modules
+          df -h . | tail -1
           ls -l vmlinux
           find . -name '*.ko' | wc -l
       # What the lockstep runs load: the oracle's image and every unit it built, each under the
