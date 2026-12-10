@@ -162,10 +162,12 @@ jobs:
           mkdir -p "$tools/lexlean" "$tools/elan" "$tools/cargo" "$tools/rustup"
           for d in elan cargo rustup; do rm -rf "$HOME/.$d"; ln -s "$tools/$d" "$HOME/.$d"; done
           exec 9> "$tools/.lock"; flock 9
+          # The owner's line drops for moments (run 48598653671): every download is retried.
+          again() { n=0; until "$@"; do n=$((n+1)); [ $n -lt 5 ] || return 1; echo "retry $n: $*"; sleep $((10*n)); done; }
           cd "$tools/lexlean"
           if ! echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c - > /dev/null 2>&1; then
             rm -rf ./*
-            gh release download "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+            again gh release download --clobber "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
             echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
           fi
           rm -rf x && mkdir x && tar -xzf "$LEXLEAN_BINARIES" -C x
@@ -174,15 +176,15 @@ jobs:
           install -m 755 "$bin" /usr/local/bin/lexlean
           rm -rf x
           if [ ! -x "$HOME/.elan/bin/elan" ]; then
-            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
-            sh /tmp/elan-init.sh -y --default-toolchain none
+            curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
+            again sh /tmp/elan-init.sh -y --default-toolchain none
           fi
-          "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          again "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
           if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
-            curl -sSfL https://sh.rustup.rs -o /tmp/rustup-init.sh
-            sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain none
+            curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 https://sh.rustup.rs -o /tmp/rustup-init.sh
+            again sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain none
           fi
-          "$HOME/.cargo/bin/rustup" toolchain install "$RUST_VERSION" --profile minimal --target x86_64-unknown-none
+          again "$HOME/.cargo/bin/rustup" toolchain install "$RUST_VERSION" --profile minimal --target x86_64-unknown-none
           "$HOME/.cargo/bin/rustup" default "$RUST_VERSION"
           # Only the pinned versions stay; the folder counts against the job disk (about 2 GB).
           "$HOME/.elan/bin/elan" toolchain list | sed 's/ .*//' | grep -vxF -e "$LEAN_TOOLCHAIN" -e "$(echo "$LEAN_TOOLCHAIN" | sed 's#/#--#g;s#:#---#g')" -e no -e "installed" | while read -r t; do "$HOME/.elan/bin/elan" toolchain uninstall "$t" || true; done
