@@ -840,6 +840,11 @@ def survey():
                         if len(cells) > 4 and cells[4] == "differs":
                             differing.add((cells[2], cells[1]))
         bad = {m for m in fact_of if (fact_of[m]["name"], fact_of[m]["key"][:32]) in differing}
+        # a differing row whose key matches nothing here (another hash or build): fall back to its
+        # symbol, the safe side, dropping every function of that name
+        keys_here = {fact_of[m]["key"][:32] for m in fact_of}
+        by_name_only = {name_ for name_, key_ in differing if key_ not in keys_here}
+        bad |= {m for m in fact_of if fact_of[m]["name"] in by_name_only}
         before_ = len(takes)
         dropped_self = sum(1 for m in takes if m in bad)
         takes = [mark for mark in takes if not any(m in bad for m in closure([mark]))]
@@ -848,8 +853,8 @@ def survey():
         names_here = {fact_of[m]["name"] for m in fact_of}
         unmatched = sum(1 for name_, key_ in differing if name_ in names_here and not any(fact_of[m]["key"][:32] == key_ for m in fact_of if fact_of[m]["name"] == name_))
         if unmatched:
-            # the same symbol with another census key: another tree, compiler or hash; said, not guessed
-            out.append(f"WARNING: {unmatched:,} differing rows name a function of this tree under another census key (another build, compiler or hash), so they were not matched." + NL)
+            # the same symbol with another census key: another tree, compiler or hash; said
+            out.append(f"WARNING: {unmatched:,} differing rows name a function of this tree under another census key (another build, compiler or hash); they were matched by symbol alone, and every function of that name left out." + NL)
     else:
         out.append("No comparison rows given (MODELLED_ROWS unset or missing): nothing was left out for differing from the kernel's compiled function." + NL)
     with open(os.path.join(os.path.dirname(out_path) or ".", "translatable.tsv"), "w", encoding="utf-8", newline=NL) as handle:
