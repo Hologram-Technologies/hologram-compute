@@ -17,6 +17,7 @@ Every call that fails is a miss, never an error: the store only saves time."""
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import zlib
 
@@ -26,7 +27,10 @@ ON = bool(BIN and ROOT and os.path.isfile(BIN) and os.path.isdir(ROOT))
 
 
 def _run(*words):
-    done = subprocess.run([BIN, *words], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    done = subprocess.run([BIN, *words], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    # "recall" and "get" answer 1 for "not there", an ordinary miss; anything else is said.
+    if done.returncode != 0 and not (words[0] in ("recall", "get") and done.returncode == 1):
+        print("kappa %s: exit %d: %s" % (words[0], done.returncode, done.stderr.strip()[:300]), file=sys.stderr, flush=True)
     return done.stdout.strip() if done.returncode == 0 else None
 
 

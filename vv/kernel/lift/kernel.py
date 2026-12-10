@@ -653,6 +653,10 @@ def survey(tree, out, keep=None):
     return rows
 
 
+# Certified bodies' files put into the κ store this run: stored, failed, or missing a file.
+CERTIFIED_PUT = {"stored": 0, "failed": 0, "no files": 0}
+
+
 def measured_bundles():
     """Once a job, after the first bundle's build: what LexLean left in the project, by its top
     folders, in files and MB, to stderr, so the part that is the same in every project (a
@@ -759,7 +763,11 @@ def tested(tree, out, size, limit, shard=0, of=1):
                            (("projected", "lifted_model.rs"), ("defect", "defect_model.rs"), ("boundary", "boundary.rs"))
                            if os.path.isfile(os.path.join(here, name))}
                 if "projected" in outputs and "boundary" in outputs:
-                    kstore.keep_files(certify_key(folder), outputs)
+                    stored = kstore.keep_files(certify_key(folder), outputs)
+                    CERTIFIED_PUT["stored" if stored else "failed"] += 1
+                else:
+                    CERTIFIED_PUT["no files"] += 1
+                    print("certify: %s has %s" % (folder, sorted(outputs)), file=sys.stderr, flush=True)
             if row.get("checked") == "kernel-checked" and re.fullmatch(r"\d+ compared, \d+ differ", row.get("differential", "")):
                 with open(os.path.join(kept_at, address(folder) + ".json"), "w", encoding="utf-8") as handle:
                     json.dump(dict({k: row[k] for k in KEPT if k in row}, symbol=row["symbol"], source=row["source"]), handle)
@@ -799,7 +807,9 @@ def tested(tree, out, size, limit, shard=0, of=1):
           + (f" **{unreached} were not reached in the time allowed and read `not run`: the next run takes them up.**" if unreached else "") + NL)
     print(f"- Reuse by κ in this part: {reused} of {len(order)} bodies from settled rows ({100 * reused // max(1, len(order))}%); "
           f"{len(taken) - len(order)} functions took a row of another name's same body; "
-          f"memo reads {kstore.READS['hit']} found, {kstore.READS['miss']} not there." + NL)
+          f"memo reads {kstore.READS['hit']} found, {kstore.READS['miss']} not there; "
+          f"certified files into the store: {CERTIFIED_PUT['stored']} stored, {CERTIFIED_PUT['failed']} failed, "
+          f"{CERTIFIED_PUT['no files']} without their files (store {'on' if kstore.ON else 'off'}, tools {'set' if tools else 'unset'})." + NL)
 
     def ranked(title, values):
         counts = {}
