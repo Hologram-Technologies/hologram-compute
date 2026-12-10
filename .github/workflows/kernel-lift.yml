@@ -648,6 +648,11 @@ jobs:
       # Rows settled by any earlier run, from the branch results/kernel-rows (shared with the
       # modelled lane): a cache eviction costs a rebuild of the tree, never a verdict.
       # Names, addresses and verdicts only.
+      # kappa, the one encoder of rows and keys (CIDs, DAG-CBOR blocks); a store of this job only.
+      - name: kappa
+        run: |
+          mkdir -p "$RUNNER_TEMP/kappa"
+          KAPPA_ROOT="$RUNNER_TEMP/kappa" sh repo/vv/kernel/lift/kappa.sh setup repo
       - name: Rows already settled, from the results branch
         run: |
           set -eu
@@ -658,6 +663,7 @@ jobs:
           echo "LANE_CODE=$code" >> "$GITHUB_ENV"
           # The job that writes rows has no tree: it takes the code key from here.
           mkdir -p tested/rows && echo "$code" > tested/rows/code.txt
+          python3 repo/vv/kernel/lift/keep.py reuse repo/vv/kernel/lift > tested/rows/reuse.json
           if git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" store; then
             python3 repo/vv/kernel/lift/keep.py load store "$code" "$LEXLEAN_TAG" tested/rows
           else
@@ -721,6 +727,10 @@ jobs:
           pattern: rows-*
           path: rows
           merge-multiple: true
+      - name: kappa, the one encoder of rows
+        run: |
+          mkdir -p "$RUNNER_TEMP/kappa"
+          KAPPA_ROOT="$RUNNER_TEMP/kappa" sh repo/vv/kernel/lift/kappa.sh setup repo
       - name: Add the rows, and push
         run: |
           set -eu
@@ -1018,6 +1028,11 @@ jobs:
           export LANE_CODE=$(python3 repo/vv/kernel/lift/keep.py code repo/vv/kernel/lift)
           export LANE_TOOLS="lane:$LANE_CODE"
           mkdir -p tested/rows && echo "$LANE_CODE" > tested/rows/code.txt
+          python3 repo/vv/kernel/lift/keep.py reuse repo/vv/kernel/lift > tested/rows/reuse.json
+          # Rows settled by any earlier run of this code and release: those bodies are not run again.
+          if git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" store; then
+            python3 repo/vv/kernel/lift/keep.py load store "$LANE_CODE" "$LEXLEAN_TAG" tested/rows
+          fi
           case " $ASKED " in *" outline "*)
             # The build in outline (what its functions call; which files the lifter takes whole),
             # and the next batch chosen from it: about 2,000 functions, the first batch left out.
