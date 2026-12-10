@@ -72,7 +72,7 @@ env:
 jobs:
   discover:
     name: Which units
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     outputs:
       units: ${{ steps.which.outputs.units }}
       keys: ${{ steps.which.outputs.keys }}
@@ -109,7 +109,7 @@ jobs:
 
   configuration:
     name: Configuration from the model
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -362,7 +362,7 @@ jobs:
 
   root:
     name: The distribution's root, unmodified
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     outputs:
       root_key: ${{ steps.keys.outputs.root }}
     steps:
@@ -391,7 +391,7 @@ jobs:
 
   harness:
     name: The lockstep harness, built once
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v6
       # Named by what it is built from: the lock file and every source file of the workspace.
@@ -438,7 +438,7 @@ jobs:
     name: Every unit, one table
     needs: [discover, unit]
     if: ${{ !cancelled() && needs.discover.outputs.units != '[]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4

@@ -48,7 +48,7 @@ env:
 jobs:
   queue:
     name: Which batches
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     outputs:
       batches: ${{ steps.which.outputs.batches }}
     steps:
