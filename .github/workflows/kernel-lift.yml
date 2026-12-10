@@ -828,6 +828,8 @@ jobs:
         run: |
           set -eu
           export LIFT_FILES="$PWD/repo/vv/kernel/lift/files-b.txt"
+          # The tools a certified body's projection is kept under in the κ store (step "certify").
+          export LANE_TOOLS="lane:$(python3 repo/vv/kernel/lift/keep.py code repo/vv/kernel/lift)+lexlean@$LEXLEAN_TAG"
           case " $ASKED " in *" outline "*)
             # The build in outline (what its functions call; which files the lifter takes whole),
             # and the next batch chosen from it: about 2,000 functions, the first batch left out.

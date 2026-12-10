@@ -91,6 +91,13 @@ with open(blob, "wb") as handle:
 assert kstore.look(one) is None
 import subprocess
 assert subprocess.run([kstore.BIN, "get", kstore.ROOT, stored, os.devnull]).returncode == 3
+# Several files as they are, under one step: each read back by its own κ.
+for name, text in (("p.rs", b"fn f() {}"), ("b.rs", b"// entry")):
+    open(name, "wb").write(text)
+three = kstore.step("certify", "t@1", {"model": kstore.of_bytes(b"m")})
+assert kstore.keep_files(three, {"projected": "p.rs", "boundary": "b.rs"})
+outputs = json.loads(subprocess.run([kstore.BIN, "recall", kstore.ROOT, three], stdout=subprocess.PIPE, text=True).stdout)["outputs"]
+assert sorted(outputs) == ["boundary", "projected"] and outputs["projected"] == kstore.of_file("p.rs"), outputs
 PY
   rm -rf linux && git clone -q source linux
   ( cd linux && echo object > lib/f.o && touch -d '2000-01-01' lib/f.o && echo 'CONFIG_X=y' > .config )
