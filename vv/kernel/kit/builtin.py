@@ -33,7 +33,7 @@ import tomllib
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lift"))
 import kernel  # noqa: E402
-import kstore  # noqa: E402
+import step_store as kstore  # noqa: E402  (not the lane's kstore.py, which has its own calls)
 import lane  # noqa: E402
 import lift  # noqa: E402
 
