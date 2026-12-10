@@ -98,6 +98,15 @@ def body_lines(text, symbol):
     return max(0, end - brace - 1)
 
 
+def pool_env(extra=None):
+    """The environment for a lifter run here: its process pools as wide as KERNEL_JOBS where set
+    (Python 3.13 takes os.cpu_count() from PYTHON_CPU_COUNT), else the processor count."""
+    env = dict(os.environ, **(extra or {}))
+    if os.environ.get("KERNEL_JOBS"):
+        env["PYTHON_CPU_COUNT"] = os.environ["KERNEL_JOBS"]
+    return env
+
+
 def kit_certified(spec, tree, work):
     """The kernel-units session's certified functions, made again in this job: its lane at a
     pinned commit runs `kernel.py tested` over a `PATH COUNT` list of files, and a row counts
@@ -116,7 +125,7 @@ def kit_certified(spec, tree, work):
             with open(os.path.join(kit, "vv", "kernel", "lift", name), encoding="utf-8") as listed:
                 handle.write(listed.read().rstrip(NL) + NL)
     out = os.path.join(work, "kit-tested")
-    env = dict(os.environ, LIFT_FILES=files)
+    env = pool_env({"LIFT_FILES": files})
     started = time.time()
     said = subprocess.run([sys.executable, os.path.join(kit, "vv", "kernel", "lift", "kernel.py"), "tested", os.path.abspath(tree), out, "40", "0"],
                           env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -343,7 +352,7 @@ def modelled_part(spec, tree, work, eight_snapshot):
     open(order, "w").close()
     started = time.time()
     said = subprocess.run([sys.executable, os.path.join(lifter, "vv", "kernel", "modelled-lift", "run.py"), "emit", order, listed, out],
-                          cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                          cwd=tree, env=pool_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     print("the modelled lifter at %s: exit %d after %d s; %s" % (spec["commit"][:8], said.returncode, time.time() - started,
                                                                 said.stdout.strip().splitlines()[-1][:300] if said.stdout.strip() else ""), flush=True)
     if said.returncode != 0:
@@ -381,30 +390,49 @@ def modelled_part(spec, tree, work, eight_snapshot):
                               "result": int(returns or 0)}
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "translate", "memory.json"), encoding="utf-8") as handle:
         memory = json.load(handle)
-    text, report = translate.rust(snapshot, memory, entries, [])
-    kept = {}
-    causes = {}
-    for row in report:
-        if row["translated"]:
-            kept[row["symbol"]] = rows[row["symbol"]]
-            kept[row["symbol"]]["model_id"] = row["id"]
-        else:
-            causes[row["cause"]] = causes.get(row["cause"], 0) + 1
-    print("the modelled functions translated: %d of %d; refused by cause: %s" % (len(kept), len(entries), json.dumps(causes)), flush=True)
-    build = os.path.join(work, "translated_modelled")
+    kept, causes, object_of = {}, {}, {}
+    rustc = os.path.join(os.environ.get("HOME", ""), ".cargo", "bin", "rustc")
+    size = int(spec.get("chunk", 300))
+    for start in range(0, len(entries), size):
+        # Each object is its own crate: its helpers stay local to it, only its entries are global.
+        chunk, unit = entries[start:start + size], "translated_modelled_%d" % (start // size)
+        object_, rs, found = translated_chunk(translate, snapshot, memory, chunk, work, unit, rustc)
+        for row in found:
+            if row["translated"] and object_:
+                kept[row["symbol"]] = rows[row["symbol"]]
+                kept[row["symbol"]]["model_id"] = row["id"]
+                object_of[row["symbol"]] = (object_, rs, unit)
+            else:
+                cause = row.get("cause", "the object did not build")
+                causes[cause] = causes.get(cause, 0) + 1
+    print("the modelled functions translated: %d of %d, in %d objects; refused by cause: %s"
+          % (len(kept), len(entries), len({o for o, _, _ in object_of.values()}), json.dumps(causes)), flush=True)
+    return object_of, kept, {s: shapes[s] for s in kept}
+
+
+def translated_chunk(translate, snapshot, memory, chunk, work, unit, rustc):
+    """Some entries translated and compiled as one object. Returns (object or None, its Rust,
+    the translator's report)."""
+    text, report = translate.rust(snapshot, memory, chunk, [])
+    build = os.path.join(work, unit)
     os.makedirs(build, exist_ok=True)
     with open(os.path.join(build, "translated.rs"), "w", encoding="utf-8", newline=NL) as handle:
         handle.write(text)
-    rustc = os.path.join(os.environ.get("HOME", ""), ".cargo", "bin", "rustc")
-    kernel.sh([rustc, "--edition", "2021", "--crate-type", "lib", "--crate-name", "translated_modelled", "--emit", "obj",
-               "--target", "x86_64-unknown-none", "-C", "opt-level=2", "-C", "codegen-units=1", "-C", "panic=abort",
-               "-C", "relocation-model=static", "-C", "code-model=kernel", "-C", "debuginfo=0", "-A", "warnings",
-               "translated.rs", "-o", "translated.o"], cwd=build)
+    started = time.time()
+    done = subprocess.run([rustc, "--edition", "2021", "--crate-type", "lib", "--crate-name", unit, "--emit", "obj",
+                           "--target", "x86_64-unknown-none", "-C", "opt-level=2", "-C", "codegen-units=1", "-C", "panic=abort",
+                           "-C", "relocation-model=static", "-C", "code-model=kernel", "-C", "debuginfo=0", "-A", "warnings",
+                           "translated.rs", "-o", "translated.o"], cwd=build, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    print("%s: %d entries, %d lines of Rust, compiled in %d s, exit %d" % (unit, len(chunk), text.count(NL), time.time() - started, done.returncode), flush=True)
+    if done.returncode != 0:
+        print(done.stdout[-1500:], flush=True)
+        return None, None, [dict(r, translated=False, cause="the object did not build") for r in report]
     undefined = kernel.sh(["llvm-nm", "-u", "translated.o"], cwd=build).strip()
     if undefined:
-        raise RuntimeError("the modelled object asks the kernel for: " + undefined.replace(NL, " ")[:200])
-    kernel.sh(["llvm-objcopy"] + ["--keep-global-symbol=" + s for s in kept] + ["translated.o"], cwd=build)
-    return os.path.join(build, "translated.o"), os.path.join(build, "translated.rs"), kept, {s: shapes[s] for s in kept}
+        print("%s asks the kernel for: %s" % (unit, undefined.replace(NL, " ")[:200]), flush=True)
+        return None, None, [dict(r, translated=False, cause="the object asks the kernel for a symbol") for r in report]
+    kernel.sh(["llvm-objcopy"] + ["--keep-global-symbol=" + r["symbol"] for r in report if r["translated"]] + ["translated.o"], cwd=build)
+    return os.path.join(build, "translated.o"), os.path.join(build, "translated.rs"), report
 
 
 def whole_files(b, tree):
@@ -881,15 +909,16 @@ def batch(queue, name, tree, work, register):
                     good.append((entry["source"], symbol))
             # The modelled lifter's functions, translated as one object, where nothing above gave them.
             modelled_object = None
+            shared_units = {}
             if b.get("modelled"):
                 with open(os.path.join(work, "translated_hand-snapshot.json"), encoding="utf-8") as handle:
                     eight_snapshot = json.load(handle)
                 try:
-                    modelled_object, modelled_rs, modelled_rows, modelled_shapes = modelled_part(b["modelled"], tree, work, eight_snapshot)
+                    modelled_objects, modelled_rows, modelled_shapes = modelled_part(b["modelled"], tree, work, eight_snapshot)
                 except (RuntimeError, subprocess.CalledProcessError, OSError, ValueError, KeyError) as why:
                     # The modelled part must never block the rest: its cause is said, the others go on.
                     print("the modelled functions are left out of this kernel: " + str(why)[:400], flush=True)
-                    modelled_object, modelled_rs, modelled_rows, modelled_shapes = None, None, {}, {}
+                    modelled_objects, modelled_rows, modelled_shapes = {}, {}, {}
                 have = {symbol for _, symbol in good}
                 left = {}
                 for symbol, row in modelled_rows.items():
@@ -912,10 +941,11 @@ def batch(queue, name, tree, work, register):
                         left["not written out once in its unit"] = left.get("not written out once in its unit", 0) + 1
                         continue
                     rows[symbol] = dict(row, original_bytes=where[0][1])
-                    objects[symbol] = modelled_object
+                    objects[symbol] = modelled_objects[symbol][0]
+                    shared_units[modelled_objects[symbol][0]] = (modelled_objects[symbol][2], modelled_objects[symbol][1])
                     shapes[symbol] = modelled_shapes[symbol]
                     good.append((source, symbol))
-                print("the modelled functions linked: %d; left as C: %s" % (sum(1 for s in objects.values() if s == modelled_object), json.dumps(left)), flush=True)
+                print("the modelled functions linked: %d; left as C: %s" % (sum(1 for s in objects.values() if s in shared_units), json.dumps(left)), flush=True)
             for source, symbol in good:
                 rows[symbol]["body_lines"] = body_lines(pristine[source], symbol)
 
@@ -931,16 +961,16 @@ def batch(queue, name, tree, work, register):
                 added = pristine_makefile.rstrip(NL) + NL
                 shared = set()
                 for _, symbol in good if chosen else []:
-                    if chosen[symbol] == modelled_object and modelled_object is not None:
-                        if modelled_object in shared:
+                    if chosen[symbol] in shared_units:
+                        if chosen[symbol] in shared:
                             continue
-                        shared.add(modelled_object)
-                        name_ = "translated_modelled"
+                        shared.add(chosen[symbol])
+                        name_, unit_rs = shared_units[chosen[symbol]]
                         stale = os.path.join(tree, HOME, name_ + ".o")
                         if os.path.exists(stale):
                             os.remove(stale)
-                        shutil.copy(modelled_object, os.path.join(tree, HOME, name_ + ".o_shipped"))
-                        shutil.copy(modelled_rs, os.path.join(tree, HOME, name_ + ".rs.txt"))
+                        shutil.copy(chosen[symbol], os.path.join(tree, HOME, name_ + ".o_shipped"))
+                        shutil.copy(unit_rs, os.path.join(tree, HOME, name_ + ".rs.txt"))
                         with open(os.path.join(tree, HOME, "." + name_ + ".o.cmd"), "w", encoding="utf-8") as handle:
                             handle.write(f"source_{HOME}/{name_}.o := {HOME}/{name_}.rs.txt" + NL + f"deps_{HOME}/{name_}.o := " + chr(92) + NL)
                         added += f"obj-y += {name_}.o" + NL
@@ -1242,11 +1272,16 @@ def verdict(work, runs):
             if absent:
                 failures.append(f"{symbol}: {absent} of the shipped kernel's calls are not among the original's")
     agreed, idle, compared = [], [], 0
+    returns_only, compared_returns = [], 0
     for symbol in entries:
         with open(os.path.join(work, "rows", "row-" + symbol + ".json"), encoding="utf-8") as handle:
             row = json.load(handle)
         said = re.match(r"(\d+) calls agree", row.get("lockstep", ""))
-        if said:
+        if said and row.get("unwatched_pointers"):
+            # Its pointer arguments' memory was not watched: only what it returned was compared.
+            returns_only.append(symbol)
+            compared_returns += int(said.group(1))
+        elif said:
             agreed.append(symbol)
             compared += int(said.group(1))
         elif row.get("lockstep", "").startswith("not exercised"):
@@ -1261,11 +1296,15 @@ def verdict(work, runs):
             row = json.load(handle)
         print(f"- `{symbol}`: model `{row.get('model', 'root')}` (LexLean declaration ID {row.get('lexlean_id', 'not read')[:30]}; "
               f"translator's own hash {row.get('model_id', '-')[:23]}), {row.get('lockstep')}"
+              + (" (compared on return value only, memory not watched)" if row.get("unwatched_pointers") else "")
               + (f"; planted defect {row.get('defect_in_kernel')}" if symbol == b.get("defect") else "") + ".")
     print(f"- Of the {len(entries)} functions linked from their models: {len(agreed)} were called and agree on every call "
           f"({compared} calls compared, 0 differ); {len(idle)} were never called by this exercise, so nothing is shown of them"
           + (" (" + ", ".join("`%s`" % s for s in idle) + ")." if idle else "."))
-    if not agreed:
+    if returns_only:
+        print(f"- Compared on return value only, memory not watched: {len(returns_only)} functions with pointer arguments "
+              f"({compared_returns} calls, 0 differ in what they returned). They are not in the count above.")
+    if not agreed and not returns_only:
         failures.append("no function was called")
     if not b.get("defect"):
         failures.append("no planted defect was built")

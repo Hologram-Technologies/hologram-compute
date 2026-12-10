@@ -176,6 +176,16 @@ jobs:
           ls -l work/unit-out || true
           mkdir -p described && cp work/batch.json work/linked.addresses described/ && cp -r work/rows described/rows
       # Names, hashes, counts, causes and verdicts. No model, no intermediate code, no object.
+      - name: Disk and memory, as measured here
+        if: always()
+        run: |
+          # What this job used: the folder's disk, and the most memory its processes held at once.
+          df -h . / 2>/dev/null || true
+          du -sh "$GITHUB_WORKSPACE" 2>/dev/null || true
+          for f in /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory/memory.max_usage_in_bytes; do
+            [ -r "$f" ] && echo "peak memory: $(( $(cat "$f") / 1048576 )) MiB ($f)"
+          done
+          free -m 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         with:
           name: described-${{ matrix.batch }}
@@ -324,6 +334,16 @@ jobs:
           fi
           exit "$status"
       # What the machine recorded of the calls it made, as its own small artifact.
+      - name: Disk and memory, as measured here
+        if: always()
+        run: |
+          # What this job used: the folder's disk, and the most memory its processes held at once.
+          df -h . / 2>/dev/null || true
+          du -sh "$GITHUB_WORKSPACE" 2>/dev/null || true
+          for f in /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory/memory.max_usage_in_bytes; do
+            [ -r "$f" ] && echo "peak memory: $(( $(cat "$f") / 1048576 )) MiB ($f)"
+          done
+          free -m 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
