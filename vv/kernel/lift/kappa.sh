@@ -4,7 +4,7 @@
 # (the owner's machine: _kappa beside the job folders); elsewhere the lane runs as before.
 #
 #   sh kappa.sh setup REPO          build `kappa` if a store is present; say so in GITHUB_ENV
-#   sh kappa.sh tree-key TREE       the κ naming a built tree: commit, configuration, compiler
+#   sh kappa.sh tree-key TREE       the step key of a built tree: commit, configuration, compiler
 #   sh kappa.sh tree-get KEY TREE   a built tree, stored under KEY, into the empty folder TREE
 #   sh kappa.sh tree-put KEY TREE   the built tree TREE, without its source, stored under KEY
 set -eu
@@ -28,16 +28,22 @@ case "$what" in
     echo "κ store at $root: $(du -sh "$root" | cut -f1), $(ls "$root/names" 2>/dev/null | wc -l) names bound"
     ;;
   tree-key)
+    # The step "build": the tree (kernel commit and the κ of its .config) and the compiler.
     tree=$1
-    commit=$(mktemp) && version=$(mktemp)
-    (cat "$tree/.hologram-commit" 2>/dev/null || git -C "$tree" rev-parse HEAD) > "$commit"
-    clang --version > "$version"
-    "$KAPPA_BIN" key hologram/lane/tree/1 "$("$KAPPA_BIN" of "$commit")" "$("$KAPPA_BIN" of "$tree/.config")" "$("$KAPPA_BIN" of "$version")"
-    rm -f "$commit" "$version"
+    commit=$(cat "$tree/.hologram-commit" 2>/dev/null || git -C "$tree" rev-parse HEAD)
+    python3 - "$here" "$commit" "$tree/.config" <<'PY'
+import json, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import kstore
+tree = kstore.of_bytes(json.dumps({"commit": sys.argv[2].strip(), "config": kstore.of_file(sys.argv[3])}, sort_keys=True, separators=(",", ":")).encode())
+compiler = subprocess.run(["clang", "--version"], stdout=subprocess.PIPE, text=True).stdout.splitlines()[0]
+print(kstore.step("build", compiler, {"tree": tree}))
+PY
     ;;
   tree-get)
     key=$1 tree=$2
-    found=$("$KAPPA_BIN" look "$KAPPA_ROOT" "$key") || exit 1
+    said=$("$KAPPA_BIN" recall "$KAPPA_ROOT" "$key") || exit 1
+    found=$(printf '%s' "$said" | python3 -c 'import json, sys; print(json.load(sys.stdin)["outputs"]["tree"])') || exit 1
     packed=$(mktemp)
     "$KAPPA_BIN" get "$KAPPA_ROOT" "$found" "$packed" || { rm -f "$packed"; exit 1; }
     mkdir -p "$tree"
@@ -54,7 +60,7 @@ case "$what" in
     tar -I 'zstd -T0 -3' -cf "$packed" -C "$copy" .
     rm -rf "$copy"
     stored=$("$KAPPA_BIN" put "$KAPPA_ROOT" "$packed")
-    "$KAPPA_BIN" bind "$KAPPA_ROOT" "$key" "$stored"
+    "$KAPPA_BIN" memo "$KAPPA_ROOT" "$key" "tree=$stored"
     echo "the built tree, into the κ store: $stored, $(du -h "$packed" | cut -f1) compressed"
     rm -f "$packed"
     ;;

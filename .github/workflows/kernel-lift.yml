@@ -89,7 +89,7 @@ jobs:
     steps:
       - run: |
           apt-get -o Acquire::Retries=5 update
-          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends git python3 ca-certificates clang lld zstd curl
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends git python3 ca-certificates clang lld zstd curl b3sum
           nproc; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; df -h . | tail -1
           curl -sSfL https://sh.rustup.rs -o rustup-init.sh
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION"

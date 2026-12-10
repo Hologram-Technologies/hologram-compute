@@ -482,7 +482,7 @@ def survey_file(job):
     import signal
     tree, source, where, command, keep = job
     # The unit's intermediate code by κ: its compile command, over this tree and compiler.
-    work = kstore.key("hologram/lane/ir/1", kstore.of_bytes(command.encode()), os.environ.get("KAPPA_TREE"))
+    work = kstore.step("ir", os.environ.get("KAPPA_COMPILER", ""), {"command": kstore.of_bytes(command.encode()), "tree": os.environ.get("KAPPA_TREE")})
     text = kstore.look(work)
     if text is None:
         done = subprocess.run(as_text_command(command), shell=True, cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -581,10 +581,12 @@ def survey(tree, out, keep=None):
     if kstore.ON:
         # What every unit's code depends on besides its command: the tree's commit, its
         # configuration, the compiler. Read once; the workers inherit it.
+        # The tree as the shared layout names it: the kernel commit and the κ of its .config.
         commit = open(os.path.join(tree, ".hologram-commit")).read() if os.path.isfile(os.path.join(tree, ".hologram-commit")) else os.environ.get("LINUX_COMMIT", "")
-        compiler = subprocess.run(["clang", "--version"], stdout=subprocess.PIPE).stdout
-        os.environ["KAPPA_TREE"] = kstore.key("hologram/lane/tree/1", kstore.of_bytes(commit.strip().encode()),
-                                              kstore.of_file(os.path.join(tree, ".config")), kstore.of_bytes(compiler)) or ""
+        compiler = subprocess.run(["clang", "--version"], stdout=subprocess.PIPE, text=True).stdout.splitlines()[0]
+        os.environ["KAPPA_COMPILER"] = compiler
+        os.environ["KAPPA_TREE"] = kstore.of_bytes(json.dumps({"commit": commit.strip(), "config": kstore.of_file(os.path.join(tree, ".config"))},
+                                                              sort_keys=True, separators=(",", ":")).encode()) or ""
     seen, rows, sources = set(), [], len(jobs)
     if not jobs:
         sys.exit("the survey found no source to read: that is a fault of the survey, not a count")
@@ -677,13 +679,15 @@ def tested(tree, out, size, limit, shard=0, of=1):
     kept_at = os.path.join(out, "rows")
     os.makedirs(kept_at, exist_ok=True)
     KEPT = ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "seconds", "inputs")
-    tools = kstore.of_bytes(os.environ.get("LANE_TOOLS", "").encode()) if os.environ.get("LANE_TOOLS") else None
+    tools = os.environ.get("LANE_TOOLS")
 
     def verdict_key(folder):
         """The verdict's name in the κ store: the model, the program beside the original, the
         original alone, and the tools (lane code and LexLean release)."""
-        parts = [kstore.of_file(os.path.join(work, folder, part)) for part in ("parts.json", "differ.rs", "original.ll")]
-        return kstore.key("hologram/lane/verdict/1", *parts, tools)
+        if not tools:
+            return None
+        return kstore.step("verdict", tools, {role: kstore.of_file(os.path.join(work, folder, part))
+                                              for role, part in (("model", "parts.json"), ("entry", "differ.rs"), ("original", "original.ll"))})
 
     def address(folder):
         """What a verdict depends on, besides the tools: the model's text, the program that runs
