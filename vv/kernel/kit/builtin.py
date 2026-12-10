@@ -47,6 +47,53 @@ def queue_of(path):
         return tomllib.load(handle).get("batch", [])
 
 
+def hand_part(project, work, unit):
+    """Hand models translated, as one object: (object, its Rust, the entries, rows by symbol).
+    The project is checked by the released LexLean, lowered, and translated in this job."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path.insert(0, os.path.join(here, "translate"))
+    import translate
+    with open(os.path.join(project, "entries.json"), encoding="utf-8") as handle:
+        entries = json.load(handle)["entries"]
+    print(kernel.sh(["lexlean", "check"], cwd=project).strip()[-400:], flush=True)
+    declared = lexlean_ids(project)
+    snapshot = json.loads(subprocess.run(["lexlean", "snapshot"], cwd=project, stdout=subprocess.PIPE, check=True).stdout)
+    with open(os.path.join(here, "translate", "memory.json"), encoding="utf-8") as handle:
+        memory = json.load(handle)
+    text, report = translate.rust(snapshot, memory, entries, [])
+    refused = [row for row in report if not row["translated"]]
+    if refused:
+        raise RuntimeError("the translator refused: " + json.dumps(refused))
+    build = os.path.join(work, unit)
+    os.makedirs(build, exist_ok=True)
+    with open(os.path.join(build, "translated.rs"), "w", encoding="utf-8", newline=NL) as handle:
+        handle.write(text)
+    rustc = os.path.join(os.environ.get("HOME", ""), ".cargo", "bin", "rustc")
+    kernel.sh([rustc, "--edition", "2021", "--crate-type", "lib", "--crate-name", unit, "--emit", "obj",
+               "--target", "x86_64-unknown-none", "-C", "opt-level=3", "-C", "codegen-units=1", "-C", "panic=abort",
+               "-C", "relocation-model=static", "-C", "code-model=kernel", "-C", "debuginfo=0", "-A", "warnings",
+               "translated.rs", "-o", "translated.o"], cwd=build)
+    undefined = kernel.sh(["llvm-nm", "-u", "translated.o"], cwd=build).strip()
+    if undefined:
+        raise RuntimeError("the object asks the kernel for: " + undefined.replace(NL, " ")[:200])
+    kernel.sh(["llvm-objcopy"] + ["--keep-global-symbol=" + e["symbol"] for e in entries] + ["translated.o"], cwd=build)
+    rows = {}
+    for entry, row in zip(entries, report):
+        rows[entry["symbol"]] = {"symbol": entry["symbol"], "key": None, "lift": "translated", "causes": {}, "source": entry["source"],
+                                 "module": "vmlinux", "form": TRANSLATED_FORM, "model": entry["definition"], "model_id": row["id"],
+                                 "lexlean_id": declared.get(entry["definition"], "not read"), "part": "translated (hand model)"}
+    return os.path.join(build, "translated.o"), os.path.join(build, "translated.rs"), entries, rows
+
+
+def body_lines(text, symbol):
+    """The lines of a function's body in its source, braces excluded."""
+    _, found = kernel.heads(text)
+    if symbol not in found:
+        return 0
+    _, brace, end = found[symbol]
+    return max(0, end - brace - 1)
+
+
 def whole_files(b, tree):
     """A batch that names whole files: every function written out in each, in order."""
     found = []
@@ -322,11 +369,18 @@ def batch(queue, name, tree, work, register):
     b = entries[0]
     if b.get("translated"):
         return translated(b, name, tree, work)
-    if b.get("files"):
-        b["functions"] = whole_files(b, tree)
-        print("whole files: " + ", ".join(b["files"]) + "; %d functions written out in them" % len(b["functions"]), flush=True)
-    functions = [(f["source"], f["symbol"]) for f in b["functions"]]
     translating = b.get("translate") == "lane"
+    # Which functions are translated: those of whole files, in a batch that asks for it. A
+    # function named on its own goes through the lane and LexLean's projection, as before.
+    translated_set = set()
+    if b.get("files"):
+        named = {f["symbol"] for f in b.get("functions", [])}
+        found = [f for f in whole_files(b, tree) if f["symbol"] not in named]
+        print("whole files: " + ", ".join(b["files"]) + "; %d functions written out in them" % len(found), flush=True)
+        if translating:
+            translated_set = {f["symbol"] for f in found}
+        b["functions"] = list(b.get("functions", [])) + found
+    functions = [(f["source"], f["symbol"]) for f in b["functions"]]
     os.makedirs(os.path.join(work, "rows"), exist_ok=True)
     os.makedirs(os.path.join(work, "unit-out"), exist_ok=True)
     # The kept tree has neither the linked kernel nor its objects: the shipped kernel is the
@@ -408,6 +462,11 @@ def batch(queue, name, tree, work, register):
             kept = []
             for source, symbol in good:
                 row = rows[symbol]
+                if symbol not in translated_set:
+                    row["part"] = "certified (projected by LexLean)"
+                    kept.append((source, symbol))
+                    continue
+                row["part"] = "translated (lifted model)"
                 try:
                     path, address = lane_translated(work, symbol)
                 except (translate.Refused, subprocess.CalledProcessError) as why:
@@ -440,16 +499,39 @@ def batch(queue, name, tree, work, register):
             objects = {}
             for _, symbol in good:
                 out = os.path.join(work, symbol)
-                model_rs = os.path.join(out, "translated_model.rs" if translating else "lifted_model.rs")
+                model_rs = os.path.join(out, "translated_model.rs" if symbol in translated_set else "lifted_model.rs")
                 objects[symbol] = kernel.kernel_object(out, model_rs, "model", symbol)
                 rows[symbol]["model_bytes"], rows[symbol]["model_data_bytes"] = kernel.text_bytes(objects[symbol])
                 shapes[symbol] = shape(modules[rows[symbol]["source"]], symbol)
-            if translating:
-                flawed = flawed_translation[0] if flawed_translation else None
-                if flawed:
-                    shutil.copy(flawed_translation[2], os.path.join(work, flawed, "defect_model.rs"))
+            if flawed_translation:
+                flawed = flawed_translation[0]
+                shutil.copy(flawed_translation[2], os.path.join(work, flawed, "defect_model.rs"))
             else:
                 flawed = next((s for _, s in good if os.path.isfile(os.path.join(work, s, "defect_model.rs"))), None)
+            # Hand models, translated as one object, for the functions the lane did not give.
+            hand_object = None
+            if b.get("hand"):
+                project = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))), b["hand"])
+                hand_object, hand_rs, hand_entries, hand_rows = hand_part(project, work, "translated_hand")
+                have = {symbol for _, symbol in good}
+                for entry in hand_entries:
+                    symbol = entry["symbol"]
+                    if symbol in have:
+                        print(f"{symbol}: the lane's certified model is used; the hand model is not linked", flush=True)
+                        continue
+                    if entry["source"] not in pristine:
+                        with open(os.path.join(tree, entry["source"]), encoding="utf-8") as handle:
+                            pristine[entry["source"]] = handle.read()
+                    where = shipped.get(symbol, [])
+                    if len(where) != 1 or not where[0][2] or times_defined(pristine[entry["source"]], symbol) != 1:
+                        print(f"{symbol}: hand model not linked: not one global function written out once", flush=True)
+                        continue
+                    rows[symbol] = dict(hand_rows[symbol], original_bytes=where[0][1])
+                    objects[symbol] = hand_object
+                    shapes[symbol] = entry["shape"]
+                    good.append((entry["source"], symbol))
+            for source, symbol in good:
+                rows[symbol]["body_lines"] = body_lines(pristine[source], symbol)
 
             built_other = {}
 
@@ -461,7 +543,23 @@ def batch(queue, name, tree, work, register):
                     with open(os.path.join(tree, source), "w", encoding="utf-8", newline=NL) as handle:
                         handle.write(kernel.variant(pristine[source], symbols, "taken") if chosen else together(pristine[source], symbols))
                 added = pristine_makefile.rstrip(NL) + NL
+                shared = set()
                 for _, symbol in good if chosen else []:
+                    if chosen[symbol] == hand_object:
+                        # One object holds every hand-translated function: it is added once.
+                        if hand_object in shared:
+                            continue
+                        shared.add(hand_object)
+                        name_ = "translated_hand"
+                        stale = os.path.join(tree, HOME, name_ + ".o")
+                        if os.path.exists(stale):
+                            os.remove(stale)
+                        shutil.copy(hand_object, os.path.join(tree, HOME, name_ + ".o_shipped"))
+                        shutil.copy(hand_rs, os.path.join(tree, HOME, name_ + ".rs.txt"))
+                        with open(os.path.join(tree, HOME, "." + name_ + ".o.cmd"), "w", encoding="utf-8") as handle:
+                            handle.write(f"source_{HOME}/{name_}.o := {HOME}/{name_}.rs.txt" + NL + f"deps_{HOME}/{name_}.o := " + chr(92) + NL)
+                        added += f"obj-y += {name_}.o" + NL
+                        continue
                     name_ = ident(symbol)
                     stale = os.path.join(tree, HOME, name_ + ".o")
                     if os.path.exists(stale):
@@ -480,7 +578,7 @@ def batch(queue, name, tree, work, register):
                     handle.write(added)
                 said = kernel.sh(make, cwd=tree, env=env)
                 # What the kernel's own checker of objects says of the objects it did not make.
-                warned = [line for line in said.splitlines() if "lifted_" in line and ("warning" in line.lower() or "objtool" in line)]
+                warned = [line for line in said.splitlines() if ("lifted_" in line or "translated_" in line) and ("warning" in line.lower() or "objtool" in line)]
                 for line in warned[:20]:
                     print("the build said: " + line)
                 out = os.path.join(work, "unit-out", label + ".vmlinux")
@@ -534,7 +632,8 @@ def batch(queue, name, tree, work, register):
                  "shapes": {symbol: shapes[symbol] for symbol in entries}, "workload": b["workload"],
                  "build_warnings": built.get("build_warnings", 0), "asked": len(functions),
                  "changed": built.get("changed", []), "translated": translating,
-                 "files": b.get("files", []), "planted": flawed_translation[1] if flawed_translation else None}
+                 "files": b.get("files", []), "planted": flawed_translation[1] if flawed_translation else None,
+                 "core": bool(b.get("core")), "functions_in_kernel": b.get("functions_in_kernel", 0)}
     with open(os.path.join(work, "batch.json"), "w", encoding="utf-8") as handle:
         json.dump(described, handle, indent=1)
     for symbol, row in rows.items():
@@ -571,7 +670,39 @@ def verdict(work, runs):
     before it."""
     with open(os.path.join(work, "batch.json"), encoding="utf-8") as handle:
         b = json.load(handle)
-    if b.get("translated"):
+    if b.get("core"):
+        parts = {}
+        for symbol in b["entries"]:
+            with open(os.path.join(work, "rows", "row-" + symbol + ".json"), encoding="utf-8") as handle:
+                row = json.load(handle)
+            part = row.get("part", "certified (projected by LexLean)")
+            count, lines = parts.get(part, (0, 0))
+            parts[part] = (count + 1, lines + row.get("body_lines", 0))
+        total = int(b.get("functions_in_kernel", 0)) or 1
+        print(f"### {b['name']}: the core kernel with every LexLean-derived function in one relink" + NL)
+        print("Configuration B. Certified: Rust that LexLean projected from a model lifted by machine from the kernel's own compiled code. "
+              "Translated: Rust that this track's translator wrote from a checked LexLean model (\"translated from the checked model, tested "
+              "against the original kernel\"); never projected, certified or verified by LexLean. Every model matches its function by test, not proof." + NL)
+        print("| Part | Functions | Share of B's %d functions | Body lines |" % total + NL + "|---|---|---|---|")
+        for part, (count, lines) in sorted(parts.items()):
+            print(f"| {part} | {count} | {100.0 * count / total:.2f}% | {lines} |")
+        count = sum(c for c, _ in parts.values())
+        print(f"| all LexLean-derived | {count} | {100.0 * count / total:.2f}% | {sum(l for _, l in parts.values())} |" + NL)
+        # Boot and workload, by leg: guest instructions and host seconds on the lockstep core
+        # (the track's own x86-64 core, not QEMU), from each run's trace.
+        print("| Leg | Ran to its end | Guest instructions | Host seconds |" + NL + "|---|---|---|---|")
+        for leg in ("baseline-1", "original", "model", "defect"):
+            said = {}
+            path = os.path.join(runs, leg + ".trace")
+            for line in open(path, encoding="utf-8", errors="replace") if os.path.isfile(path) else []:
+                words = line.split()
+                if len(words) >= 2:
+                    said[words[0]] = words[1]
+            status = os.path.join(runs, leg + ".status")
+            ended = open(status).read().strip() == "0" if os.path.isfile(status) else False
+            print(f"| {leg} | {'yes' if ended else 'no'} | {said.get('instructions', '-')} | {said.get('seconds', '-')} |")
+        print()
+    elif b.get("translated"):
         print(f"### {b['name']}: {len(b['entries'])} functions built into the kernel, translated from the checked model, tested against the original kernel" + NL)
         print(("Each function's Rust was translated from a LexLean model lifted by machine from the kernel's own compiled code "
                "and checked by the released LexLean; the lifted model, its Rust and the kernels stay inside the run. "
@@ -659,7 +790,7 @@ def verdict(work, runs):
             failures.append(f"{symbol}: {row.get('lockstep')}")
         if symbol == b.get("defect") and not row.get("defect_in_kernel", "").startswith("caught"):
             failures.append(f"{symbol}: planted defect {row.get('defect_in_kernel')}")
-    for symbol in entries if b.get("translated") else []:
+    for symbol in entries if b.get("translated") or b.get("core") else []:
         with open(os.path.join(work, "rows", "row-" + symbol + ".json"), encoding="utf-8") as handle:
             row = json.load(handle)
         print(f"- `{symbol}`: model `{row.get('model', 'root')}` (LexLean declaration ID {row.get('lexlean_id', 'not read')[:30]}; "

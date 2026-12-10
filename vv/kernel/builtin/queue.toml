@@ -99,3 +99,71 @@ files = [
   "arch/x86/kernel/x86_init.c",
   "kernel/sys_ni.c",
 ]
+
+# The core kernel, proof of concept: one relink of configuration B (21,540 functions) with
+# every function that has LexLean-derived code at once. Certified: functions named below, lifted
+# by the lane and projected by LexLean (for now the batch of twenty's candidates; the
+# kernel-units session's list joins as it comes). Translated: every function of the eight
+# whole files (the lane's checked model, translated) and the hand models. A function that fails
+# its test beside the original, or that the kernel does not have as one global function, is
+# left as C and listed with its cause; it never blocks the rest. The workload boots from the
+# virtio disk, works on files in ext4, takes a checksum, uses the library, and powers off.
+[[batch]]
+name = "core-b"
+workload = "core"
+core = true
+functions_in_kernel = 21540
+translate = "lane"
+hand = "vv/kernel/translate/hand"
+files = [
+  "lib/bcd.c",
+  "arch/x86/lib/cpu.c",
+  "drivers/virtio/virtio_anchor.c",
+  "kernel/static_call.c",
+  "arch/x86/kernel/ioport.c",
+  "arch/x86/kernel/apic/apic_flat_64.c",
+  "arch/x86/kernel/x86_init.c",
+  "kernel/sys_ni.c",
+]
+functions = [
+  { source = "lib/hexdump.c", symbol = "hex_to_bin" },
+  { source = "lib/bcd.c", symbol = "_bcd2bin" },
+  { source = "lib/bcd.c", symbol = "_bin2bcd" },
+  { source = "lib/siphash.c", symbol = "siphash_1u64" },
+  { source = "lib/siphash.c", symbol = "siphash_2u64" },
+  { source = "lib/siphash.c", symbol = "siphash_3u64" },
+  { source = "lib/siphash.c", symbol = "siphash_4u64" },
+  { source = "lib/siphash.c", symbol = "siphash_1u32" },
+  { source = "lib/siphash.c", symbol = "siphash_3u32" },
+  { source = "lib/siphash.c", symbol = "hsiphash_1u32" },
+  { source = "lib/random32.c", symbol = "prandom_u32_state" },
+  { source = "arch/x86/lib/cpu.c", symbol = "x86_family" },
+  { source = "arch/x86/lib/cpu.c", symbol = "x86_model" },
+  { source = "arch/x86/lib/cpu.c", symbol = "x86_stepping" },
+  { source = "fs/libfs.c", symbol = "noop_fsync" },
+  { source = "fs/read_write.c", symbol = "noop_llseek" },
+  { source = "kernel/time/time.c", symbol = "mktime64" },
+  { source = "kernel/time/hrtimer.c", symbol = "ktime_add_safe" },
+  { source = "fs/libfs.c", symbol = "always_delete_dentry" },
+  { source = "fs/libfs.c", symbol = "noop_direct_IO" },
+  { source = "net/core/sock.c", symbol = "sock_no_listen" },
+  { source = "net/core/sock.c", symbol = "sock_no_accept" },
+  { source = "net/core/sock.c", symbol = "sock_no_socketpair" },
+  { source = "net/core/sock.c", symbol = "sock_no_bind" },
+  { source = "net/core/sock.c", symbol = "sock_no_connect" },
+  { source = "net/core/sock.c", symbol = "sock_no_getname" },
+  { source = "net/core/sock.c", symbol = "sock_no_ioctl" },
+  { source = "net/core/sock.c", symbol = "sock_no_shutdown" },
+  { source = "net/core/sock.c", symbol = "sock_no_sendmsg" },
+  { source = "net/core/sock.c", symbol = "sock_no_recvmsg" },
+  { source = "net/core/sock.c", symbol = "sock_no_mmap" },
+  { source = "kernel/sys_ni.c", symbol = "sys_ni_syscall" },
+  { source = "lib/kfifo.c", symbol = "__kfifo_max_r" },
+  { source = "kernel/bpf/core.c", symbol = "__bpf_call_base" },
+  { source = "drivers/virtio/virtio_anchor.c", symbol = "virtio_require_restricted_mem_acc" },
+  { source = "drivers/virtio/virtio_anchor.c", symbol = "virtio_no_restricted_mem_acc" },
+  { source = "arch/x86/kernel/x86_init.c", symbol = "set_rtc_noop" },
+  { source = "kernel/time/time.c", symbol = "jiffies_to_msecs" },
+  { source = "kernel/time/time.c", symbol = "jiffies_to_usecs" },
+  { source = "kernel/time/time.c", symbol = "__msecs_to_jiffies" },
+]
