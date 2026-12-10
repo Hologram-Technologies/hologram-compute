@@ -105,6 +105,12 @@ jobs:
       # The owner's machine fetches GitHub's cache at well under 1 MB/s; the default 10 minutes
       # per segment gave up on the 200 MB tree at 17% (run 48564490984).
       SEGMENT_DOWNLOAD_TIMEOUT_MINS: 90
+      # core-b is defined on configuration B (tinyconfig and hologram-smallest, 21,540
+      # functions): it links and boots B's own tree, built by Kernel units' files-tree job, not
+      # the oracle's. The pins are theirs (kernel-lift.yml, files-tree).
+      ON_B: ${{ matrix.batch == 'core-b' }}
+      LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
+      CONFIGURATION_COMMIT: f68f0578c718219e5c9c0343522971813859368a
     timeout-minutes: 240
     strategy:
       fail-fast: false
@@ -136,12 +142,13 @@ jobs:
       - id: oracle-cache
         uses: actions/cache/restore@v4
         continue-on-error: true
+        if: ${{ env.ON_B != 'true' }}
         with:
           path: out
           key: ${{ needs.base.outputs.oracle_key }}
           fail-on-cache-miss: true
       - uses: actions/cache/restore@v4
-        if: ${{ steps.oracle-cache.outcome == 'failure' }}
+        if: ${{ env.ON_B != 'true' && steps.oracle-cache.outcome == 'failure' }}
         with:
           path: out
           key: ${{ needs.base.outputs.oracle_key }}
@@ -206,6 +213,7 @@ jobs:
       - name: The built tree from the κ store
         id: tree
         continue-on-error: true
+        if: ${{ env.ON_B != 'true' }}
         env:
           TREE_KAPPA: ${{ needs.base.outputs.tree_kappa }}
         run: |
@@ -217,13 +225,13 @@ jobs:
       - id: tree-cache
         uses: actions/cache/restore@v4
         continue-on-error: true
-        if: ${{ steps.tree.outputs.hit != 'true' }}
+        if: ${{ env.ON_B != 'true' && steps.tree.outputs.hit != 'true' }}
         with:
           path: linux
           key: ${{ needs.base.outputs.tree_key }}
           fail-on-cache-miss: true
       - uses: actions/cache/restore@v4
-        if: ${{ steps.tree-cache.outcome == 'failure' }}
+        if: ${{ env.ON_B != 'true' && steps.tree-cache.outcome == 'failure' }}
         with:
           path: linux
           key: ${{ needs.base.outputs.tree_key }}
@@ -241,8 +249,58 @@ jobs:
       # The cache holds only what the build made; the source comes back by commit. tree-get joins
       # it itself, so this runs only after GitHub's cache.
       - name: The kernel's source by commit, under what the build made
-        if: ${{ steps.tree.outputs.hit != 'true' }}
+        if: ${{ env.ON_B != 'true' && steps.tree.outputs.hit != 'true' }}
         run: sh repo/vv/kernel/lift/tree.sh join linux
+      # Configuration B's kept tree, as Kernel units' files-tree job saved it: its key, its path
+      # ("built", part of the cache's version) and its κ in a one-line file of its own. A tree
+      # whose κ is not that one is refused.
+      - id: b-key
+        if: ${{ env.ON_B == 'true' }}
+        run: echo "key=kernel-b-tree-$LINUX_COMMIT-$CONFIGURATION_COMMIT-$DEBIAN_SNAPSHOT-boot-${{ hashFiles('repo/vv/kernel/lift/tree.sh') }}" | tee -a "$GITHUB_OUTPUT"
+      - id: b-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        if: ${{ env.ON_B == 'true' }}
+        with:
+          path: built
+          key: ${{ steps.b-key.outputs.key }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        if: ${{ env.ON_B == 'true' && steps.b-cache.outcome == 'failure' }}
+        with:
+          path: built
+          key: ${{ steps.b-key.outputs.key }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        if: ${{ env.ON_B == 'true' }}
+        with:
+          path: /tmp/kernel-b-tree-kappa
+          key: ${{ steps.b-key.outputs.key }}-kappa
+          fail-on-cache-miss: true
+      - name: Configuration B's tree, its κ checked, its source by commit
+        if: ${{ env.ON_B == 'true' }}
+        run: |
+          set -eu
+          want=$(tr -d ' \n' < /tmp/kernel-b-tree-kappa)
+          got=$(sh repo/vv/kernel/lift/tree.sh kappa built)
+          echo "B's kept tree: κ $got (saved as $want)"
+          if [ "$got" != "$want" ]; then echo "B's tree is not the one saved: refused"; exit 1; fi
+          rm -rf linux && mv built linux
+          sh repo/vv/kernel/lift/tree.sh join linux
+      # For the record (configuration C will need them): what B settled on for the options a
+      # distribution's own start and login use. Printed, never judged.
+      - name: B's settled options, for the record
+        if: ${{ env.ON_B == 'true' }}
+        continue-on-error: true
+        run: |
+          echo "B: $(grep -c '^CONFIG_' linux/.config) options set; sha256 $(sha256sum linux/.config | cut -d' ' -f1)"
+          for o in MULTIUSER FUTEX EPOLL SIGNALFD TIMERFD EVENTFD INOTIFY_USER FANOTIFY POSIX_TIMERS UNIX UNIX98_PTYS \
+                   RTC_CLASS RTC_DRV_CMOS INET IPV6 CGROUPS NAMESPACES FHANDLE AUTOFS_FS SYSVIPC POSIX_MQUEUE \
+                   BPF_SYSCALL SECCOMP AIO IO_URING SHMEM TMPFS DEVTMPFS PROC_FS SYSFS BINFMT_ELF BLK_DEV_INITRD \
+                   SERIAL_8250_CONSOLE VIRTIO_BLK EXT4_FS VIRTIO_VSOCKETS MODULES SMP PCI; do
+            line=$(grep -E "^CONFIG_$o=|^# CONFIG_$o is not set" linux/.config || echo "CONFIG_$o: not offered")
+            echo "$line"
+          done
       - name: Each function through the lane, and the kernel linked with the lifted objects
         env:
           SHIPPED_VMLINUX: out/oracle/vmlinux
@@ -255,7 +313,9 @@ jobs:
           set -eu
           # The disk used, every 15 seconds, for the peak the last step reports.
           ( while :; do df -B1M --output=used . | tail -1; sleep 15; done ) > /tmp/disk.samples 2>/dev/null &
-          before=$(b3sum < out/oracle/vmlinux | cut -d' ' -f1)
+          # The shipped kernel: B's own when the batch is on B, else the oracle's.
+          if [ "$ON_B" = true ]; then mkdir -p shipped && cp linux/vmlinux shipped/vmlinux && export SHIPPED_VMLINUX=shipped/vmlinux; fi
+          before=$(b3sum < "$SHIPPED_VMLINUX" | cut -d' ' -f1)
           # Functions Kernel units certified: their rows (verdicts of CI runs) from results/kernel-rows,
           # read with the same code key that wrote them; their files come from the κ store by step
           # "certify", each read checked. A function with no row or no files goes through the lane.
@@ -281,8 +341,13 @@ jobs:
           # the cache this job saves, minutes before the boots: the oracle's own cache may be
           # hours old by then, and this repository's caches are pushed out when it is full.
           mkdir -p work/unit-out/oracle/m work/unit-out/root
-          cp out/oracle/vmlinux out/oracle/.config work/unit-out/oracle/
-          cp out/oracle/m/*.ko work/unit-out/oracle/m/
+          if [ "$ON_B" = true ]; then
+            # B: everything built in, no module.
+            cp "$SHIPPED_VMLINUX" work/unit-out/oracle/vmlinux && cp linux/.config work/unit-out/oracle/.config
+          else
+            cp out/oracle/vmlinux out/oracle/.config work/unit-out/oracle/
+            cp out/oracle/m/*.ko work/unit-out/oracle/m/
+          fi
           zstd -q -19 -T0 --rm work/unit-out/oracle/vmlinux
           if [ -e root/disk.img.zst ]; then cp root/disk.img.zst root/packages.txt work/unit-out/root/; fi
           ls -l work/unit-out || true
@@ -388,9 +453,16 @@ jobs:
           mkdir -p initrd/bin initrd/m
           cp busybox/busybox initrd/bin/busybox
           install -m 755 vv/kernel/kit/init initrd/init
-          cp oracle/m/*.ko initrd/m/
           cp oracle/.config initrd/m/config
-          sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+[.]ko' | sed -e 's/[.]ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
+          if ls oracle/m/*.ko > /dev/null 2>&1; then
+            cp oracle/m/*.ko initrd/m/
+            sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+[.]ko' | sed -e 's/[.]ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
+          else
+            : > initrd/m/order  # a kernel with everything built in (configuration B): nothing to load
+          fi
+          # The machine's first program hands over to a shell on the root instead of the
+          # distribution's own start and login, where the batch says so (configuration B).
+          if [ "$(value boot 2> /dev/null)" = shell ]; then : > initrd/m/shell; fi
           # No module is watched: what is watched is in the kernel from its first instruction.
           echo none > initrd/m/watched
           : > initrd/m/entries

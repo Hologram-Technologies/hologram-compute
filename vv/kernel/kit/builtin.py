@@ -1213,7 +1213,7 @@ def translated(b, name, tree, work):
     watches = [f"{at}:{param}:{size}" for at, symbol in enumerate(symbols) for param, size in shapes[symbol]["watched"]]
     watches += [f"{at}:0:0" for at, symbol in enumerate(symbols) if not shapes[symbol]["watched"]]
     described = {"name": name, "source": ", ".join(sorted(sources)), "module": "vmlinux", "entries": symbols,
-                 "defect": symbols[0], "planted": table["defect"], "watches": watches, "shapes": shapes, "workload": b["workload"],
+                 "defect": symbols[0], "planted": table["defect"], "watches": watches, "shapes": shapes, "workload": b["workload"], "boot": b.get("boot", "distribution"),
                  "build_warnings": warned, "asked": len(entries), "changed": changed, "translated": True,
                  "compiler_semantics_id": snapshot.get("compiler_semantics_id")}
     with open(os.path.join(work, "batch.json"), "w", encoding="utf-8") as handle:
@@ -1229,6 +1229,12 @@ def batch(queue, name, tree, work, register):
     if len(entries) != 1:
         sys.exit(f"{queue}: {len(entries)} batches are named {name}")
     b = entries[0]
+    # A batch defined on configuration B runs only on B's tree, and only where the workflow says so.
+    if b.get("configuration") == "B":
+        with open(os.path.join(tree, ".config"), encoding="utf-8") as handle:
+            config = handle.read()
+        if os.environ.get("ON_B") != "true" or "# CONFIG_MODULES is not set" not in config or "CONFIG_PVH=y" not in config:
+            sys.exit(f"{name} is defined on configuration B, and this tree is not B's (or the workflow did not say B)")
     if b.get("translated"):
         return translated(b, name, tree, work)
     translating = b.get("translate") == "lane"
@@ -1610,7 +1616,7 @@ def batch(queue, name, tree, work, register):
     watches += [f"{at}:0:0" for at, symbol in enumerate(entries) if not shapes[symbol]["watched"]]
     described = {"name": name, "source": ", ".join(sorted({s for s, _ in functions})), "module": "vmlinux",
                  "entries": entries, "defect": built.get("defect"), "watches": watches,
-                 "shapes": {symbol: shapes[symbol] for symbol in entries}, "workload": b["workload"],
+                 "shapes": {symbol: shapes[symbol] for symbol in entries}, "workload": b["workload"], "boot": b.get("boot", "distribution"),
                  "build_warnings": built.get("build_warnings", 0), "asked": len(functions),
                  "changed": built.get("changed", []), "translated": translating,
                  "files": b.get("files", []), "planted": flawed_translation[1] if flawed_translation else None,
@@ -1683,6 +1689,15 @@ def verdict(work, runs):
             ended = open(status).read().strip() == "0" if os.path.isfile(status) else False
             print(f"| {leg} | {'yes' if ended else 'no'} | {said.get('instructions', '-')} | {said.get('seconds', '-')} |")
         print()
+        if b.get("boot") == "shell":
+            print("What the boot exercises, and what it does not. The machine boots B from its own image, mounts the "
+                  "virtio disk's ext4 root and opens a shell on it on the serial console; it does not start the "
+                  "distribution or log in, because B has no user IDs, futexes, terminals or clock for them. Exercised: "
+                  "the kernel's entry and console, virtio-blk, ext4 (create, write, read, list, checksum, rename, "
+                  "remove, flush, read-only remount), ELF programs and the parsing paths of the library commands. Not "
+                  "exercised: networking (B has no internet protocols; those commands fail quietly), terminals, login, "
+                  "more than one user, the real-time clock. A leg is judged only on the lines its workload expects. "
+                  "This is not a boot of the distribution." + NL)
     elif b.get("translated"):
         print(f"### {b['name']}: {len(b['entries'])} functions built into the kernel, translated from the checked model, tested against the original kernel" + NL)
         print(("Each function's Rust was translated from a LexLean model lifted by machine from the kernel's own compiled code "

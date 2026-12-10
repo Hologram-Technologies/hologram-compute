@@ -110,7 +110,12 @@ files = [
 # virtio disk, works on files in ext4, takes a checksum, uses the library, and powers off.
 [[batch]]
 name = "core-b"
-workload = "core"
+# Configuration B's own tree, linked and booted (the workflow takes it from Kernel units'
+# files-tree build, its κ checked). B has no user IDs, futexes, terminals or clock for a
+# distribution's start and login: a shell on the ext4 root runs the workload (core-b.script).
+configuration = "B"
+boot = "shell"
+workload = "core-b"
 core = true
 functions_in_kernel = 21540
 translate = "lane"
