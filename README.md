@@ -26,3 +26,18 @@ in the last cell). Calls are made on the host on generated inputs by the direct 
 recorded in a kernel.
 
 Other lanes add a folder of their own and a section here saying their key and cells.
+
+## lane (the projected lane, workflow kernel-lift.yml on lane/lift)
+
+key: sha256 (first 32 hex) of the lane's code key, the LexLean release and the model's address.
+The code key is sha256 (first 32 hex) over the sha256 of `vv/kernel/lift/lift.py` and of
+`vv/kernel/lift/lane.py` (the lifter holds the side-by-side harness). The model's address is
+sha256 of the lifted model's text as the lane wrote it; the text itself stays in the job.
+
+Cells: key, model address, code key, LexLean release, symbol, source file, LexLean's check
+(`kernel-checked` or its refusal), side by side (`N compared, M differ`, 200,000 generated
+inputs against the function compiled alone on the host), planted defect, projected lines, unsafe
+in the projection, entry lines, unsafe in the entry, raw pointers in the entry, run id.
+
+Only settled rows are stored: checked by LexLean and run side by side. A row stopped by the job's
+own reason (refused bundle, out of time, no build) is not stored, so a rerun tries it again.
