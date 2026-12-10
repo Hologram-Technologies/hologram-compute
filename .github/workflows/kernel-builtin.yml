@@ -232,6 +232,10 @@ jobs:
       - name: Each function through the lane, and the kernel linked with the lifted objects
         env:
           SHIPPED_VMLINUX: out/oracle/vmlinux
+          # The track's limits: a LexLean step 40 minutes, a compiled run 10, a function 40 in all.
+          LANE_STEP_SECONDS: "2400"
+          LANE_RUN_SECONDS: "600"
+          LANE_FUNCTION_SECONDS: "2400"
           ORACLE_KEY: ${{ needs.base.outputs.oracle_key }}
         run: |
           set -eu

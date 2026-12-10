@@ -36,8 +36,69 @@ import kernel  # noqa: E402
 import step_store as kstore  # noqa: E402  (not the lane's kstore.py, which has its own calls)
 import lane  # noqa: E402
 import lift  # noqa: E402
+import threading  # noqa: E402
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 
 NL = chr(10)
+
+# Each function through the lane has the track's limit, 40 minutes, for all its steps together
+# (LANE_FUNCTION_SECONDS). The lane's own run already stops one step at LANE_STEP_SECONDS; this
+# gives every command a function runs only what is left of its time, so one function that does
+# not finish is left out with its cause and the others go on.
+FUNCTION_SECONDS = int(os.environ.get("LANE_FUNCTION_SECONDS") or 2400)
+_deadline = threading.local()
+_lane_run = lane.run
+
+
+def _run_within(argv, cwd=None, limit=3600):
+    until = getattr(_deadline, "until", None)
+    if until is not None:
+        left = until - time.time()
+        if left <= 0:
+            return lane.TIMED_OUT, "timed out: the function's %d seconds were spent: no claim" % FUNCTION_SECONDS
+        limit = max(1, min(limit, int(left)))
+    code, said = _lane_run(argv, cwd=cwd, limit=limit)
+    if code == lane.TIMED_OUT and cwd:
+        # A stopped lexlean can leave its lean children running; they work in this folder.
+        stop_left_in(os.path.abspath(cwd))
+    return code, said
+
+
+def stop_left_in(folder):
+    """Kill every process whose command line names a path in folder (no procps in the image)."""
+    mark = (folder.rstrip("/") + "/").encode()
+    for pid in os.listdir("/proc") if os.path.isdir("/proc") else []:
+        if not pid.isdigit() or int(pid) == os.getpid():
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as handle:
+                line = handle.read()
+            if mark in line:
+                os.kill(int(pid), 9)
+        except (OSError, ProcessLookupError):
+            pass
+
+
+lane.run = _run_within
+
+
+def lane_one_within(module, symbol, out, known):
+    """lane.one under the function's deadline; a function that ran out says so in its causes."""
+    _deadline.until = time.time() + FUNCTION_SECONDS
+    started = time.time()
+    try:
+        row = lane.one(module, symbol, out, known)
+    except Exception as problem:  # a row must say what stopped it, never be dropped
+        row = {"symbol": symbol, "key": None, "lift": "refused", "causes": {}, "stopped": repr(problem)[:300]}
+    finally:
+        _deadline.until = None
+    spent = time.time() - started
+    row["lane_seconds"] = round(spent)
+    if spent >= FUNCTION_SECONDS - 1:
+        row.setdefault("causes", {})["over-the-%d-minute-limit" % (FUNCTION_SECONDS // 60)] = 1
+        print(f"{symbol}: left out, over the {FUNCTION_SECONDS // 60}-minute limit "
+              f"(checked: {row.get('checked', '-')}, defect: {row.get('defect', '-')})", flush=True)
+    return row
 TAB = chr(9)
 # Where the lifted objects are linked from: one folder, so that they sit side by side in the
 # kernel and one stretch of addresses holds them all.
@@ -869,16 +930,11 @@ def batch(queue, name, tree, work, register):
         # Each source's intermediate code as the kernel's own build made it, and each function
         # through the lane. The source is not changed for this: what is lifted is the shipped form.
         take, full = int(b.get("take", len(functions))), 0
+        waiting = []  # the functions for the lane, in the batch's order
         for source, symbol in functions:
             row = {"symbol": symbol, "key": None, "lift": "refused", "causes": {}}
             path = os.path.join(tree, source)
             folder, base = os.path.dirname(source), os.path.splitext(os.path.basename(source))[0]
-            if full >= take:
-                # The batch has as many functions as it asked for: the rest are not put through.
-                row["lift"], row["causes"] = "not tried", {"the-batch-is-full": 1}
-                row.update({"source": source, "module": "vmlinux", "form": FORM})
-                rows[symbol] = row
-                continue
             if not os.path.isfile(path):
                 row["causes"] = {"no-such-source": 1}
             elif not os.path.isfile(os.path.join(tree, folder, "." + base + ".o.cmd")):
@@ -912,14 +968,34 @@ def batch(queue, name, tree, work, register):
                     # its callers: there is no one shipped function to compare with.
                     row["causes"] = {"not-one-global-function-in-vmlinux": 1}
                 else:
-                    row = lane.one(modules[source], symbol, os.path.join(work, symbol), known)
-                    row["original_bytes"] = places[0][1]
-            row.update({"source": source, "module": "vmlinux", "form": FORM})
-            rows[symbol] = row
-            passed = (row["lift"] == "lifted" and row.get("checked") == "kernel-checked"
-                      and re.fullmatch(r"\d+ compared, 0 differ", row.get("differential", "")))
-            full += 1 if passed else 0
-            print(f"{symbol}: {row['lift']} {row.get('checked', '-')} {row.get('differential', '-')} {row['causes'] or ''}", flush=True)
+                    waiting.append((source, symbol, places[0][1]))
+                    row = None
+            if row is not None:
+                row.update({"source": source, "module": "vmlinux", "form": FORM})
+                rows[symbol] = row
+                print(f"{symbol}: {row['lift']} {row.get('checked', '-')} {row.get('differential', '-')} {row['causes'] or ''}", flush=True)
+        # The lane's functions, KERNEL_JOBS at a time, in waves, so a batch that asks for fewer
+        # (take) stops near where it asked; each under its own 40-minute limit.
+        width = int(os.environ.get("KERNEL_JOBS") or 0) or 4
+        with ThreadPoolExecutor(max_workers=width) as pool:
+            for start in range(0, len(waiting), width):
+                wave = waiting[start:start + width]
+                if full >= take:
+                    for source, symbol, _ in waiting[start:]:
+                        # The batch has as many functions as it asked for: the rest are not put through.
+                        rows[symbol] = {"symbol": symbol, "key": None, "lift": "not tried", "causes": {"the-batch-is-full": 1},
+                                        "source": source, "module": "vmlinux", "form": FORM}
+                    break
+                done = list(pool.map(lambda w: lane_one_within(modules[w[0]], w[1], os.path.join(work, w[1]), known), wave))
+                for (source, symbol, size), row in zip(wave, done):
+                    row["original_bytes"] = size
+                    row.update({"source": source, "module": "vmlinux", "form": FORM})
+                    rows[symbol] = row
+                    passed = (row["lift"] == "lifted" and row.get("checked") == "kernel-checked"
+                              and re.fullmatch(r"\d+ compared, 0 differ", row.get("differential", "")))
+                    full += 1 if passed else 0
+                    print(f"{symbol}: {row['lift']} {row.get('checked', '-')} {row.get('differential', '-')} {row['causes'] or ''}", flush=True)
+        rows = {symbol: rows[symbol] for _, symbol in functions if symbol in rows}
         good = [(source, symbol) for source, symbol in functions
                 if rows[symbol]["lift"] == "lifted" and rows[symbol].get("checked") == "kernel-checked"
                 and re.fullmatch(r"\d+ compared, 0 differ", rows[symbol].get("differential", ""))]
