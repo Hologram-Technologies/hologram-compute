@@ -1159,7 +1159,7 @@ class Function:
                 byte = f"(kByte {terms[1]})"
                 text = self.maybe(new, f"(kFill {self.memory} {terms[0]} {byte} {count})")
             else:
-                text = f"(match (kCopy {self.memory} {self.memory} {terms[0]} {terms[1]} {count}) | Option.none => {NONE} | Option.some {new} => "
+                text = f"(match (kCopy {self.memory} {terms[0]} {terms[1]} {lit(length[1]) if length[0] == 'number' else terms[2]} {count}) | Option.none => {NONE} | Option.some {new} => "
             self.memory = new
             return text
         raise Refuse(f"the compiler's own function {stem}")

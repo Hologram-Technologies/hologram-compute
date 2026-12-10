@@ -485,18 +485,41 @@ definition{
 }
 
 definition{
-  name: kCopy,
-  parameters: [memory : (Map UInt64 UInt8), source : (Map UInt64 UInt8), target : UInt64, origin : UInt64, count : Nat],
+  name: kCopyUp,
+  parameters: [memory : (Map UInt64 UInt8), target : UInt64, origin : UInt64, count : Nat],
   result: (Option (Map UInt64 UInt8)),
   body: (match count
     | Nat.zero => (ctor Option.some [(Map UInt64 UInt8)] memory)
-    | Nat.succ rest => (match (load8 source origin)
+    | Nat.succ rest => (match (load8 memory origin)
       | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
       | Option.some byte => (match (store8 memory target byte)
         | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
-        | Option.some next => (kCopy next source (kAdd target (1 : UInt64)) (kAdd origin (1 : UInt64)) rest)))),
+        | Option.some next => (kCopyUp next (kAdd target (1 : UInt64)) (kAdd origin (1 : UInt64)) rest)))),
   axioms: [Quot.sound, propext],
   recursive_argument: count
+}
+
+definition{
+  name: kCopyDown,
+  parameters: [memory : (Map UInt64 UInt8), target : UInt64, origin : UInt64, count : Nat],
+  result: (Option (Map UInt64 UInt8)),
+  body: (match count
+    | Nat.zero => (ctor Option.some [(Map UInt64 UInt8)] memory)
+    | Nat.succ rest => (match (load8 memory (kSub origin (1 : UInt64)))
+      | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+      | Option.some byte => (match (store8 memory (kSub target (1 : UInt64)) byte)
+        | Option.none => (ctor Option.none [(Map UInt64 UInt8)])
+        | Option.some next => (kCopyDown next (kSub target (1 : UInt64)) (kSub origin (1 : UInt64)) rest)))),
+  axioms: [Quot.sound, propext],
+  recursive_argument: count
+}
+
+definition{
+  name: kCopy,
+  parameters: [memory : (Map UInt64 UInt8), target : UInt64, origin : UInt64, length : UInt64, count : Nat],
+  result: (Option (Map UInt64 UInt8)),
+  body: (if (prim less_than origin target : Bool) then (kCopyDown memory (kAdd target length) (kAdd origin length) count) else (kCopyUp memory target origin count)),
+  axioms: [Quot.sound, propext]
 }
 
 definition{

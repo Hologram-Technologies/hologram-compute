@@ -86,6 +86,9 @@ def functions():
     add("k_switch", "u32 k_switch(u32 a) { switch (a % 7) { case 0: return 11; case 1: return 5; case 2: return 97; case 3: return 2; case 5: return 40; default: return a; } }",
         ["u32"], "u32")
     add("k_copy", "void k_copy(u8 *to, u8 *from) { __builtin_memcpy(to, from, 24); }", ["mem:32", "mem:32"], "void")
+    # a copy onto itself, both ways: one memory, each byte read before it is written over
+    add("k_move_up", "void k_move_up(u8 *p) { __builtin_memmove(p + 3, p, 20); }", ["mem:32"], "void")
+    add("k_move_down", "void k_move_down(u8 *p) { __builtin_memmove(p, p + 3, 20); }", ["mem:32"], "void")
     add("k_fill", "void k_fill(u8 *to, u32 v) { __builtin_memset(to + 3, v, 21); }", ["mem:32", "u32"], "void")
     add("k_loop", "u32 k_loop(u8 *p, u32 n) { u32 t = 0; for (u32 i = 0; i < (n & 31); i++) t = t * 31 + p[i]; return t; }", ["mem:32", "u32"], "u32")
     add("k_stack", "u32 k_stack(u32 a, u32 b) { volatile u32 t[4]; t[a & 3] = b; t[(a + 1) & 3] = a; return t[b & 3] + t[a & 3]; }", ["u32", "u32"], "u32")
