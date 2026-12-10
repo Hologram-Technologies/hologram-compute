@@ -106,6 +106,28 @@ assert found["f0"] == [((0xe7,), ("m>n",), "e7")], found["f0"]
 assert found["f1"] == [((1,), (), "e1")], found["f1"]
 PY
 echo "steps: a recorded call's entry is read by position, not by its look"
+# An unbuilt tree (source only, as a fetch leaves it) must fail the survey, with its cause, not
+# pass as an empty count; so must a built-looking tree missing the listed files' functions.
+mkdir -p unbuilt/lib && echo 'int f(void) { return 1; }' > unbuilt/lib/f.c && echo 'lib/f.c 1' > listed.txt
+if LIFT_FILES="$PWD/listed.txt" python3 "$here/kernel.py" survey-keep unbuilt surveyed > /dev/null 2> said.txt; then
+  echo "the survey passed an unbuilt tree"; exit 1
+fi
+grep -q "no compiled source" said.txt || { cat said.txt; exit 1; }
+python3 - "$here" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import kernel
+os.environ["LIFT_FILES"] = os.path.abspath("listed.txt")
+open("listed.txt", "w").write("lib/f.c 4\nlib/g.c 4\n")
+try:
+    kernel.survey_guard([{"source": "lib/f.c"}], 1)
+except SystemExit as stop:
+    assert "census counted 8" in str(stop), stop
+else:
+    raise AssertionError("a survey of 1 function where 8 were counted passed")
+kernel.survey_guard([{"source": "lib/f.c"}] * 4 + [{"source": "lib/g.c"}] * 3, 2)
+PY
+echo "steps: a survey of an unbuilt tree, or of too few functions, fails with its cause"
 # Planted defects go into the Rust LexLean projected, never the model: each of the three kinds
 # changes the text, every one still builds, and each answers differently from the original.
 python3 - "$here" <<'PY'

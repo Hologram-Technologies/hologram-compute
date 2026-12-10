@@ -599,7 +599,7 @@ def survey(tree, out, keep=None):
                                                               sort_keys=True, separators=(",", ":")).encode()) or ""
     seen, rows, sources = set(), [], len(jobs)
     if not jobs:
-        sys.exit("the survey found no source to read: that is a fault of the survey, not a count")
+        survey_guard([], 0)
     with multiprocessing.Pool(os.cpu_count() or 2) as pool:
         for found in pool.imap_unordered(survey_file, jobs, chunksize=4):
             for row in found:
@@ -615,7 +615,33 @@ def survey(tree, out, keep=None):
     return summarize_survey(rows, sources, out)
 
 
+def survey_guard(rows, sources):
+    """A survey that read too little fails the job, with its cause, never passes as a small count:
+    no compiled source at all, or under half the functions the census counted in the listed files.
+    A smaller shortfall, and listed files with none, are said in the log (the census's placing of a
+    header's functions may differ a little; that is not taken for a fault until measured).""" 
+    if not sources:
+        sys.exit("the survey found no compiled source: the tree is not a built one (or not this "
+                 "configuration's); a fault of the run, not a count")
+    asked = files_asked()
+    if not asked:
+        return
+    have = {}
+    for row in rows:
+        source = os.path.normpath(str(row.get("source", ""))).replace(chr(92), "/")
+        have[source] = have.get(source, 0) + 1
+    expected = sum(count or 0 for count in asked.values())
+    found = sum(have.get(path, 0) for path in asked)
+    missing = sorted(path for path in asked if not have.get(path))
+    print("survey: %d functions in the %d listed files; the census counted %d; listed files with none: %d %s"
+          % (found, len(asked), expected, len(missing), " ".join(missing[:20])), file=sys.stderr, flush=True)
+    if found * 2 < expected:
+        sys.exit("the survey read %d functions in the %d listed files, where the census counted %d; listed files with none: %d (%s). "
+                 "A fault of the run, not a count." % (found, len(asked), expected, len(missing), ", ".join(missing[:8])))
+
+
 def summarize_survey(rows, sources, out):
+    survey_guard(rows, sources)
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "survey.tsv"), "w", encoding="utf-8", newline=NL) as handle:
         handle.write(TAB.join(["key", "symbol", "source", "in", "lift", "causes", "model words", "memory places"]) + NL)
@@ -730,6 +756,9 @@ def tested(tree, out, size, limit, shard=0, of=1):
         mine = set(order)
         taken = [r for r in taken if r["folder"] in mine]
         by_folder = {folder: by_folder[folder] for folder in order}
+    if not order:
+        # A part handed nothing fails, so a fault upstream (no survey, no lift) never reads as a pass.
+        sys.exit("part %d of %d was handed no function to test: a fault of the run, not a result" % (shard, of))
     # Rows kept from earlier runs, by the address of the lifted model's text: a body whose model
     # already has a settled row is not run again. A kept row holds verdicts and counts, no text.
     kept_at = os.path.join(out, "rows")
