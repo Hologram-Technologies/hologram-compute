@@ -103,6 +103,28 @@ jobs:
           mkdir -p "$RUNNER_TEMP/kappa"
           KAPPA_ROOT="$RUNNER_TEMP/kappa" sh vv/kernel/lift/kappa.sh setup .
       - run: sh vv/kernel/lift/steps.sh
+      # GitHub's cache by κ, as the certifying parts write it and the linking job reads it: a small
+      # file saved under its key, restored to the same path, its bytes the same.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.18.0
+      - run: npm install --silent --prefix "$RUNNER_TEMP/cachelib" @actions/cache@4.0.3
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { createRequire } = require('module');
+            const fs = require('fs'), path = require('path');
+            const cache = createRequire(path.join(process.env.RUNNER_TEMP, 'cachelib', 'x.js'))('@actions/cache');
+            const place = '/tmp/kappa-gh';
+            fs.mkdirSync(place, { recursive: true });
+            const name = `stand-in-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`;
+            const file = path.join(place, name);
+            fs.writeFileSync(file, name);
+            await cache.saveCache([file], 'kappa-' + name);
+            fs.unlinkSync(file);
+            const hit = await cache.restoreCache([file], 'kappa-' + name);
+            if (hit !== 'kappa-' + name || fs.readFileSync(file, 'utf8') !== name) throw new Error('the cache did not give the file back');
+            core.info("steps: GitHub's cache gives a file back by its key, at the same path");
 
   # The toolchain image, built once on the owner's runner and kept in its local registry by digest:
   # every container job there runs that digest (repository variable KERNEL_TOOLCHAIN_IMAGE) and
@@ -667,8 +689,8 @@ jobs:
   # or were stopped. The only job here that may write to the repository, and it runs no kernel code.
   keep:
     name: Settled rows kept on the results branch
-    needs: [queue, tested]
-    if: ${{ always() && needs.queue.outputs.tested == 'true' }}
+    needs: [queue, tested, files]
+    if: ${{ always() && (needs.queue.outputs.tested == 'true' || needs.queue.outputs.files == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -712,17 +734,26 @@ jobs:
   # each function's own code on the host, planted defect. One line a file comes out. The tree,
   # the intermediate code and the lifted models stay in the job; nothing is uploaded.
   # Input word: files.
+  # Whole files of configuration B, both certified batches (files-b.txt and files-b2.txt), spread
+  # over parts on GitHub's runners: each part builds B and takes every body whose place in the
+  # fixed order is its own. Rows go to results/kernel-rows; each certified body's projection,
+  # defect and entry go to GitHub's cache by κ (step "certify"), for the build that links them.
   files:
-    name: Whole files of configuration B through the lane
+    name: Whole files of configuration B through the lane · part ${{ matrix.shard }}
     needs: [queue]
     if: ${{ needs.queue.outputs.files == 'true' }}
-    # One job: the owner's machine when the repository names it, where the κ store outlives the job.
-    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
-    container: ${{ vars.KERNEL_LOCAL_RUNNER && vars.KERNEL_TOOLCHAIN_IMAGE || 'debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0' }}
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        shard: ${{ fromJSON(needs.queue.outputs.shards) }}
+    runs-on: ubuntu-24.04
+    container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
     timeout-minutes: 240
     env:
       LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
       CONFIGURATION_COMMIT: f68f0578c718219e5c9c0343522971813859368a
+      KAPPA_TREES: "0"
     steps:
       - name: Debian's archive at one instant, and the toolchain
         run: |
@@ -765,8 +796,11 @@ jobs:
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - name: The κ store, where this runner keeps one
-        run: sh repo/vv/kernel/lift/kappa.sh setup repo
+      # A κ store in this job only, for the certified files; it goes to GitHub's cache at the end.
+      - name: The κ store of this job
+        run: |
+          mkdir -p "$RUNNER_TEMP/kappa"
+          KAPPA_ROOT="$RUNNER_TEMP/kappa" sh repo/vv/kernel/lift/kappa.sh setup repo
       - name: Fetch the kernel by commit
         run: |
           set -eu
@@ -797,7 +831,8 @@ jobs:
         run: |
           set -eu
           key=
-          if [ -n "${KAPPA_BIN:-}" ]; then
+          # Built trees go to a store that outlives the job (the owner's machine), not this job's.
+          if [ -n "${KAPPA_BIN:-}" ] && [ "${KAPPA_TREES:-1}" != 0 ]; then
             key=$(sh repo/vv/kernel/lift/kappa.sh tree-key linux)
             if sh repo/vv/kernel/lift/kappa.sh tree-get "$key" built; then
               rm -rf linux && mv built linux
@@ -828,11 +863,15 @@ jobs:
           LIFT_SECONDS: "9900"
         run: |
           set -eu
-          export LIFT_FILES="$PWD/repo/vv/kernel/lift/files-b.txt"
+          cat repo/vv/kernel/lift/files-b.txt repo/vv/kernel/lift/files-b2.txt > lift-files.txt
+          export LIFT_FILES="$PWD/lift-files.txt"
+          # Units' intermediate code stays out of this job's store: only certified files leave it.
+          export KAPPA_IR=0
           # The tools a certified body's projection is kept under in the κ store (step "certify").
           export LANE_CONFIG_SHA256=$(sha256sum linux/.config | cut -d' ' -f1)
           export LANE_CODE=$(python3 repo/vv/kernel/lift/keep.py code repo/vv/kernel/lift)
           export LANE_TOOLS="lane:$LANE_CODE"
+          mkdir -p tested/rows && echo "$LANE_CODE" > tested/rows/code.txt
           case " $ASKED " in *" outline "*)
             # The build in outline (what its functions call; which files the lifter takes whole),
             # and the next batch chosen from it: about 2,000 functions, the first batch left out.
@@ -842,12 +881,58 @@ jobs:
             export LIFT_FILES="$PWD/outline/picked.txt" ;;
           esac
           status=0
-          python3 repo/vv/kernel/lift/kernel.py tested linux tested "${BUNDLE:-40}" 0 > files.md || status=$?
+          python3 repo/vv/kernel/lift/kernel.py tested linux tested "${BUNDLE:-40}" 0 "${{ matrix.shard }}" "${{ strategy.job-total }}" > files.md || status=$?
           cat files.md | tee -a "$GITHUB_STEP_SUMMARY"
           # A line a function, names and verdicts only, to the log: which function stood where.
           cut -f2,3,5,6,7,8,17 tested/tested.tsv | head -3000
           grep -v "lifted" tested/survey.tsv | cut -f2,3,5,6 | head -1500
           exit "$status"
+      # Verdicts for the results branch: names, addresses and verdicts only (one day).
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rows-files-${{ matrix.shard }}
+          path: tested/rows
+          retention-days: 1
+          if-no-files-found: ignore
+      # Each certified body's files into GitHub's cache, one entry a κ: "kappa-<κ>" for a file,
+      # "kappa-memo-<step key>" for the memo naming them. A reader restores by that key to the
+      # same path and computes the κ again before using it. The cache stays inside GitHub.
+      - uses: actions/setup-node@v4
+        if: always()
+        with:
+          node-version: 20.18.0
+      - name: The cache's library, by exact version
+        if: always()
+        run: npm install --silent --prefix "$RUNNER_TEMP/cachelib" @actions/cache@4.0.3
+      - name: Certified files into GitHub's cache, by κ
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { createRequire } = require('module');
+            const fs = require('fs'), path = require('path');
+            const cache = createRequire(path.join(process.env.RUNNER_TEMP, 'cachelib', 'x.js'))('@actions/cache');
+            const root = path.join(process.env.RUNNER_TEMP, 'kappa');
+            const place = '/tmp/kappa-gh';
+            fs.mkdirSync(place, { recursive: true });
+            let saved = 0, there = 0;
+            for (const [sub, prefix] of [['blobs', 'kappa-'], ['memo', 'kappa-memo-']]) {
+              const dir = path.join(root, sub);
+              if (!fs.existsSync(dir)) continue;
+              for (const name of fs.readdirSync(dir)) {
+                if (!name.startsWith('blake3-')) continue;
+                const file = path.join(place, name);
+                fs.copyFileSync(path.join(dir, name), file);
+                try {
+                  const id = await cache.saveCache([file], prefix + name);
+                  if (id === -1) there++; else saved++;
+                } catch (e) {
+                  if (/already exists|ReserveCacheError/.test(String(e))) there++; else core.warning(`${prefix + name}: ${e}`);
+                }
+              }
+            }
+            core.info(`certified files: ${saved} saved to GitHub's cache, ${there} already there`);
 
   # Direct recording: each named function's intermediate code from the kernel's own build, compiled
   # for the host by the same compiler with what it calls, and called on generated inputs. No kernel
