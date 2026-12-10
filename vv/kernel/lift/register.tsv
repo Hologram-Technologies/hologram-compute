@@ -3,5 +3,5 @@
 # address is here is not put through again. Verdicts are tests and checks, not proofs.
 key	symbol	source	form	lift	causes	checked	side by side	planted defect	lockstep	defect in kernel	model words	bytes original	bytes model	cost ratio
 sha256:0af96962e2e36e1a874283623e6ca0a2d7d1910c40c38050e70aef2d660de9c2	TEA_transform	fs/ext4/hash.c	out-of-line	refused	loop (1)	not run	not run	not run	not run	-	-	-	-	-
-sha256:66e646d4c0bcb2a4ca4d0e1f52dcb1bc592f6f408351c7994abab3c3df749442	half_md4_transform	fs/ext4/hash.c	out-of-line	lifted	-	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	10584 calls agree (1655 distinct)	caught: its calls differ from the original's	59	756	1112	3.14
+sha256:66e646d4c0bcb2a4ca4d0e1f52dcb1bc592f6f408351c7994abab3c3df749442	half_md4_transform	fs/ext4/hash.c	out-of-line	lifted	-	kernel-checked	200000 compared, 0 differ	caught: 200000 of 200000 differ	NOT DECIDED: compared 10584 of 10621 recorded calls, those agree; 37 passed over; rerun pending	caught: its calls differ from the original's	59	756	1112	3.14
 sha256:5c2439440aa6184ec41e241f4c59b058c7760e3b0ce50581debe3299dec6001d	crc16	lib/crc/crc16.c	shipped	refused	global (3), instruction:phi (2), pointer-read:untracked (5), pointer:untracked (2)	not run	not run	not run	not run	-	-	-	-	-

@@ -235,6 +235,8 @@ jobs:
           path: linux
           key: ${{ inputs.tree_key }}
           fail-on-cache-miss: true
+      - name: The kernel's source by commit, under what the build made
+        run: sh repo/vv/kernel/lift/tree.sh join linux
       - name: Rust, by version
         run: |
           set -eu
@@ -599,9 +601,13 @@ jobs:
           rustc --edition 2021 -C opt-level=2 vectors/vectors.rs -o vectors/vectors
           # The original kernel's unit, the same source as other code, and the unit built from
           # the model: each must have answered every call as the model does.
-          vectors/vectors runs/baseline-1.calls | tee vectors-baseline.txt
-          vectors/vectors runs/othercode.calls | tee vectors-othercode.txt
-          vectors/vectors runs/model.calls | tee vectors-model.txt
+          # No pipe: a pipe into tee would report tee's success, not the comparison's failure.
+          for pair in baseline-1:baseline othercode:othercode model:model; do
+            status=0
+            vectors/vectors "runs/${pair%%:*}.calls" > "vectors-${pair##*:}.txt" || status=$?
+            cat "vectors-${pair##*:}.txt"
+            if [ "$status" != 0 ]; then echo "${pair%%:*}: the comparison did not pass (exit $status)"; exit 1; fi
+          done
           # The model's unit must have got through the same exercise, loaded by the kernel.
           test "$(grep '^stop ' runs/model.trace | cut -d' ' -f2)" = 1
           if grep -a -q 'UNIT-FAILED\|UNIT-EXERCISE-FAILED' runs/model.console; then echo "the model's unit was refused"; exit 1; fi

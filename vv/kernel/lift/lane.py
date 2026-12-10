@@ -22,15 +22,38 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import lift  # noqa: E402
 
 
+# Seconds spent in each LexLean step, by its name; the measurement reads and clears it.
+SPENT = {}
+
+
+TIMED_OUT = 124
+
+
 def run(argv, cwd=None, limit=3600):
-    done = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=limit)
-    return done.returncode, done.stdout.decode(errors="replace")
+    """A command's code and what it said. One that runs past its time is stopped and says so:
+    a function that holds a step that long gets no claim, and the rest of its project goes on."""
+    import time
+    if argv[0] == "lexlean":
+        limit = min(limit, int(os.environ.get("LANE_STEP_SECONDS") or limit))
+    elif argv[0].endswith("differ") or argv[0].endswith("differ-defect"):
+        limit = min(limit, int(os.environ.get("LANE_RUN_SECONDS") or limit))
+    start = time.time()
+    try:
+        done = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=limit)
+        code, said = done.returncode, done.stdout.decode(errors="replace")
+    except subprocess.TimeoutExpired:
+        code, said = TIMED_OUT, "timed out after %d seconds: no claim" % limit
+    if argv[0] == "lexlean":
+        step = " ".join(word for word in argv[1:3] if not word.startswith("-") and "/" not in word and "." not in word)
+        SPENT[step] = SPENT.get(step, 0.0) + time.time() - start
+    return code, said
 
 
 def code_of(said):
@@ -121,6 +144,8 @@ def side_by_side(out, library, name, log):
         return None, "the entry did not build: " + said.strip().splitlines()[-1][:160]
     code, said = run([binary], cwd=out)
     log.append(said)
+    if code == TIMED_OUT:
+        return None, said
     found = re.search(r"cases compared: (\d+); differing: (\d+)", said)
     if not found:
         return None, "the run said nothing"
@@ -246,6 +271,8 @@ def project_bundle(folder, members, log):
             log.append(said[-20000:])
             if code == 0:
                 return None
+            if code == TIMED_OUT:
+                return said
             said_path = os.path.join(folder, "said.txt")
             with open(said_path, "w", encoding="utf-8") as handle:
                 handle.write(said)
@@ -266,7 +293,9 @@ def project_bundle(folder, members, log):
     digest = digests.pop()
     request = {"spec": "lexlean/production-request/2",
                "roots": [{"root": "KernelUnit.Lifted." + root, "package": {"name": package, "version": "0.1.0"},
-                          "targets": [{"id": "rust-core", "digest": digest}]} for package, root, _, _ in members]}
+                          "targets": [{"id": "rust-core", "digest": digest}]}
+                         # LexLean takes the roots of a request only in ascending order of name.
+                         for package, root, _, _ in sorted(members, key=lambda member: member[1])]}
     with open(os.path.join(folder, "request.json"), "w", encoding="utf-8") as handle:
         json.dump(request, handle, separators=(",", ":"))
     shutil.rmtree(os.path.join(folder, ".lexlean", "production"), ignore_errors=True)
@@ -325,6 +354,76 @@ def project_bundle(folder, members, log):
     return out
 
 
+def rejected(out, bundle, ident, row, status):
+    """A certificate LexLean rejected with no error it could read: the function's name, LexLean's
+    whole message, and the certificate compiled again by hand with Lean's own words, exit code
+    and peak memory. All to the log; the certificate and the program stay inside the run."""
+    import resource
+    say = lambda text: print("LLV7013 | " + text, file=sys.stderr, flush=True)
+    say("function: %s in %s; run %s" % (row.get("symbol"), row.get("source"), os.environ.get("GITHUB_RUN_ID", "-")))
+    say("LexLean said: " + status)
+    for tool in (["lexlean", "--version"], ["lean", "--version"]):
+        try:
+            say("%s: %s" % (tool[0], subprocess.run(tool, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60).stdout.decode(errors="replace").strip()))
+        except Exception as problem:
+            say("%s: %r" % (tool[0], problem))
+    with open(os.path.join(out, ident, "parts.json"), encoding="utf-8") as handle:
+        text = handle.read()
+    # Arithmetic with a number above 65,536, read from the model's text: a number inside a
+    # comparison is counted apart. Read from the text, not shown.
+    big = [m for m in re.finditer(r"\((\d+) : UInt64\)", text) if int(m.group(1)) > 65536]
+    compared = sum(1 for m in big if re.search(r"\(prim (equal|less_than) [^()]*(\([^()]*\)[^()]*)*$", text[max(0, m.start() - 200):m.start()]))
+    say("numbers above 65,536 in the model: %d, of which in a comparison: %d, in arithmetic or as a value: %d" % (len(big), compared, len(big) - compared))
+    found = re.search(r"`(LexLeanPreserve\.\w+?)(?:\.R\d+)?`", status)
+    module = found.group(1) if found else None
+    say("certificate module: %s" % module)
+    if not module:
+        return
+    files = []
+    for top in sorted(os.listdir(out)):
+        if top.startswith("bundle-%d" % bundle) and os.path.isdir(os.path.join(out, top)):
+            for where, _, names in os.walk(os.path.join(out, top)):
+                for name in names:
+                    if name.endswith(".lean") and module.split(".")[-1] in name:
+                        files.append(os.path.join(where, name))
+    if not files:
+        for top in sorted(os.listdir(out)):
+            if top.startswith("bundle-%d" % bundle) and os.path.isdir(os.path.join(out, top)):
+                for where, _, names in os.walk(os.path.join(out, top)):
+                    for name in names:
+                        if name.endswith(".lean"):
+                            path = os.path.join(where, name)
+                            try:
+                                with open(path, encoding="utf-8", errors="replace") as handle:
+                                    if module in handle.read():
+                                        files.append(path)
+                            except OSError:
+                                pass
+    say("certificate files: %s" % ([os.path.relpath(p, out) for p in files[:5]] or "none found"))
+    for path in files[:2]:
+        project = path
+        while project != os.path.dirname(project) and not os.path.isfile(os.path.join(project, "lakefile.toml")) \
+                and not os.path.isfile(os.path.join(project, "lakefile.lean")):
+            project = os.path.dirname(project)
+        if project == os.path.dirname(project):
+            project = os.path.dirname(path)
+        say("compiled again with `lake env lean` in %s" % os.path.relpath(project, out))
+        child = subprocess.Popen(["lake", "env", "lean", path], cwd=project, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            said, err = child.communicate(timeout=int(os.environ.get("LANE_STEP_SECONDS") or 2400))
+        except subprocess.TimeoutExpired:
+            child.kill()
+            said, err = child.communicate()
+            say("stopped at the step's time limit")
+        peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        say("exit code: %s; peak memory of the largest child so far: %d MB" % (child.returncode, peak // 1024))
+        for label, stream in (("stdout", said), ("stderr", err)):
+            lines = stream.decode(errors="replace").splitlines()
+            say("%s, %d lines, the last 60:" % (label, len(lines)))
+            for line in lines[-60:]:
+                say("  " + line[:400])
+
+
 def bundle_or_halves(folder, members, log, depth=0):
     """A bundle; where LexLean refuses it for a cause that is not one member's, its halves, so
     one function's refusal does not become its neighbours'."""
@@ -340,7 +439,6 @@ def bundle_or_halves(folder, members, log, depth=0):
 def many(entries, out, size=40, workers=4):
     """Every (module, symbol, name of its folder) through the lane, in bundles. Rows as `one`
     writes them; OUT/<folder>/row.json each."""
-    import concurrent.futures
     out = os.path.abspath(out)
     rows, lifted = {}, []
     for module, symbol, ident in entries:
@@ -351,6 +449,14 @@ def many(entries, out, size=40, workers=4):
         if row["lift"] == "lifted":
             lifted.append(ident)
     print("%d functions in, %d lifted" % (len(entries), len(lifted)), flush=True)
+    return through(rows, lifted, out, size, workers)
+
+
+def through(rows, lifted, out, size=40, workers=4):
+    """Functions already lifted into OUT/<folder>, through LexLean in bundles and then beside
+    their originals. `rows` is {folder: row}; `lifted` the folders to take, in order."""
+    import concurrent.futures
+    out = os.path.abspath(out)
     libraries, changed = {}, {}
     for start in range(0, len(lifted), size):
         group = lifted[start:start + size]
@@ -368,22 +474,40 @@ def many(entries, out, size=40, workers=4):
                     break
                 mutated = [mutated[0]] + ["definition{" + text for text in mutated[1:]]
                 members.append(("lifted_f%dd%d" % (at, which), "f%dd%d_root" % (at, which), parts["shared"], renamed(mutated, "f%dd%d_" % (at, which))))
+        began = time.time()
         got = bundle_or_halves(os.path.join(out, "bundle-%d" % (start // size)), members, log)
+        # LexLean's time for the bundle, shared out evenly: a function's own part of it is not measured.
+        for ident in group:
+            rows[ident]["seconds"] = round((time.time() - began) / len(group), 1)
+        for ident in group:
+            status = got.get("lifted_f%d" % lifted.index(ident), ("", None))[0]
+            if status.startswith("LLV7013"):
+                rejected(out, start // size, ident, rows[ident], status)
         with open(os.path.join(out, "bundle-%d.log" % (start // size)), "w", encoding="utf-8") as handle:
             handle.write((chr(10) + "=" * 80 + chr(10)).join(log))
         for ident in group:
             at = lifted.index(ident)
             status, library = got.get("lifted_f%d" % at, ("no answer", None))
             rows[ident]["checked"] = status
+            # What LexLean projected is kept beside the function; the bundle's own build is not.
             if library:
-                libraries[ident] = library
-            changed[ident] = [got[name][1] for name in ("lifted_f%dd0" % at, "lifted_f%dd1" % at) if name in got and got[name][1]]
+                libraries[ident] = shutil.copy(library, os.path.join(out, ident, "projected.rs"))
+            changed[ident] = []
+            for which, name in enumerate(("lifted_f%dd0" % at, "lifted_f%dd1" % at)):
+                if name in got and got[name][1]:
+                    changed[ident].append(shutil.copy(got[name][1], os.path.join(out, ident, "projected-defect-%d.rs" % which)))
             if "lifted_f%dd0" % at not in got:
                 rows[ident]["defect"] = "no constant to change"
-        print("bundle %d: %d functions, %d projected" % (start // size, len(group), sum(1 for i in group if i in libraries)), flush=True)
+        for name in os.listdir(out):
+            if name.startswith("bundle-%d" % (start // size)) and os.path.isdir(os.path.join(out, name)):
+                for heavy in (".lake", ".lexlean"):
+                    shutil.rmtree(os.path.join(out, name, heavy), ignore_errors=True)
+        print("bundle %d: %d functions, %d projected, %s" % (start // size, len(group), sum(1 for i in group if i in libraries),
+                                                              sorted({rows[i]["checked"] for i in group})), flush=True)
 
     def beside(ident):
         row, folder, log = rows[ident], os.path.join(out, ident), []
+        began = time.time()
         try:
             library = libraries[ident]
             with open(library, encoding="utf-8") as handle:
@@ -402,6 +526,9 @@ def many(entries, out, size=40, workers=4):
                 return
             counted, problem = side_by_side(folder, library, "differ", log)
             row["differential"] = problem or "%d compared, %d differ" % counted
+            if counted and counted[1] > 0:
+                first = [line for line in log[-1].splitlines() if line.startswith("first difference")]
+                print("differs from its original: %s in %s; %s" % (row["symbol"], row["source"], (first or ["-"])[0][:3000]), file=sys.stderr, flush=True)
             if changed.get(ident):
                 row["defect"] = "not caught"
                 for other in changed[ident]:
@@ -416,6 +543,7 @@ def many(entries, out, size=40, workers=4):
         except Exception as problem:  # a row must say what stopped it, never be dropped
             row["stopped"] = repr(problem)[:300]
         finally:
+            row["seconds"] = round(row.get("seconds", 0) + time.time() - began, 1)
             with open(os.path.join(folder, "log.txt"), "w", encoding="utf-8") as handle:
                 handle.write((chr(10) + "=" * 80 + chr(10)).join(log))
 
@@ -425,6 +553,45 @@ def many(entries, out, size=40, workers=4):
         with open(os.path.join(out, ident, "row.json"), "w", encoding="utf-8") as handle:
             json.dump(row, handle, indent=1)
     return rows
+
+
+def measure(entries, out, sizes=(1, 16, 64, 128, 256, 512)):
+    """How LexLean's time grows with the roots of one project, and where the time goes: the same
+    lifted functions, repeated under other prefixes, as projects of growing size. It stops at the
+    bend, where a root costs half as much again as at the best size. Prints a table; decides nothing."""
+    import time
+    out = os.path.abspath(out)
+    parts = []
+    for module, symbol, ident in entries:
+        folder = os.path.join(out, ident)
+        if lift.lift(module, symbol, folder)["lift"] == "lifted":
+            with open(os.path.join(folder, "parts.json"), encoding="utf-8") as handle:
+                parts.append(json.load(handle))
+    steps = ["lock", "check", "production targets", "production build", "production verify-artifact"]
+    print("| Roots in one project | Seconds | Seconds a root | " + " | ".join("`" + step + "`" for step in steps) + " | Times a step ran | Projected |")
+    print("|---|---|---|" + "---|" * len(steps) + "---|---|")
+    best = None
+    for size in sizes:
+        members = [("lifted_m%d" % at, "m%dx_root" % at, parts[at % len(parts)]["shared"],
+                    renamed(parts[at % len(parts)]["own"], "m%dx_" % at)) for at in range(size)]
+        SPENT.clear()
+        log, start = [], time.time()
+        got = project_bundle(os.path.join(out, "measure-%d" % size), members, log)
+        spent = time.time() - start
+        done = sum(1 for _, library in got.values() if library)
+        other = sorted(set(SPENT) - set(steps))
+        print("| %d | %.0f | %.1f | %s | %d | %d |" % (size, spent, spent / size, " | ".join("%.0f" % SPENT.get(step, 0) for step in steps), len(log), done)
+              + (" other steps: " + ", ".join("%s %.0f" % (step, SPENT[step]) for step in other) if other else ""), flush=True)
+        shutil.rmtree(os.path.join(out, "measure-%d" % size), ignore_errors=True)
+        if done != size:
+            print(NL + "not all projected at %d roots: " % size + sorted({status for status, _ in got.values()})[0][:300], flush=True)
+            break
+        if best is not None and spent / size > 1.5 * best:
+            print(NL + "the bend: at %d roots a root costs %.1f s, against %.1f s at the best size before it." % (size, spent / size, best), flush=True)
+            break
+        best = spent / size if best is None else min(best, spent / size)
+    print(NL + "- The step columns are seconds inside each LexLean command, summed where a step ran more than once (the axiom lists are settled by running it again).")
+    print("- These are the lane's own test functions, not kernel code; roots do not call each other.")
 
 
 def table(paths):
@@ -442,7 +609,7 @@ def table(paths):
     print("| Function | Address | Lift | LexLean | Side by side | Planted defect | Lockstep | Model words, projected lines | Entry: lines, `unsafe`, raw pointers |")
     print("|---|---|---|---|---|---|---|---|---|")
     for r in sorted(rows, key=lambda r: r["symbol"]):
-        how = "lifted" if r["lift"] == "lifted" else "refused: " + ", ".join(f"{cause} ({count})" for cause, count in r["causes"].items())
+        how = r["lift"] if r["lift"] in ("lifted", "in the register", "empty") else "refused: " + ", ".join(f"{cause} ({count})" for cause, count in r["causes"].items())
         key = "`" + (r.get("key") or "none").split(":")[-1][:16] + "`"
         size = f"{r.get('definitions', '-')}, {r.get('projected_lines', '-')}"
         entry = f"{r.get('entry_lines', '-')}, {r.get('unsafe_entry', '-')}, {r.get('raw_pointers', '-')}"
@@ -468,6 +635,9 @@ def main(argv):
         with open(argv[2], encoding="utf-8") as handle:
             entries = [tuple(line.split()) for line in handle if line.strip()]
         many(entries, argv[3], int(argv[4]) if len(argv) == 5 else 40, os.cpu_count() or 2)
+    elif len(argv) == 4 and argv[1] == "measure":
+        with open(argv[2], encoding="utf-8") as handle:
+            measure([tuple(line.split()) for line in handle if line.strip()], argv[3])
     elif len(argv) >= 3 and argv[1] == "table":
         table(argv[2:])
     else:

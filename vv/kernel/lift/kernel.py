@@ -17,12 +17,14 @@ What is compared is the out-of-line original, not the shipped inlined one; the r
 
 Everything written under WORK except rows/ and batch.json is derived from kernel source and
 stays in the job."""
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -280,28 +282,41 @@ def batch(queue, name, tree, work, register):
 def calls_of(path, shapes, entries):
     """A run's recorded calls, entry by entry, as what was asked and what was answered: the
     numbers given, the memory watched before and after, the number returned. Addresses are
-    left out: they differ with where code and data were placed."""
+    left out: they differ with where code and data were placed.
+
+    A line is read by position, never by what a word looks like: entry, three arguments, the
+    bytes at the second (may be empty), the value returned, then `e<index>`, the six argument
+    registers, and the watched memory. Returns (calls by entry, lines recorded, lines not
+    read as a call of this batch); the last must be 0 for a comparison to count."""
     found = {symbol: [] for symbol in entries}
     if not os.path.isfile(path):
-        return None
+        return None, 0, 0
+    recorded = unread = 0
     with open(path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
-            words = line.split()
-            at = next((i for i, w in enumerate(words) if re.fullmatch(r"e\d+", w)), None)
-            if at is None:
+            line = line.rstrip(NL).rstrip(chr(13))
+            if not line:
                 continue
-            index = int(words[at][1:])
-            if index >= len(entries):
+            recorded += 1
+            words = line.split(" ")
+            if len(words) < 8 or not re.fullmatch(r"e[0-9]+", words[6]) or int(words[6][1:]) >= len(entries):
+                unread += 1
                 continue
-            symbol = entries[index]
+            symbol = entries[int(words[6][1:])]
             shape = shapes[symbol]
-            registers = [int(r, 16) for r in words[at + 1].split(",")]
+            try:
+                registers = [int(r, 16) for r in words[7].split(",")]
+            except ValueError:
+                unread += 1
+                continue
+            if len(registers) != 6:
+                unread += 1
+                continue
             given = [registers[n] & ((1 << width) - 1) for n, width in shape["scalars"] if n < 6]
-            # The word before the entry's number is what the call returned.
-            back = words[at - 1]
+            back = words[5]
             returned = back if shape["result"] == 0 or back == "-" else "%x" % (int(back, 16) & ((1 << shape["result"]) - 1))
-            found[symbol].append((tuple(given), tuple(words[at + 2:]), "-" if shape["result"] == 0 else returned))
-    return found
+            found[symbol].append((tuple(given), tuple(words[8:]), "-" if shape["result"] == 0 else returned))
+    return found, recorded, unread
 
 
 def lockstep(work, runs):
@@ -312,6 +327,10 @@ def lockstep(work, runs):
         with open(os.path.join(work, "rows", file), encoding="utf-8") as handle:
             row = json.load(handle)
             rows[row["symbol"]] = row
+    if not b.get("entries"):
+        print(f"### {b.get('object', 'batch')}: nothing ran" + chr(10))
+        print("- No function of this batch reached the kernel: each already has a row in the register, or was refused. Ask for the batch again to rerun it.")
+        return
 
     def read(leg, ending):
         path = os.path.join(runs, leg + ending)
@@ -332,20 +351,17 @@ def lockstep(work, runs):
     twice = read("baseline-1", ".record") is not None and read("baseline-1", ".record") == read("baseline-2", ".record")
     notes.append("the shipped kernel twice: " + ("the same machine record" if twice else "NOT the same machine record"))
     entries, shapes = b["entries"], b["shapes"]
-    original = calls_of(os.path.join(runs, "original.calls"), shapes, entries)
-    model = calls_of(os.path.join(runs, "model.calls"), shapes, entries)
-    defect = calls_of(os.path.join(runs, "defect.calls"), shapes, entries)
+    original, original_recorded, original_unread = calls_of(os.path.join(runs, "original.calls"), shapes, entries)
+    model, model_recorded, model_unread = calls_of(os.path.join(runs, "model.calls"), shapes, entries)
+    defect, _, _ = calls_of(os.path.join(runs, "defect.calls"), shapes, entries)
+    # Every recorded call must be read, on both sides, or nothing here is called agreement.
+    whole = original is not None and model is not None and original_unread == 0 and model_unread == 0
+    counts = ("recorded %d and read %d in the original's run, recorded %d and read %d in the model's"
+              % (original_recorded, original_recorded - original_unread, model_recorded, model_recorded - model_unread))
     finished = {leg: (read(leg, ".status") or b"").strip() == b"0" for leg in ("original", "model", "defect")}
     for leg in ("original", "model"):
         notes.append(f"the {leg}'s module: the exercise " + ("ran to its end" if finished[leg] else "did NOT run to its end"))
-    for leg, found in (("original", original), ("model", model)):
-        path = os.path.join(runs, leg + ".calls")
-        if found is not None:
-            with open(path, encoding="utf-8", errors="replace") as handle:
-                lines = sum(1 for line in handle if line.strip())
-            other = lines - sum(len(calls) for calls in found.values())
-            if other:
-                notes.append(f"the {leg}'s record has {other} lines that are not a call to a function of this batch; they are not compared")
+    notes.append("calls " + counts)
     for symbol in entries:
         row = rows[symbol]
         if original is None or model is None:
@@ -356,8 +372,12 @@ def lockstep(work, runs):
             row["lockstep"] = "not exercised: the original was never called"
         elif not (finished["original"] and finished["model"]):
             row["lockstep"] = "a run did not finish"
+        elif not whole:
+            row["lockstep"] = "NOT DECIDED: compared %d of %d recorded calls (%d of %d in the model's run)" % (
+                original_recorded - original_unread, original_recorded, model_recorded - model_unread, model_recorded)
         elif ours == theirs:
             row["lockstep"] = "%d calls agree (%d distinct)" % (len(ours), len(set(ours)))
+            row["calls_recorded"], row["calls_compared"] = original_recorded, original_recorded - original_unread
         else:
             at = next((i for i, (x, y) in enumerate(zip(ours, theirs)) if x != y), min(len(ours), len(theirs)))
             row["lockstep"] = "DIFFERS at call %d of %d (the model's module made %d)" % (at, len(ours), len(theirs))
@@ -389,17 +409,18 @@ def lockstep(work, runs):
         with open(os.path.join(work, "rows", "row-" + symbol + ".json"), "w", encoding="utf-8") as handle:
             json.dump(row, handle, indent=1)
     print(f"### {b['name']}: the model's module beside the original's" + NL)
-    print("| Function | Lockstep: recorded calls of the out-of-line original against the model's | Planted defect in the kernel | Bytes of code: original, model | Instructions a call, model over original |")
-    print("|---|---|---|---|---|")
+    print("| Function | Lockstep: recorded calls of the out-of-line original against the model's | Calls recorded, compared (original's run; model's run) | Planted defect in the kernel | Bytes of code: original, model | Instructions a call, model over original |")
+    print("|---|---|---|---|---|---|")
     for symbol in entries:
         row = rows[symbol]
-        print(f"| `{symbol}` | {row['lockstep']} | {row.get('defect_in_kernel', '-')} | {row.get('original_bytes', '-')}, {row.get('model_bytes', '-')} | {row.get('cost_ratio', '-')} |")
+        both = f"{original_recorded}, {original_recorded - original_unread}; {model_recorded}, {model_recorded - model_unread}"
+        print(f"| `{symbol}` | {row['lockstep']} | {both} | {row.get('defect_in_kernel', '-')} | {row.get('original_bytes', '-')}, {row.get('model_bytes', '-')} | {row.get('cost_ratio', '-')} |")
     print()
     for note in notes:
         print("- " + note[0].upper() + note[1:] + ".")
     print("- Agreement is on the calls this exercise made. It is a test, not a proof.")
     bad = [s for s in entries if not rows[s]["lockstep"].endswith("distinct)") and not rows[s]["lockstep"].startswith("not exercised")]
-    if bad or not twice:
+    if bad or not twice or not whole:
         sys.exit(1)
 
 
@@ -411,18 +432,64 @@ def too_slow(signum, frame):
     raise TimeoutError()
 
 
+def files_asked():
+    """The whole-file batch: LIFT_FILES names a text of `PATH FUNCTIONS` lines (the count is the
+    census's, for the table). Unset: every file, as before."""
+    path = os.environ.get("LIFT_FILES")
+    if not path:
+        return None
+    asked = {}
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            words = line.split("#")[0].split()
+            if words:
+                asked[os.path.normpath(words[0]).replace(chr(92), "/")] = int(words[1]) if len(words) > 1 else None
+    return asked
+
+
+def placed(module, tree):
+    """The file each function of this module is written in, from the line tables the compiler
+    keeps: a function from a header is placed in the header, not in the source that includes it."""
+    files, programs, out = {}, {}, {}
+    for line in module.lines:
+        if not line.startswith("!"):
+            continue
+        found = re.match(r'^!(\d+) = (?:distinct )?!DIFile\(filename: "([^"]*)", directory: "([^"]*)"', line)
+        if found:
+            files[found.group(1)] = (found.group(2), found.group(3))
+            continue
+        found = re.match(r"^!(\d+) = distinct !DISubprogram\((.*)$", line)
+        if found:
+            file = re.search(r"\bfile: !(\d+)", found.group(2))
+            if file:
+                programs[found.group(1)] = file.group(1)
+    root = os.path.abspath(tree)
+    for name, at in module.defined().items():
+        mark = re.search(r"!dbg !(\d+)", module.lines[at])
+        if not mark or programs.get(mark.group(1)) not in files:
+            continue
+        filename, directory = files[programs[mark.group(1)]]
+        full = filename if os.path.isabs(filename) else os.path.join(directory or root, filename)
+        out[name] = os.path.relpath(os.path.normpath(full), root).replace(chr(92), "/")
+    return out
+
+
 def survey_file(job):
     """One object's saved command, run again for intermediate code; every function it defines
     is judged. Nothing is written: the code lives in this process and goes with it."""
     import signal
-    tree, source, where, command = job
+    tree, source, where, command, keep = job
     done = subprocess.run(as_text_command(command), shell=True, cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if done.returncode != 0:
         return [{"symbol": "-", "key": None, "lift": "refused", "causes": {"source-did-not-compile": 1}, "source": source, "where": where}]
     module = lift.Module(done.stdout.decode(errors="replace"))
     rows = []
+    asked = files_asked()
+    place = placed(module, tree) if asked is not None else {}
     signal.signal(signal.SIGALRM, too_slow)
     for name in module.defined():
+        if asked is not None and place.get(name, source.replace(chr(92), "/")) not in asked:
+            continue
         signal.alarm(30)
         try:
             row = lift.judge(module, name)
@@ -435,6 +502,20 @@ def survey_file(job):
         finally:
             signal.alarm(0)
         row["source"], row["where"] = source, where
+        row["place"] = place.get(name, source.replace(chr(92), "/"))
+        if keep and row["lift"] == "lifted":
+            # Written for the lane, inside the job: the model's parts, the entry, the original alone.
+            # Named by the body's address: the same code under two names is written once.
+            row["folder"] = row["body"].split(":")[1][:24]
+            try:
+                if not os.path.exists(os.path.join(keep, row["folder"], "row.json")):
+                    lift.lift_in(module, name, os.path.join(keep, row["folder"] + ".part-%d" % os.getpid()))
+                    try:
+                        os.rename(os.path.join(keep, row["folder"] + ".part-%d" % os.getpid()), os.path.join(keep, row["folder"]))
+                    except OSError:
+                        pass  # another worker wrote the same body first
+            except Exception as why:
+                row["lift"], row["causes"] = "refused", {"lifter:" + type(why).__name__: 1}
         rows.append(row)
     return rows
 
@@ -472,7 +553,7 @@ def survey_sources(tree):
     for obj, (source, command) in sorted(found.items()):
         where = "module" if obj in in_module else "vmlinux" if obj in built_in else None
         if where:
-            jobs[source] = (tree, source, where, command)
+            jobs[source] = (tree, source, where, command, None)
     return list(jobs.values())
 
 
@@ -483,12 +564,12 @@ def family(cause):
     return ":".join(head[:2]) if head[0] in ("instruction", "pointer", "pointer-read", "pointer-write", "lifter") else head[0]
 
 
-def survey(tree, out):
+def survey(tree, out, keep=None):
     """Every C function compiled into this kernel, through the lifter alone. How many lift, and
     what stops the rest, by how many it stops. Lifting is a translation; nothing here is checked
     or run, and the survey says so."""
     import multiprocessing
-    jobs = survey_sources(tree)
+    jobs = [job[:4] + (keep,) for job in survey_sources(tree)]
     seen, rows, sources = set(), [], len(jobs)
     if not jobs:
         sys.exit("the survey found no source to read: that is a fault of the survey, not a count")
@@ -509,6 +590,7 @@ def survey(tree, out):
             handle.write(TAB.join([str(row["key"] or "-"), row["symbol"], row["source"], row["where"], row["lift"], causes,
                                    str(row.get("definitions", "-")), str(row.get("memory", "-"))]) + NL)
     lifted = [r for r in rows if r["lift"] == "lifted"]
+    empty = [r for r in rows if r["lift"] == "empty"]
     stops, alone = {}, {}
     for row in rows:
         families = sorted({family(c) for c in row["causes"]})
@@ -522,7 +604,10 @@ def survey(tree, out):
     print("### The lifter over every compiled C function of the kernel" + NL)
     print(f"{sources} sources compiled again for intermediate code; {len(rows)} functions; "
           f"**{len(lifted)} lift** ({sum(1 for r in lifted if r.get('memory'))} of them read or write through an argument); "
-          f"{len(rows) - len(lifted)} refused." + NL)
+          f"{len(empty)} are empty (they return nothing and write nothing: a class of their own, not lines from a model); "
+          f"{len(rows) - len(lifted) - len(empty)} refused." + NL)
+    print(f"Counted by the code itself, the name set aside: the {len(lifted)} that lift are {len({r.get('body') for r in lifted})} distinct bodies, "
+          f"the {len(empty)} empty ones are {len({r.get('body') for r in empty})}." + NL)
     for where in ("vmlinux", "module"):
         part = [r for r in rows if r["where"] == where]
         print(f"- In {where if where == 'vmlinux' else 'the modules built'}: {len(part)} functions, {sum(1 for r in part if r['lift'] == 'lifted')} lift.")
@@ -540,6 +625,186 @@ def survey(tree, out):
     print("- Lifted here means translated to a model. None of these was checked by LexLean, run beside its original, or run in the kernel by this survey.")
     print("- The code read is the shipped, optimised form, the census's: a function the compiler folded into its callers has no record.")
     print("- A function is counted under every cause it has; the second column is those with one cause only.")
+    return rows
+
+
+def tested(tree, out, size, limit, shard=0, of=1):
+    """Step one of the large run: everything that lifts, through LexLean's check and projection
+    in bundles, then beside its compiled original on the host, with a planted defect. No kernel
+    is run here; lockstep stays "not run" and no line is counted as covered."""
+    work = os.path.join(out, "work")
+    rows = survey(tree, out, keep=work)
+    taken = [r for r in rows if r["lift"] == "lifted" and r.get("folder")]
+    # vmlinux first, then modules; a fixed order so a limit cuts the same functions each time.
+    taken.sort(key=lambda r: (r["where"] != "vmlinux", r["source"], r["symbol"]))
+    if limit:
+        taken = taken[:limit]
+    # One model a body: functions that are the same code under other names share its row.
+    by_folder = {}
+    for r in taken:
+        r.update({"checked": "not run", "differential": "not run", "defect": "not run", "lockstep": "not run"})
+        by_folder.setdefault(r["folder"], dict(r))
+    order = list(by_folder)
+    if of > 1:
+        # One runner of several: every body goes to exactly one of them, by its place in the fixed order.
+        order = [folder for at, folder in enumerate(order) if at % of == shard]
+        mine = set(order)
+        taken = [r for r in taken if r["folder"] in mine]
+        by_folder = {folder: by_folder[folder] for folder in order}
+    # Rows kept from earlier runs, by the address of the lifted model's text: a body whose model
+    # already has a settled row is not run again. A kept row holds verdicts and counts, no text.
+    kept_at = os.path.join(out, "rows")
+    os.makedirs(kept_at, exist_ok=True)
+    KEPT = ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "seconds")
+
+    def address(folder):
+        """What a verdict depends on, besides the tools: the model's text, the program that runs
+        it beside the original (with its entry), and the original alone. A change to the lifter
+        that leaves these the same leaves the verdict standing."""
+        digest = hashlib.sha256()
+        for part in ("parts.json", "differ.rs", "original.ll"):
+            path = os.path.join(work, folder, part)
+            if os.path.isfile(path):
+                with open(path, "rb") as handle:
+                    digest.update(part.encode() + b"\0" + hashlib.sha256(handle.read()).digest())
+        return digest.hexdigest()
+
+    todo, reused = [], 0
+    for folder in order:
+        path = os.path.join(kept_at, address(folder) + ".json")
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as handle:
+                by_folder[folder].update({k: v for k, v in json.load(handle).items() if k in KEPT})
+            reused += 1
+        else:
+            todo.append(folder)
+    # A project at a time, its rows kept as soon as it is done: a run that is stopped loses only
+    # the project in flight. No new project is started once the time allowed is nearly spent.
+    began, allowed, unreached = time.time(), float(os.environ.get("LIFT_SECONDS") or 0), 0
+    for start in range(0, len(todo), size):
+        group = todo[start:start + size]
+        if allowed and time.time() - began > allowed:
+            unreached += len(group)
+            continue
+        # Said as it goes, to the log and not the report: which project, and how long so far.
+        print("project %d of %d begins at %d seconds; %d bodies kept from earlier runs"
+              % (start // size + 1, (len(todo) + size - 1) // size, time.time() - began, reused), file=sys.stderr, flush=True)
+        lane.through(by_folder, group, work, size, os.cpu_count() or 2)
+        for folder in group:
+            row = by_folder[folder]
+            if row.get("checked") == "kernel-checked" and re.fullmatch(r"\d+ compared, \d+ differ", row.get("differential", "")):
+                with open(os.path.join(kept_at, address(folder) + ".json"), "w", encoding="utf-8") as handle:
+                    json.dump(dict({k: row[k] for k in KEPT if k in row}, symbol=row["symbol"], source=row["source"]), handle)
+        for name in os.listdir(work):
+            if name.startswith("bundle-") and os.path.isdir(os.path.join(work, name)):
+                shutil.rmtree(os.path.join(work, name), ignore_errors=True)
+    for r in taken:
+        first = by_folder[r["folder"]]
+        for field in ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "stopped"):
+            if field in first:
+                r[field] = first[field]
+        r["model_of"] = first["symbol"] if first["symbol"] != r["symbol"] or first["source"] != r["source"] else "-"
+    checked = [r for r in taken if r["checked"] == "kernel-checked"]
+    agree = [r for r in checked if re.fullmatch(r"\d+ compared, 0 differ", r["differential"])]
+    caught = [r for r in agree if r["defect"].startswith("caught")]
+    # Which function did not pass, by name, to the log: names and verdicts, nothing of the code.
+    for r in taken:
+        if r not in agree and r["checked"] != "not run":
+            print("did not pass: %s in %s: %s; %s" % (r["symbol"], r["source"], r["checked"][:120], r["differential"][:60]), file=sys.stderr, flush=True)
+        elif r["defect"] == "not caught":
+            print("planted defect not caught: %s in %s" % (r["symbol"], r["source"]), file=sys.stderr, flush=True)
+    caught = [r for r in agree if r["defect"].startswith("caught")]
+    with open(os.path.join(out, "tested.tsv"), "w", encoding="utf-8", newline=NL) as handle:
+        handle.write(TAB.join(["key", "symbol", "source", "in", "lift", "checked", "side by side", "planted defect", "lockstep",
+                               "model words", "projected lines", "unsafe projected", "entry lines", "unsafe entry", "raw pointers", "body", "same body as"]) + NL)
+        for r in taken:
+            handle.write(TAB.join(str(r.get(f, "-")) for f in ("key", "symbol", "source", "where", "lift", "checked", "differential", "defect",
+                                                                "lockstep", "definitions", "projected_lines", "unsafe_projected",
+                                                                "entry_lines", "unsafe_entry", "raw_pointers", "body", "model_of")) + NL)
+    print(NL + "### What lifts, checked and run beside its original" + (f": part {shard + 1} of {of}" if of > 1 else "") + NL)
+    print(f"{len(taken)} functions taken ({sum(1 for r in taken if r['where'] == 'vmlinux')} in vmlinux), which are {len(order)} distinct bodies: "
+          f"one model a body, and a function that is the same code under another name shares its row. "
+          f"**{len(checked)} checked by LexLean** (`kernel-checked`); **{len(agree)} agree with the compiled original** on every input given; "
+          f"{len(caught)} of those caught the planted defect." + NL)
+    print(f"- {reused} of the {len(order)} bodies kept their row from an earlier run (same model text, same lifter, same LexLean) and were not run again."
+          + (f" **{unreached} were not reached in the time allowed and read `not run`: the next run takes them up.**" if unreached else "") + NL)
+
+    def ranked(title, values):
+        counts = {}
+        for value in values:
+            value = re.sub(r"\d+", "N", value)[:110]
+            counts[value] = counts.get(value, 0) + 1
+        if counts:
+            print("| " + title + " | Functions |")
+            print("|---|---|")
+            for value, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:25]:
+                print(f"| {value} | {count} |")
+            print()
+
+    asked = files_asked()
+    if asked is not None:
+        by_file(tree, asked, rows, taken)
+    ranked("LexLean, where it did not say `kernel-checked`", [r["checked"] for r in taken if r["checked"] != "kernel-checked"])
+    ranked("Side by side, where it did not agree", [r["differential"] for r in checked if r not in agree])
+    ranked("Planted defect, where it was not caught", [r["defect"] for r in agree if r not in caught])
+    print("- `kernel-checked` is LexLean's check of the projection. Side by side is a test on 200,000 inputs a function against its original compiled alone on the host. Neither is a proof that a model is its function.")
+    print("- No kernel ran here: lockstep is not run for any of these, and none of their lines counts as covered.")
+    print("- A planted defect not caught may be a change the function's result does not depend on; it is listed, not excused.")
+
+
+def by_file(tree, asked, rows, taken):
+    """The whole-file batch, a line a file: what this build's code holds of it, and how far each
+    function got. A file is whole when every function found in it agrees or is empty."""
+    symbols = set()
+    if os.path.isfile(os.path.join(tree, "vmlinux")):
+        listed = subprocess.run(["llvm-nm", "--defined-only", "vmlinux"], cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+        symbols = {line.split()[-1] for line in listed.splitlines() if len(line.split()) == 3}
+    done = {(r["place"], r["symbol"]): r for r in taken}
+    found = {}
+    for r in rows:
+        mark = (r["place"], r["symbol"])
+        best = done.get(mark, r)
+        if mark not in found or (found[mark]["lift"] != "lifted" and best["lift"] == "lifted"):
+            found[mark] = best
+    print("### Whole files, a line a file" + NL)
+    print("| File | Kind | Functions the census counts | Found in this build's code | Empty | Lifted | Checked by LexLean | Agree side by side | Planted defect caught "
+          "| A symbol in vmlinux | Whole | What stopped the rest |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    whole, totals = [], [0] * 8
+    for path in sorted(asked, key=lambda p: (-(asked[p] or 0), p)):
+        mine = [r for (place, _), r in sorted(found.items()) if place == path]
+        empty = [r for r in mine if r["lift"] == "empty"]
+        lifted = [r for r in mine if r["lift"] == "lifted"]
+        checked = [r for r in lifted if r.get("checked") == "kernel-checked"]
+        agree = [r for r in checked if re.fullmatch(r"\d+ compared, 0 differ", r.get("differential", ""))]
+        caught = [r for r in agree if r.get("defect", "").startswith("caught")]
+        named = [r for r in mine if r["symbol"] in symbols]
+        causes = {}
+        for r in mine:
+            if r["lift"] == "refused":
+                for cause in sorted({family(c) for c in r["causes"]}):
+                    causes[cause] = causes.get(cause, 0) + 1
+            elif r["lift"] == "lifted" and r not in agree:
+                text = re.sub(r"\d+", "N", (r.get("checked") if r not in checked else r.get("differential")) or "not run")[:60]
+                causes[text] = causes.get(text, 0) + 1
+        verdict = "nothing found" if not mine else "yes" if len(agree) + len(empty) == len(mine) else "no"
+        if verdict == "yes" and asked[path] is not None and len(mine) != asked[path]:
+            verdict = "yes, of those found"
+        if verdict.startswith("yes"):
+            whole.append(path)
+        for at, value in enumerate((asked[path] or 0, len(mine), len(empty), len(lifted), len(checked), len(agree), len(caught), len(named))):
+            totals[at] += value
+        print("| `%s` | %s | %s | %d | %d | %d | %d | %d | %d | %d of %d | %s | %s |" % (
+            path, "header" if path.endswith(".h") else "source", asked[path] if asked[path] is not None else "-", len(mine), len(empty), len(lifted),
+            len(checked), len(agree), len(caught), len(named), len(mine), verdict,
+            ", ".join("%s (%d)" % item for item in sorted(causes.items(), key=lambda item: (-item[1], item[0]))) or "-"))
+    print("| **All** | | %d | %d | %d | %d | %d | %d | %d | %d | %d files | |" % (tuple(totals) + (len(whole),)))
+    print()
+    print("- Found in this build's code: functions the compiler kept a body for in some object. One folded into every caller has no body and is not found; the census counted bodies the same way, but its count can differ where a header's function is kept in one object and not another.")
+    print("- Empty: returns nothing and writes nothing, so there is no model to check; counted apart, and it does not stop a file being whole.")
+    print("- Agree side by side: the model's projection against the function's own code compiled alone on the host, 200,000 generated inputs. A test, not a proof. No kernel ran.")
+    print("- A symbol in vmlinux: the name is in the linked kernel's symbol table. A function without one was folded into its callers there: it can be compared, not swapped.")
+    print("- Whole: every function found agrees or is empty. Whole files: " + (", ".join("`%s`" % path for path in whole) or "none") + "." + NL)
 
 
 def register(paths):
@@ -554,7 +819,79 @@ def register(paths):
         print(TAB.join(str(row.get(field, "-")) for field in FIELDS))
 
 
+def recorded(folder, wanted):
+    """The recording job's count: for each function, the calls the machine says it recorded
+    and the lines read here by position. They must be the same number, and the exercise must
+    have run to its end. `wanted` is NAME:WATCHES[:LIMIT] for each function; with LIMIT, calls whose
+    third argument (a length) is above it are counted apart: the fixed window does not hold them."""
+    places = {}
+    with open(os.path.join(folder, "symbols.tsv"), encoding="utf-8") as handle:
+        for line in handle:
+            words = line.rstrip(NL).split(TAB)
+            if len(words) >= 4:
+                places[words[0]] = words[1:]
+    print("### Recorded calls of kernel functions, in the kernel as built" + NL)
+    print("| Function | In | Address in this run | Exercise ran to its end | Calls recorded (the machine's count) | Lines read by position | Note |")
+    print("|---|---|---|---|---|---|---|")
+    bad = False
+    for item in wanted:
+        fields = item.split(":")
+        name, watches = fields[0], int(fields[1])
+        limit = int(fields[2]) if len(fields) > 2 else None
+        where, address, note = (places.get(name) or ["-", "not run", "-"])[:3]
+
+        def said(ending):
+            path = os.path.join(folder, name + ending)
+            if not os.path.isfile(path):
+                return None
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                return handle.read()
+
+        calls = said(".calls")
+        if calls is None:
+            print(f"| `{name}` | {where} | {address} | not run | - | - | {note} |")
+            bad = bad or not address.startswith("no symbol")
+            continue
+        counted = None
+        for line in (said(".trace") or "").splitlines():
+            words = line.split()
+            if len(words) == 2 and words[0] == "unit-calls":
+                counted = int(words[1])
+        ended = (said(".status") or "").strip() == "0" and (said(".ended") or "0").strip() not in ("", "0")
+        lines = read = longer = 0
+        for line in calls.split(NL):
+            line = line.rstrip(chr(13))
+            if not line:
+                continue
+            lines += 1
+            words = line.split(" ")
+            good = len(words) == 6 + (2 + watches if watches else 0) and re.fullmatch(r"[0-9a-f]+", words[0]) is not None
+            if good and watches:
+                good = words[6] == "e0" and len(words[7].split(",")) == 6 and all(">" in word for word in words[8:])
+            read += 1 if good else 0
+            if good and limit is not None and int(words[3], 16) > limit:
+                longer += 1
+        whole = counted is not None and counted == lines == read
+        bad = bad or not whole or not ended
+        full = " The probe holds 65,536 calls at most: there may have been more." if counted == 65536 else ""
+        if limit is not None:
+            full += f" {longer} of the calls have a length above {limit}, which the fixed window does not hold: {read - longer} can be compared."
+        print(f"| `{name}` | {where} | `{address}` | {'yes' if ended else 'NO'} | {counted if counted is not None else 'not said'} | {read} of {lines} | "
+              f"{note}.{'' if whole else ' COUNTS DIFFER.'}{' The workload does not reach it.' if whole and lines == 0 else ''}{full} |")
+    print(NL + "- A function with no calls was watched for the whole exercise and never entered: the workload does not reach it.")
+    print("- Each line of a `.calls` file is one call: entry address, rdi, rsi, rdx, bytes the probe read at rsi (may be empty), the value returned in rax; "
+          "then, where memory is watched, `e0`, the six argument registers, and for each watched pointer its bytes before`>`after the call.")
+    if any(item.split(":")[0] == "kobj_attr_show" for item in wanted):
+        print("- `kobj_attr_show`: the probe watches one function a run, so the call it makes through the pointer is not recorded as an event of its own. "
+              "It can be checked on the null path and on passing the callee's return through; the forwarded arguments are not checked.")
+    if bad:
+        sys.exit(1)
+
+
 def main(argv):
+    if len(argv) >= 4 and argv[1] == "recorded":
+        recorded(argv[2], argv[3:])
+        return
     if len(argv) >= 3 and argv[1] == "register":
         register(argv[2:])
     elif len(argv) == 7 and argv[1] == "batch":
@@ -567,6 +904,9 @@ def main(argv):
         for name in module.defined():
             row = lift.judge(module, name)
             print(name, row["key"], row["lift"])
+    elif len(argv) in (4, 5, 6, 8) and argv[1] == "tested":
+        tested(argv[2], argv[3], int(argv[4]) if len(argv) > 4 else 40, int(argv[5]) if len(argv) > 5 else 0,
+               int(argv[6]) if len(argv) > 6 else 0, int(argv[7]) if len(argv) > 7 else 1)
     elif len(argv) == 4 and argv[1] == "survey":
         survey(argv[2], argv[3])
     elif len(argv) == 3 and argv[1] == "names":

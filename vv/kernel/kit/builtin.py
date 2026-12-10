@@ -255,20 +255,16 @@ def split_calls(runs, top):
         kept, inner = [], 0
         with open(source, encoding="utf-8", errors="replace") as handle:
             for line in handle:
-                words = line.split()
-                if words and re.fullmatch(r"d\d+", words[-1]):
-                    if words[-1] != "d0":
+                line = line.rstrip("\r\n")
+                # The depth is the last word: kept off the line, so the kit's reader (by position) sees
+                # the line as the harness wrote it before depth was recorded.
+                found = re.search(r" d(\d+)$", line)
+                if found:
+                    if found.group(1) != "0":
                         inner += 1
                         continue
-                    words = words[:-1]
-                # The entry's number is the `eN` followed by the six registers. An argument or a
-                # result may itself read `e7` in hexadecimal, so the line is written again as
-                # result, entry, registers, watched memory, and the result is marked 0x.
-                at = next((i for i, w in enumerate(words) if re.fullmatch(r"e\d+", w) and i + 1 < len(words) and words[i + 1].count(",") == 5), None)
-                if at is not None and at >= 1:
-                    back = words[at - 1]
-                    words = [back if back == "-" else "0x" + back] + words[at:]
-                kept.append(" ".join(words) + NL)
+                    line = line[:found.start()]
+                kept.append(line + NL)
         with open(os.path.join(top, name), "w", encoding="utf-8", newline=NL) as handle:
             handle.writelines(kept)
         nested[name[:-len(".calls")]] = inner
@@ -281,7 +277,7 @@ def replayed(program, calls, shape_, entry):
     compared is the result (cut to its width) and the watched memory after."""
     lines, expect = [], []
     for words in calls:
-        at = next(i for i, w in enumerate(words) if w == "e%d" % entry)
+        at = 6
         registers = words[at + 1].split(",")
         pairs = words[at + 2:at + 2 + len(shape_["watched"])]
         lines.append(" ".join(registers) + "".join(" " + (p.split(">")[0] or "-") for p in pairs))
@@ -1025,7 +1021,8 @@ def verdict(work, runs):
         if not os.path.isfile(path):
             return []
         with open(path, encoding="utf-8", errors="replace") as handle:
-            return [line.split() for line in handle if " e%d " % entry in line + " "]
+            return [words for words in (line.rstrip("\r\n").split(" ") for line in handle)
+                    if len(words) >= 8 and words[6] == "e%d" % entry]
     for entry, symbol in enumerate(b["entries"]):
         program = os.path.join(work, "unit-out", "replay", symbol)
         row_path = os.path.join(work, "rows", "row-" + symbol + ".json")
@@ -1074,7 +1071,9 @@ def verdict(work, runs):
     read = {}
     for leg in ("baseline-1", "original", "model"):
         path = os.path.join(runs, leg + ".calls")
-        found = kernel.calls_of(path, shapes, entries)
+        found, recorded_lines, unread = kernel.calls_of(path, shapes, entries)
+        if unread:
+            failures.append(f"{leg}: {unread} of {recorded_lines} recorded lines not read as a call")
         if found is None:
             failures.append(f"{leg}: no record of calls")
             continue
