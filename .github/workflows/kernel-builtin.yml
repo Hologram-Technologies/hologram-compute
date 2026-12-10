@@ -59,7 +59,7 @@ jobs:
         run: |
           set -eu
           # A mistake in the tools or the workload costs a kernel link and a boot: find it here.
-          python3 -m py_compile vv/kernel/kit/builtin.py vv/kernel/kit/step_store.py vv/kernel/lift/kernel.py vv/kernel/lift/lane.py vv/kernel/lift/lift.py vv/kernel/translate/translate.py
+          python3 -m py_compile vv/kernel/kit/builtin.py vv/kernel/kit/step_store.py vv/kernel/kit/procwatch.py vv/kernel/lift/kernel.py vv/kernel/lift/lane.py vv/kernel/lift/lift.py vv/kernel/translate/translate.py
           sh -n vv/kernel/kit/init
           # Reuse of a certified function: one changed input (LexLean, Lean, Rust, clang's snapshot,
           # the .config, the lifter, the lane, or the model, program or original) means a re-check.
@@ -317,15 +317,18 @@ jobs:
           LANE_STEP_SECONDS: "2400"
           LANE_RUN_SECONDS: "600"
           LANE_FUNCTION_SECONDS: "2400"
-          # Bundles of 15 distinct models, 2 at once: a bundle's production build uses one processor
-          # (run 48648477993: 31 models in one bundle, 1,572 of its 1,587 s in that build).
-          LANE_BUNDLE: "15"
+          # Shards of 8 distinct models, 2 at once: a bundle's production build uses one processor
+          # (run 48648477993: 31 models in one bundle, 1,572 of its 1,587 s in that build). More at
+          # once only after one Lean process's peak memory is measured (procwatch, below).
+          LANE_BUNDLE: "8"
           LANE_BUNDLES_AT_ONCE: "2"
           ORACLE_KEY: ${{ needs.base.outputs.oracle_key }}
         run: |
           set -eu
           # The disk used, every 15 seconds, for the peak the last step reports.
           ( while :; do df -B1M --output=used . | tail -1; sleep 15; done ) > /tmp/disk.samples 2>/dev/null &
+          # Each Lean process's peak memory and lifetime, for how many shards can run at once.
+          python3 repo/vv/kernel/kit/procwatch.py watch /tmp/lean.processes 2 > /dev/null 2>&1 &
           # The shipped kernel: B's own when the batch is on B, else the oracle's.
           if [ "$ON_B" = true ]; then mkdir -p shipped && cp linux/vmlinux shipped/vmlinux && export SHIPPED_VMLINUX=shipped/vmlinux; fi
           before=$(b3sum < "$SHIPPED_VMLINUX" | cut -d' ' -f1)
@@ -377,6 +380,7 @@ jobs:
           # What this job used: the folder's disk, and the most memory its processes held at once.
           df -h . / 2>/dev/null || true
           if [ -s /tmp/disk.samples ]; then echo "peak disk used on this folder's filesystem: $(sort -n /tmp/disk.samples | tail -1) MiB"; fi
+          python3 repo/vv/kernel/kit/procwatch.py report /tmp/lean.processes || true
           du -sh "$GITHUB_WORKSPACE" 2>/dev/null || true
           for f in /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory/memory.max_usage_in_bytes; do
             [ -r "$f" ] && echo "peak memory: $(( $(cat "$f") / 1048576 )) MiB ($f)"
