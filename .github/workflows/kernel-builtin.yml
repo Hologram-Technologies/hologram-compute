@@ -324,6 +324,9 @@ jobs:
           # once only after one Lean process's peak memory is measured (procwatch, below).
           LANE_BUNDLE: "8"
           LANE_BUNDLES_AT_ONCE: "2"
+          # Each answering project's LexLean snapshot, kept beside it before its build is cleared:
+          # the translated functions are translated from it (lane.py, LANE_SNAPSHOTS).
+          LANE_SNAPSHOTS: "1"
           ORACLE_KEY: ${{ needs.base.outputs.oracle_key }}
         run: |
           set -eu
@@ -350,6 +353,9 @@ jobs:
           fi
           # Restored stores of the same layout, from GitHub's cache, when Kernel units save them there.
           if [ -d /tmp/kernel-certified/memo ]; then export CERTIFIED_STORES=/tmp/kernel-certified; fi
+          # Checked LexLean projects by κ of every file in them, in this runner's κ store; each restore
+          # is checked by LexLean's verify-artifact before use (lane.py, LANE_PROJECT_ROOTS).
+          if [ -n "${KAPPA_ROOT:-}" ] && [ -d "$KAPPA_ROOT" ]; then export LANE_PROJECT_ROOTS="$KAPPA_ROOT"; fi
           df -h . | tail -1
           python3 repo/vv/kernel/kit/builtin.py batch repo/vv/kernel/builtin/queue.toml "${{ matrix.batch }}" linux work repo/vv/kernel/lift/register.tsv
           # Content addresses of what was linked: the kernel before, and each kernel made here.
