@@ -39,6 +39,7 @@ inductive{
   constructors: [
     {name: returned, fields: [(Map UInt64 UInt8), Machine, UInt64]},
     {name: blocked, fields: []},
+    {name: unmodelled, fields: []},
     {name: fault, fields: [Why]},
     {name: trapped, fields: []}
   ]
@@ -221,6 +222,7 @@ definition{
     | Step.returned taken after object => (if (prim less_than object (17 : UInt64) : Bool) then (ctor Step.returned taken after object)
       else (ctor Step.returned (bZero taken object (prim to_nat size : Nat)) after object))
     | Step.blocked => (ctor Step.blocked)
+    | Step.unmodelled => (ctor Step.unmodelled)
     | Step.fault why => (ctor Step.fault why)
     | Step.trapped => (ctor Step.trapped)),
   axioms: [Quot.sound, propext]
@@ -260,9 +262,11 @@ definition{
       (match (load64 memory lock)
         | Option.none => (ctor Step.fault (ctor Why.outside))
         | Option.some word => (if (prim equal (bOwner word) (bCurrent machine) : Bool) then
-            (match (store64 memory lock (0 : UInt64))
-              | Option.none => (ctor Step.fault (ctor Why.outside))
-              | Option.some released => (ctor Step.returned released machine (0 : UInt64)))
+            (if (prim equal (prim bit_and word (7 : UInt64) : UInt64) (0 : UInt64) : Bool) then
+              (match (store64 memory lock (0 : UInt64))
+                | Option.none => (ctor Step.fault (ctor Why.outside))
+                | Option.some released => (ctor Step.returned released machine (0 : UInt64)))
+              else (ctor Step.unmodelled))
           else (ctor Step.fault (ctor Why.not_owner))))
     else (ctor Step.fault (ctor Why.outside)))),
   axioms: [Quot.sound, propext]
@@ -292,7 +296,10 @@ definition{
   body: (match machine
     | Machine.record live freed globals low high current =>
       (if (prim less_than current (17 : UInt64) : Bool) then false
-        else (if (prim less_than high low : Bool) then false
-          else (if (bApart live globals low high) then (bApart globals (ctor Ranges.empty) low high) else false)))),
+        else (if (prim equal (prim bit_and current (7 : UInt64) : UInt64) (0 : UInt64) : Bool) then
+          (if (prim less_than high low : Bool) then false
+            else (if (bApart live globals low high) then (bApart globals (ctor Ranges.empty) low high) else false))
+        else false))),
   axioms: [Quot.sound, propext]
 }
+
