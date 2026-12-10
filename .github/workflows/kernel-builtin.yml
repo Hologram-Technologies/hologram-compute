@@ -73,7 +73,7 @@ jobs:
               script = f"vv/kernel/builtin/{b['workload']}.script"
               words = {line.split()[0] for line in open(script) if line.strip() and not line.startswith("#")}
               assert words <= {"expect", "send", "halt", "stop", "hold", "probe"}, (script, words)
-              names = [f["symbol"] for f in b["functions"]]
+              names = [f["symbol"] for f in b.get("functions", [])]
               assert len(names) == len(set(names)), "a function is named twice in " + name
           PY
           echo "batches=$all" | tee -a "$GITHUB_OUTPUT"

@@ -78,3 +78,24 @@ functions = [
   { source = "lib/hexdump.c", symbol = "hex2bin" },
   { source = "lib/siphash.c", symbol = "siphash_2u64" },
 ]
+
+# Whole files: every function written out in each, lifted by the lane from the kernel's own
+# compiled code, the lane's checked model translated (not LexLean's projection), each
+# translation run beside the compiled original first, then all linked in one relink. The eight
+# files the kit's whole-file pass found wholly lifted on configuration B (run 48413238401).
+# A function the kernel has not as one global function, or that the lane refuses, stays C and
+# is listed with its cause.
+[[batch]]
+name = "translated-files"
+workload = "lib"
+translate = "lane"
+files = [
+  "lib/bcd.c",
+  "arch/x86/lib/cpu.c",
+  "drivers/virtio/virtio_anchor.c",
+  "kernel/static_call.c",
+  "arch/x86/kernel/ioport.c",
+  "arch/x86/kernel/apic/apic_flat_64.c",
+  "arch/x86/kernel/x86_init.c",
+  "kernel/sys_ni.c",
+]

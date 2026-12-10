@@ -47,6 +47,35 @@ def queue_of(path):
         return tomllib.load(handle).get("batch", [])
 
 
+def whole_files(b, tree):
+    """A batch that names whole files: every function written out in each, in order."""
+    found = []
+    for source in b.get("files", []):
+        with open(os.path.join(tree, source), encoding="utf-8") as handle:
+            _, heads = kernel.heads(handle.read())
+        found += [{"source": source, "symbol": symbol} for symbol, _ in sorted(heads.items(), key=lambda item: item[1][0])]
+    return found
+
+
+def lane_translated(work, symbol, defect=None):
+    """The lane's model of one function, lowered by LexLean, translated: the model's Rust that
+    stands where LexLean's projection stood beside the lane's own entry. Returns its path."""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path.insert(0, os.path.join(here, "translate"))
+    import translate
+    project = os.path.join(work, symbol, "project")
+    snapshot = os.path.join(work, symbol, "snapshot.json")
+    if not os.path.isfile(snapshot):
+        with open(snapshot, "wb") as handle:
+            handle.write(subprocess.run(["lexlean", "snapshot"], cwd=project, stdout=subprocess.PIPE, check=True).stdout)
+    with open(snapshot, encoding="utf-8") as handle:
+        text, address = translate.module(json.load(handle), "root", defect)
+    path = os.path.join(work, symbol, "translated_model.rs" if defect is None else "translated_defect.rs")
+    with open(path, "w", encoding="utf-8", newline=NL) as handle:
+        handle.write(text)
+    return path, address
+
+
 def ident(symbol):
     return "lifted_" + re.sub(r"\W", "_", symbol)
 
@@ -255,7 +284,11 @@ def batch(queue, name, tree, work, register):
     b = entries[0]
     if b.get("translated"):
         return translated(b, name, tree, work)
+    if b.get("files"):
+        b["functions"] = whole_files(b, tree)
+        print("whole files: " + ", ".join(b["files"]) + "; %d functions written out in them" % len(b["functions"]), flush=True)
     functions = [(f["source"], f["symbol"]) for f in b["functions"]]
+    translating = b.get("translate") == "lane"
     os.makedirs(os.path.join(work, "rows"), exist_ok=True)
     os.makedirs(os.path.join(work, "unit-out"), exist_ok=True)
     # The kept tree has neither the linked kernel nor its objects: the shipped kernel is the
@@ -328,14 +361,57 @@ def batch(queue, name, tree, work, register):
         good = [(source, symbol) for source, symbol in functions
                 if rows[symbol]["lift"] == "lifted" and rows[symbol].get("checked") == "kernel-checked"
                 and re.fullmatch(r"\d+ compared, 0 differ", rows[symbol].get("differential", ""))]
+        flawed_translation = None
+        if translating and good:
+            # The third column: the lane's checked model translated, not LexLean's projection.
+            # Each translation is first run beside the compiled original on this machine, as the
+            # projection was; one that differs, or is refused, is left out with its cause.
+            import translate
+            kept = []
+            for source, symbol in good:
+                row = rows[symbol]
+                try:
+                    path, address = lane_translated(work, symbol)
+                except (translate.Refused, subprocess.CalledProcessError) as why:
+                    row["translated"] = "refused: " + str(why)[:160]
+                    print(f"{symbol}: translation {row['translated']}", flush=True)
+                    continue
+                counted, problem = lane.side_by_side(os.path.join(work, symbol), path, "differ-translated", [])
+                row["model_id"] = address
+                row["translated_differential"] = problem or "%d compared, %d differ" % counted
+                print(f"{symbol}: translated {address[:23]}, beside the original: {row['translated_differential']}", flush=True)
+                if problem or counted[1] or not counted[0]:
+                    continue
+                row["form"] = TRANSLATED_FORM
+                kept.append((source, symbol))
+                if flawed_translation is None:
+                    # A planted defect in the translator that this function's answers show.
+                    for defect in translate.DEFECTS:
+                        try:
+                            changed, _ = lane_translated(work, symbol, defect)
+                        except translate.Refused:
+                            continue
+                        counted, problem = lane.side_by_side(os.path.join(work, symbol), changed, "differ-defect-translated", [])
+                        if not problem and counted[1]:
+                            flawed_translation = (symbol, defect, changed)
+                            row["defect"] = "caught beside the original: %d of %d differ (%s)" % (counted[1], counted[0], defect)
+                            print(f"{symbol}: planted translator defect {defect}: {row['defect']}", flush=True)
+                            break
+            good = kept
         if good:
             objects = {}
             for _, symbol in good:
                 out = os.path.join(work, symbol)
-                objects[symbol] = kernel.kernel_object(out, os.path.join(out, "lifted_model.rs"), "model", symbol)
+                model_rs = os.path.join(out, "translated_model.rs" if translating else "lifted_model.rs")
+                objects[symbol] = kernel.kernel_object(out, model_rs, "model", symbol)
                 rows[symbol]["model_bytes"], rows[symbol]["model_data_bytes"] = kernel.text_bytes(objects[symbol])
                 shapes[symbol] = shape(modules[rows[symbol]["source"]], symbol)
-            flawed = next((s for _, s in good if os.path.isfile(os.path.join(work, s, "defect_model.rs"))), None)
+            if translating:
+                flawed = flawed_translation[0] if flawed_translation else None
+                if flawed:
+                    shutil.copy(flawed_translation[2], os.path.join(work, flawed, "defect_model.rs"))
+            else:
+                flawed = next((s for _, s in good if os.path.isfile(os.path.join(work, s, "defect_model.rs"))), None)
 
             built_other = {}
 
@@ -419,7 +495,8 @@ def batch(queue, name, tree, work, register):
                  "entries": entries, "defect": built.get("defect"), "watches": watches,
                  "shapes": {symbol: shapes[symbol] for symbol in entries}, "workload": b["workload"],
                  "build_warnings": built.get("build_warnings", 0), "asked": len(functions),
-                 "changed": built.get("changed", [])}
+                 "changed": built.get("changed", []), "translated": translating,
+                 "files": b.get("files", []), "planted": flawed_translation[1] if flawed_translation else None}
     with open(os.path.join(work, "batch.json"), "w", encoding="utf-8") as handle:
         json.dump(described, handle, indent=1)
     for symbol, row in rows.items():
@@ -458,9 +535,11 @@ def verdict(work, runs):
         b = json.load(handle)
     if b.get("translated"):
         print(f"### {b['name']}: {len(b['entries'])} functions built into the kernel, translated from the checked model, tested against the original kernel" + NL)
-        print("Each function's Rust was translated from a hand-written LexLean model that the released LexLean checked. "
-              "It is a translation and a test: nothing here is projected, certified, verified or built by LexLean, and the model was "
-              "written from the function's described behaviour, not proved equal to it. The kernel itself (vmlinux) was linked again "
+        print(("Each function's Rust was translated from a LexLean model lifted by machine from the kernel's own compiled code "
+               "and checked by the released LexLean; the lifted model, its Rust and the kernels stay inside the run. "
+               if b.get("files") else "Each function's Rust was translated from a hand-written LexLean model that the released LexLean checked. ") +
+              "It is a translation and a test: nothing here is projected, certified, verified or built by LexLean, and the model "
+              "matches the function by test, not proof. The kernel itself (vmlinux) was linked again "
               "with the translated object in place of the originals. The modules, the root and the first program are the oracle's own, unchanged. "
               f"The planted defect is in the translator (`{b.get('planted')}`), not in the model." + NL)
     else:
@@ -545,7 +624,7 @@ def verdict(work, runs):
     for symbol in entries if b.get("translated") else []:
         with open(os.path.join(work, "rows", "row-" + symbol + ".json"), encoding="utf-8") as handle:
             row = json.load(handle)
-        print(f"- `{symbol}`: model `{row['model']}` ({row['model_id'][:23]}), {row.get('lockstep')}"
+        print(f"- `{symbol}`: model `{row.get('model', 'root')}` ({row.get('model_id', '-')[:23]}), {row.get('lockstep')}"
               + (f"; planted defect {row.get('defect_in_kernel')}" if symbol == b.get("defect") else "") + ".")
     print(f"- Of the {len(entries)} functions linked from their models: {len(agreed)} were called and agree on every call "
           f"({compared} calls compared, 0 differ); {len(idle)} were never called by this exercise, so nothing is shown of them"
