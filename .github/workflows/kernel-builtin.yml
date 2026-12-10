@@ -308,6 +308,10 @@ jobs:
           LANE_STEP_SECONDS: "2400"
           LANE_RUN_SECONDS: "600"
           LANE_FUNCTION_SECONDS: "2400"
+          # Bundles of 15 distinct models, 2 at once: a bundle's production build uses one processor
+          # (run 48648477993: 31 models in one bundle, 1,572 of its 1,587 s in that build).
+          LANE_BUNDLE: "15"
+          LANE_BUNDLES_AT_ONCE: "2"
           ORACLE_KEY: ${{ needs.base.outputs.oracle_key }}
         run: |
           set -eu

@@ -355,33 +355,8 @@ def lane_part(waiting, modules, work, known, take, full, rows):
             return row, "same model as " + first
         return None, None
 
-    for at in range(0, len(distinct), size):
-        group = distinct[at:at + size]
-        if full >= take:
-            for source, symbol, _ in distinct[at:]:
-                for name in [symbol] + copies.get(symbol, []):
-                    # The batch has as many functions as it asked for: the rest are not put through.
-                    rows[name] = {"symbol": name, "key": None, "lift": "not tried", "causes": {"the-batch-is-full": 1},
-                                  "source": by_symbol[name][0], "module": "vmlinux", "form": FORM}
-            break
-        began = time.time()
-        for name in os.listdir(work):
-            if name.startswith("bundle-0"):  # through names each call's bundle bundle-0
-                (shutil.rmtree if os.path.isdir(os.path.join(work, name)) else os.remove)(os.path.join(work, name))
-        lifted, spent_before = [w[1] for w in group], dict(lane.SPENT)
-        # The bundle, its halves and its side-by-side tests under one 40-minute limit.
-        _deadline.until = time.time() + FUNCTION_SECONDS
-        try:
-            lane.through({s: lane_rows[s] for s in lifted}, lifted, work, size, width)
-        except Exception as problem:  # a bundle that breaks sends its functions one by one
-            print(f"bundle at {at}: stopped ({problem!r:.200}); its functions one by one", flush=True)
-            for symbol in lifted:
-                lane_rows[symbol]["checked"] = "timed out: the bundle stopped"
-        finally:
-            _deadline.until = None
-        spent = {step: round(lane.SPENT.get(step, 0) - spent_before.get(step, 0)) for step in lane.SPENT}
-        print(f"bundle at {at}: {len(group)} distinct models, {time.time() - began:.0f} s, "
-              f"{(time.time() - began) / max(1, len(group)):.0f} s a model; LexLean seconds by step: {spent}", flush=True)
+    def after_bundle(at, group):
+        """A bundle's functions settled: those over its limit one by one, then its repeats."""
         again = [w for w in group if str(lane_rows[w[1]].get("checked", "")).startswith("timed out")]
         for w in group:
             if w not in again:
@@ -407,6 +382,55 @@ def lane_part(waiting, modules, work, known, take, full, rows):
             kstore.COUNTS.setdefault("same-model", [0, 0])
             kstore.COUNTS["same-model"][0] += hits
             kstore.COUNTS["same-model"][1] += len(pairs) - hits
+
+    # Bundles run AT_ONCE at a time: LexLean's production build of one bundle uses one processor.
+    # Each runs in a folder of its own (lane.through names its bundle bundle-0), whose entries
+    # link to the functions' own folders, so every result lands where it does for one bundle.
+    at_once = max(1, int(os.environ.get("LANE_BUNDLES_AT_ONCE") or 1))
+
+    def one_bundle(at, group):
+        began = time.time()
+        place = os.path.join(work, "bundles-%d" % at)
+        if os.path.isdir(place):
+            shutil.rmtree(place)
+        os.makedirs(place)
+        lifted = [w[1] for w in group]
+        for symbol in lifted:
+            os.symlink(os.path.join(os.path.abspath(work), symbol), os.path.join(place, symbol))
+        spent_before = dict(lane.SPENT)
+        # The bundle, its halves and its side-by-side tests under one 40-minute limit.
+        _deadline.until = time.time() + FUNCTION_SECONDS
+        try:
+            lane.through({s: lane_rows[s] for s in lifted}, lifted, place, size, width)
+        except Exception as problem:  # a bundle that breaks sends its functions one by one
+            print(f"bundle at {at}: stopped ({problem!r:.200}); its functions one by one", flush=True)
+            for symbol in lifted:
+                lane_rows[symbol]["checked"] = "timed out: the bundle stopped"
+        finally:
+            _deadline.until = None
+        spent = {step: round(lane.SPENT.get(step, 0) - spent_before.get(step, 0)) for step in lane.SPENT}
+        alone = "" if at_once == 1 else f" ({at_once} bundles at once: the steps' seconds are shared among them)"
+        print(f"bundle at {at}: {len(group)} distinct models, {time.time() - began:.0f} s, "
+              f"{(time.time() - began) / max(1, len(group)):.0f} s a model; LexLean seconds by step: {spent}{alone}", flush=True)
+
+    groups = [(at, distinct[at:at + size]) for at in range(0, len(distinct), size)]
+    for wave in range(0, len(groups), at_once):
+        if full >= take:
+            for source, symbol, _ in distinct[groups[wave][0]:]:
+                for name in [symbol] + copies.get(symbol, []):
+                    # The batch has as many functions as it asked for: the rest are not put through.
+                    rows[name] = {"symbol": name, "key": None, "lift": "not tried", "causes": {"the-batch-is-full": 1},
+                                  "source": by_symbol[name][0], "module": "vmlinux", "form": FORM}
+            break
+        began = time.time()
+        with ThreadPoolExecutor(max_workers=at_once) as pool:
+            list(pool.map(lambda pair: one_bundle(*pair), groups[wave:wave + at_once]))
+        if at_once > 1:
+            n = sum(len(g) for _, g in groups[wave:wave + at_once])
+            print(f"bundles {wave + 1} to {min(len(groups), wave + at_once)} at once: {n} distinct models, "
+                  f"{time.time() - began:.0f} s, {(time.time() - began) / max(1, n):.0f} s a model", flush=True)
+        for at, group in groups[wave:wave + at_once]:
+            after_bundle(at, group)  # settle_row counts what passed into full
     return full
 
 
