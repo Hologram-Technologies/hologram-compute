@@ -143,7 +143,10 @@ def reused(module, symbol, out, known):
         return None
     with open(path, encoding="utf-8") as handle:
         earlier = json.load(handle)
-    if earlier.get("checked") != "kernel-checked" or not re.fullmatch(r"\d+ compared, 0 differ", str(earlier.get("differential", ""))):
+    # Certified: kernel-checked, every compared call alike, and a planted defect caught. A row with
+    # no defect planted ("no constant to change") is not certified and goes through the lane.
+    if (earlier.get("checked") != "kernel-checked" or not re.fullmatch(r"\d+ compared, 0 differ", str(earlier.get("differential", "")))
+            or not str(earlier.get("defect", "")).startswith("caught")):
         return None
     files = certified_files(certify_key_of(out), out)
     if not files:
@@ -151,6 +154,8 @@ def reused(module, symbol, out, known):
     with open(files["boundary"], "rb") as a_, open(os.path.join(out, "boundary.rs"), "rb") as b_:
         if a_.read() != b_.read():
             return None  # the lift here made another entry than the certified one
+    if "defect" not in files:
+        return None  # certified means a planted defect caught; without its defect it cannot be caught here
     if not recheck(out, files, row, earlier):
         return None
     row["certified_by"] = "results/kernel-rows " + address[:16]
@@ -179,6 +184,8 @@ def recheck(out, files, row, earlier):
             row["defect"] = "caught: %d of %d differ" % (flawed[1], flawed[0])
             if os.path.abspath(files["defect"]) != os.path.abspath(os.path.join(out, "defect_model.rs")):
                 shutil.copy(files["defect"], os.path.join(out, "defect_model.rs"))
+    if not row["defect"].startswith("caught"):
+        return False  # the planted defect must be caught here too
     if os.path.abspath(files["projected"]) != os.path.abspath(os.path.join(out, "lifted_model.rs")):
         shutil.copy(files["projected"], os.path.join(out, "lifted_model.rs"))
     with open(os.path.join(out, "log.txt"), "w", encoding="utf-8") as handle:
