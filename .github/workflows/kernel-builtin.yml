@@ -142,20 +142,39 @@ jobs:
       - name: LexLean by name, Lean and Rust by version
         env:
           GH_TOKEN: ${{ github.token }}
+          KEEP_TOOLS: ${{ vars.KERNEL_LOCAL_RUNNER }}
         run: |
           set -eu
-          mkdir -p /tmp/lexlean && cd /tmp/lexlean
-          gh release download "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
-          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
-          tar -xzf "$LEXLEAN_BINARIES"
-          bin=$(find . -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          # On the owner's runner the three are kept in one folder between jobs (the line is slow:
+          # about ten minutes to fetch them). Each is pinned by version, and the LexLean archive and
+          # binary by SHA-256, checked on every use; elsewhere the folder is the job's own.
+          tools=/tmp/tools; if [ -n "${KEEP_TOOLS:-}" ]; then tools=/__w/_tools; fi
+          mkdir -p "$tools/lexlean" "$tools/elan" "$tools/cargo" "$tools/rustup"
+          for d in elan cargo rustup; do rm -rf "$HOME/.$d"; ln -s "$tools/$d" "$HOME/.$d"; done
+          exec 9> "$tools/.lock"; flock 9
+          cd "$tools/lexlean"
+          if ! echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c - > /dev/null 2>&1; then
+            rm -rf ./*
+            gh release download "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+            echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          fi
+          rm -rf x && mkdir x && tar -xzf "$LEXLEAN_BINARIES" -C x
+          bin=$(find x -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
           echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
           install -m 755 "$bin" /usr/local/bin/lexlean
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
-          sh elan-init.sh -y --default-toolchain none
+          rm -rf x
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
+            sh /tmp/elan-init.sh -y --default-toolchain none
+          fi
           "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
-          curl -sSfL https://sh.rustup.rs -o rustup-init.sh
-          sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
+          if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+            curl -sSfL https://sh.rustup.rs -o /tmp/rustup-init.sh
+            sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain none
+          fi
+          "$HOME/.cargo/bin/rustup" toolchain install "$RUST_VERSION" --profile minimal --target x86_64-unknown-none
+          "$HOME/.cargo/bin/rustup" default "$RUST_VERSION"
+          exec 9>&-
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: The kernel track's κ store, where the runner keeps one
@@ -271,7 +290,7 @@ jobs:
       - name: The first program's shell, from Debian's snapshot
         run: |
           set -eu
-          docker run --rm -v "$PWD/busybox:/out" -e DEBIAN_SNAPSHOT debian:trixie-slim sh -euc '
+          docker run --rm -v "$PWD/busybox:/out" -e DEBIAN_SNAPSHOT debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 sh -euc '
             rm -f /etc/apt/sources.list.d/*
             echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
             apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update -q
