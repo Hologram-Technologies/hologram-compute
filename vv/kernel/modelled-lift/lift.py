@@ -1260,6 +1260,12 @@ class Function:
             "arguments": len(self.arguments),
             "pointers": [at for at, (_, kind) in enumerate(self.arguments) if self.layout.resolve(kind)[0] == "ptr"],
             "returns": 0 if self.returns[0] == "void" else self.width(self.returns),
+            # for a reader that turns the model into code: the true width of each argument (64
+            # for a pointer), whether this function itself calls through a pointer, and which
+            # of the prelude's helpers its text names
+            "widths": [64 if self.layout.resolve(kind)[0] == "ptr" else self.width(kind) for _, kind in self.arguments],
+            "indirect": any("(kCall " in definition for definition in definitions),
+            "helpers": sorted(set(re.findall(r"\((k[A-Z]\w*) ", NL.join(definitions)))),
             "blocks": len(self.reach),
             "loops": loops,
             "notes": sorted(self.notes),
