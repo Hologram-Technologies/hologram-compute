@@ -88,3 +88,62 @@ def settle(key, outputs_from):
     if all(outputs.values()):
         _run("memo", ROOT, key, *("%s=%s" % pair for pair in sorted(outputs.items())))
     return outputs
+
+
+# ---------------------------------------------------------------------------------------------
+# Reusing a function Kernel units certified. The verdict comes only from their CI row; the store
+# gives back the files. The key covers everything that could change the verdict: the function's
+# IR as cut, the kernel's .config, and the lifter, LexLean, Lean, Rust and translation rules, each
+# by version or κ. Any difference is a miss, and the function goes through the whole lane again.
+
+CERTIFY_VERSIONS = ("lift", "lexlean", "lean", "rust", "rules")
+
+
+def certify_key(ir, config, versions):
+    """The "certify" step key. ir and config are κs; versions maps each CERTIFY_VERSIONS name to
+    its version or κ. A missing name is an error, never a silent wildcard."""
+    missing = [name for name in CERTIFY_VERSIONS if not versions.get(name)]
+    if missing:
+        raise ValueError("certify key without " + ", ".join(missing))
+    tool = ";".join("%s@%s" % (name, versions[name]) for name in CERTIFY_VERSIONS)
+    return step_key("certify", {"config": config, "ir": ir}, tool)
+
+
+def reuse(row, key, outputs_to):
+    """True only when the CI row names this very key and the store gives back every file by κ."""
+    return bool(row) and row.get("certify_key") == key and recall(key, outputs_to)
+
+
+def planted():
+    """The planted test: one changed input must turn a reuse into a re-check, for every input."""
+    base = {"lift": "1" * 40, "lexlean": "0.4.6", "lean": "v4.32.2", "rust": "1.97.1", "rules": "blake3:" + "2" * 64}
+    ir, config = "blake3:" + "3" * 64, "blake3:" + "4" * 64
+    first = certify_key(ir, config, base)
+    assert first == certify_key(ir, config, dict(base)), "the key is not stable"
+    changed = [("ir", certify_key("blake3:" + "5" * 64, config, base)),
+               ("config", certify_key(ir, "blake3:" + "5" * 64, base))]
+    for name in CERTIFY_VERSIONS:
+        changed.append((name, certify_key(ir, config, dict(base, **{name: base[name] + "x"}))))
+    # A stand-in store that gives back every file, so only the key decides.
+    global recall
+    real, recall = recall, (lambda key, outputs_to: True)
+    try:
+        row = {"certify_key": first}
+        assert reuse(row, first, {}), "the unchanged key was not reused"
+        for name, key in changed:
+            assert key != first, "changing %s did not change the key" % name
+            assert not reuse(row, key, {}), "changing %s still reused" % name
+    finally:
+        recall = real
+    try:
+        certify_key(ir, config, dict(base, rust=""))
+        raise AssertionError("a key was made without the Rust version")
+    except ValueError:
+        pass
+    print("planted: each of %d inputs changed turns reuse into a re-check" % len(changed))
+
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:] == ["planted"]:
+        planted()

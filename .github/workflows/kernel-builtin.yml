@@ -59,8 +59,12 @@ jobs:
         run: |
           set -eu
           # A mistake in the tools or the workload costs a kernel link and a boot: find it here.
-          python3 -m py_compile vv/kernel/kit/builtin.py vv/kernel/lift/kernel.py vv/kernel/lift/lane.py vv/kernel/lift/lift.py vv/kernel/translate/translate.py
+          python3 -m py_compile vv/kernel/kit/builtin.py vv/kernel/kit/step_store.py vv/kernel/lift/kernel.py vv/kernel/lift/lane.py vv/kernel/lift/lift.py vv/kernel/translate/translate.py
           sh -n vv/kernel/kit/init
+          # Reuse of a certified function: one changed input (the IR, the config, the lifter,
+          # LexLean, Lean, Rust or the translation rules) must turn reuse into a re-check.
+          command -v b3sum > /dev/null || sudo apt-get install -y -q b3sum > /dev/null
+          python3 vv/kernel/kit/step_store.py planted
           all=$(python3 vv/kernel/kit/builtin.py names vv/kernel/builtin/queue.toml)
           if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps(os.environ["ASKED"].split()))'); fi
           # A push runs the queue's last batch alone: one kernel link and one set of boots at a time.
