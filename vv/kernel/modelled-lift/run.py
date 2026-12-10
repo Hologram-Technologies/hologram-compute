@@ -705,6 +705,60 @@ def survey():
         for cause_, (n_c, size_c, alone_c, alone_size_c) in sorted(by_cause.items(), key=lambda item: -item[1][0]):
             handle.write(TAB.join([cause_, str(n_c), str(size_c), str(alone_c), str(alone_size_c)]) + NL)
 
+    # which functions hold the most back: a body waits on every refused function it reaches (and
+    # every callee with no C body, by name). Chosen greedily, each pick the function that alone
+    # holds back the most bodies once the earlier picks are given (written by hand, say).
+    waits = {mark_: ({mark_} if own_of[mark_] else set()) | {("no body", n) for n, c in zip(
+        (lifted_record[mark_]["calls"] and [s for s, _ in lifted_record[mark_]["calls"]]) if mark_ in lifted_record else [n for n in fact_of[mark_].get("wants", []) if n not in INTRINSIC_NAMES],
+        edges[mark_]) if c == NO_BODY} for mark_ in fact_of}
+    changed = True
+    while changed:
+        changed = False
+        for mark_ in fact_of:
+            before = len(waits[mark_])
+            for callee in edges[mark_]:
+                if callee != NO_BODY:
+                    waits[mark_] |= waits[callee]
+            changed |= len(waits[mark_]) != before
+    remaining = {m: set(waits[m]) for m in bodies_c if waits[m]}
+    lifted_now = sum(1 for m in bodies_c if not waits[m])
+
+    def label(item):
+        if isinstance(item, tuple) and item and item[0] == "no body":
+            return f"`{item[1]}` (no C body)"
+        return f"`{fact_of[item]['name']}` ({next(iter(own_of[item]))})"
+
+    out.append("| Pick | Function given | Bodies it alone then holds back | Bodies lifting after it |" + NL + "|---|---|---|---|")
+    for pick in range(1, 41):
+        sole = {}
+        for m, items in remaining.items():
+            if len(items) == 1:
+                item = next(iter(items))
+                sole[item] = sole.get(item, 0) + 1
+        if not sole:
+            # no body waits on one function alone: take the one the most remaining bodies reach
+            for items in remaining.values():
+                for item in items:
+                    sole[item] = sole.get(item, 0) - 1
+            if not sole:
+                break
+        best = max(sole, key=lambda item: (abs(sole[item]) if all(v < 0 for v in sole.values()) else sole[item], str(item)))
+        for m in list(remaining):
+            remaining[m].discard(best)
+            if not remaining[m]:
+                del remaining[m]
+                lifted_now += 1
+        out.append(f"| {pick} | {label(best)} | {sole[best]:,} | {lifted_now:,} |" if sole[best] > 0 else f"| {pick} | {label(best)} | none alone; reached by {-sole[best]:,} | {lifted_now:,} |")
+    reach = {}
+    for m in bodies_c:
+        for item in waits[m]:
+            reach[item] = reach.get(item, 0) + 1
+    out.append("")
+    out.append("| Function | Bodies that reach it (blocked by it, maybe among others) |" + NL + "|---|---|")
+    for item, count in sorted(reach.items(), key=lambda pair: (-pair[1], str(pair[0])))[:30]:
+        out.append(f"| {label(item)} | {count:,} |")
+    out.append("")
+
     # bodies seen more than once: the census key is a hash of a function's normalised body, so
     # two functions with one key are one body under two names; with callees, one closure
     def twins(marks, closed=False):
