@@ -156,6 +156,8 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: The kernel track's κ store, where the runner keeps one
+        # The store only saves time: if it cannot be set up, every step runs.
+        continue-on-error: true
         run: sh repo/vv/kernel/lift/kappa.sh setup repo
       - name: Each function through the lane, and the kernel linked with the lifted objects
         env:
