@@ -93,6 +93,11 @@ jobs:
           nproc; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; df -h . | tail -1
       - uses: actions/checkout@v6
       - run: sh vv/kernel/lift/steps.sh
+      # A container job runs as root; on the owner's machine the job folder outlives the job, and
+      # files left owned by root stop the next job's checkout. Give them back to the folder's owner.
+      - name: The job folder back to its owner
+        if: always()
+        run: chown -R "$(stat -c %u:%g /__w)" /__w
 
   functions:
     name: The lane on its own test functions
