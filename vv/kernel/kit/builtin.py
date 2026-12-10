@@ -624,7 +624,7 @@ def verdict(work, runs):
     for symbol in entries if b.get("translated") else []:
         with open(os.path.join(work, "rows", "row-" + symbol + ".json"), encoding="utf-8") as handle:
             row = json.load(handle)
-        print(f"- `{symbol}`: model `{row.get('model', 'root')}` ({row.get('model_id', '-')[:23]}), {row.get('lockstep')}"
+        print(f"- `{symbol}`: model `{row.get('model', 'root')}` (translator's own hash {row.get('model_id', '-')[:23]}, not a LexLean declaration ID), {row.get('lockstep')}"
               + (f"; planted defect {row.get('defect_in_kernel')}" if symbol == b.get("defect") else "") + ".")
     print(f"- Of the {len(entries)} functions linked from their models: {len(agreed)} were called and agree on every call "
           f"({compared} calls compared, 0 differ); {len(idle)} were never called by this exercise, so nothing is shown of them"

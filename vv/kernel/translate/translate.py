@@ -37,6 +37,12 @@ import json
 import sys
 import threading
 
+# What every address this file computes is, said wherever one is written. LexLean 0.4.6 defines
+# a declaration ID (spec section 21.9: a blake3 label over the declaration's group, compiler,
+# language and toolchain) and publishes it only from `lexlean build`, in a file of spec
+# lexlean/declarations/2. The snapshot read here carries none, so this file computes its own.
+ID_KIND = "translator's own hash, not a LexLean declaration ID"
+
 sys.setrecursionlimit(200000)
 
 SNAPSHOT_SPEC = "lexlean/semantic-snapshot/4"
@@ -164,8 +170,8 @@ class Model:
 
     def identity(self, name, stack=()):
         """The content address of a declaration: its own lowered form with its name left out,
-        and the addresses of everything it calls. LexLean 0.4.6's snapshot carries no
-        declaration ID of its own, so this one is computed here, over the same lowered form."""
+        and the addresses of everything it calls. It is the translator's own hash, not a
+        LexLean declaration ID: LexLean 0.4.6's snapshot carries none (see ID_KIND)."""
         if name in self._ids:
             return self._ids[name]
         if name not in self.declarations:
@@ -832,7 +838,7 @@ class Translator:
             # where the model says nothing.
             body = ("match %s { Some(T_%s::C_%s(_memory, value)) => %s, Some(T_%s::C_%s) => %s, None => stop() }"
                     % (unwrap, owner, returned, value, owner, trapped, zero if self.defect == "trapped-returns-zero" else "stop()"))
-            return ("/// `%s`, from the checked model's `%s` (%s).\n#[no_mangle]\npub unsafe extern \"C\" fn %s(%s)%s {\n"
+            return ("/// `%s`, from the checked model's `%s` (translator's own hash %s, not a LexLean declaration ID).\n#[no_mangle]\npub unsafe extern \"C\" fn %s(%s)%s {\n"
                     "    let memory = Memory(());\n    let _ = &memory;\n    %s\n}" % (symbol, name, self.model.identity(name), symbol, ", ".join(parameters),
                                                                                      "" if bits == 0 else " -> u%d" % bits, body))
         if shape["kind"] == "option":
@@ -846,7 +852,7 @@ class Translator:
             returns, body = " -> " + self.rust_type(shape, name), unwrap
         else:
             refuse("entry-with-another-result", name)
-        return ("/// `%s`, from the checked model's `%s` (%s).\n#[no_mangle]\npub unsafe extern \"C\" fn %s(%s)%s {\n"
+        return ("/// `%s`, from the checked model's `%s` (translator's own hash %s, not a LexLean declaration ID).\n#[no_mangle]\npub unsafe extern \"C\" fn %s(%s)%s {\n"
                 "    let memory = Memory(());\n    let _ = &memory;\n    %s\n}" % (symbol, name, self.model.identity(name), symbol, ", ".join(parameters), returns, body))
 
     def prelude(self):
@@ -912,7 +918,7 @@ def rust(snapshot, memory_table, entries, trusted, defect=None):
         kept = (dict(translator.done), list(translator.order))
         try:
             wrappers.append(translator.entry(row))
-            report.append({"definition": row["definition"], "symbol": row["symbol"], "translated": True, "id": model.identity(row["definition"])})
+            report.append({"definition": row["definition"], "symbol": row["symbol"], "translated": True, "id": model.identity(row["definition"]), "id_kind": ID_KIND})
         except Refused as refused:
             translator.done, translator.order = kept
             cause = str(refused).split(":", 1)
@@ -948,7 +954,7 @@ def module(snapshot, root, defect=None):
              "#![allow(non_snake_case, non_camel_case_types, unused_parens, unused_braces, unused_mut, unused_variables, dead_code, unreachable_code, clippy::all)]",
              "", translator.prelude(), ""]
     parts += [translator.done[name] + "\n" for name in translator.order]
-    parts += ["/// The model's `%s` (%s)." % (root, model.identity(root)),
+    parts += ["/// The model's `%s` (translator's own hash %s, not a LexLean declaration ID)." % (root, model.identity(root)),
               "#[inline(always)]",
               "pub fn run(%s) -> %s {\n    f_%s(%s)\n}" % (parameters, translator.rust_type(declaration["result"], root), root, passed)]
     return "\n".join(parts) + "\n", model.identity(root)
@@ -968,12 +974,12 @@ def main(argv):
             return 1
         with open(argv[4], "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
-        print(json.dumps({"root": argv[3], "id": address}))
+        print(json.dumps({"root": argv[3], "id": address, "id_kind": ID_KIND}))
         return 0
     if len(argv) == 3 and argv[1] == "ids":
         with open(argv[2], encoding="utf-8") as handle:
             model = Model(json.load(handle))
-        print(json.dumps({"compiler_semantics_id": model.compiler,
+        print(json.dumps({"id_kind": ID_KIND, "compiler_semantics_id": model.compiler,
                           "definitions": {name: model.identity(name) for name, d in model.declarations.items() if d["kind"] == "definition"}}, indent=1))
         return 0
     if len(argv) >= 6 and argv[1] == "rust":
