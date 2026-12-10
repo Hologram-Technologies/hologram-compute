@@ -686,7 +686,7 @@ def tested(tree, out, size, limit, shard=0, of=1):
             row = by_folder[folder]
             if row.get("checked") == "kernel-checked" and re.fullmatch(r"\d+ compared, \d+ differ", row.get("differential", "")):
                 with open(os.path.join(kept_at, address(folder) + ".json"), "w", encoding="utf-8") as handle:
-                    json.dump({k: row[k] for k in KEPT if k in row}, handle)
+                    json.dump(dict({k: row[k] for k in KEPT if k in row}, symbol=row["symbol"], source=row["source"]), handle)
         for name in os.listdir(work):
             if name.startswith("bundle-") and os.path.isdir(os.path.join(work, name)):
                 shutil.rmtree(os.path.join(work, name), ignore_errors=True)

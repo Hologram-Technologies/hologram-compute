@@ -536,6 +536,22 @@ jobs:
           restore-keys: |
             lift-rows-${{ env.LEXLEAN_TAG }}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/lane.py') }}-${{ inputs.shards }}-${{ matrix.shard }}-
             lift-rows-${{ env.LEXLEAN_TAG }}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/lane.py') }}-
+      # Rows settled by any earlier run, from the branch results/lane: a cache eviction costs a
+      # rebuild of the tree, never a verdict. Names, addresses and verdicts only.
+      - name: Rows already settled, from the results branch
+        run: |
+          set -eu
+          store=$(python3 repo/vv/kernel/lift/keep.py name repo/vv/kernel/lift "$LEXLEAN_TAG")
+          echo "store: $store"
+          if git -C repo fetch --depth 1 origin results/lane; then
+            if git -C repo show "FETCH_HEAD:$store" > kept.tsv; then
+              python3 repo/vv/kernel/lift/keep.py load kept.tsv tested/rows
+            else
+              echo "no rows yet for this lifter and release"
+            fi
+          else
+            echo "no results branch yet"
+          fi
       - name: Lift, LexLean in bundles, side by side
         env:
           BUNDLE: ${{ inputs.bundle }}
@@ -544,6 +560,10 @@ jobs:
           OF: ${{ inputs.shards }}
           # No new project after this many seconds: the job ends inside its limit and keeps its rows.
           LIFT_SECONDS: "17400"
+          # One LexLean step, or one side-by-side run, past these is stopped: that function gets
+          # no claim, and a project, then its halves, go on without it.
+          LANE_STEP_SECONDS: "2400"
+          LANE_RUN_SECONDS: "600"
         run: |
           set -eu
           python3 repo/vv/kernel/lift/kernel.py tested linux tested "${BUNDLE:-40}" "${LIMIT:-0}" "$SHARD" "${OF:-1}" > tested.md || status=$?
@@ -562,6 +582,59 @@ jobs:
         with:
           path: tested/rows
           key: lift-rows-${{ env.LEXLEAN_TAG }}-${{ hashFiles('repo/vv/kernel/lift/lift.py', 'repo/vv/kernel/lift/lane.py') }}-${{ inputs.shards }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # The same rows for the job that writes them to the results branch (verdicts, one day).
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rows-${{ matrix.shard }}
+          path: tested/rows
+          retention-days: 1
+          if-no-files-found: ignore
+
+  # Every part's settled rows, added to the branch results/lane, whether the parts passed, failed
+  # or were stopped. The only job here that may write to the repository, and it runs no kernel code.
+  keep:
+    name: Settled rows kept on the results branch
+    needs: [queue, tested]
+    if: ${{ always() && needs.queue.outputs.tested == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rows-*
+          path: rows
+          merge-multiple: true
+      - name: Add the rows, and push
+        run: |
+          set -eu
+          cp repo/vv/kernel/lift/keep.py /tmp/keep.py
+          store=$(python3 /tmp/keep.py name repo/vv/kernel/lift "$LEXLEAN_TAG")
+          cd repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            if git fetch --depth 1 origin results/lane; then
+              git checkout -q -B results-lane FETCH_HEAD
+            else
+              git checkout -q --orphan results-lane
+              git rm -rqf . || true
+              printf '%s\n' "Settled verdict rows of the kernel lanes, by the model's address. Tests, not proofs; no kernel code." > README.md
+              git add README.md
+            fi
+            python3 /tmp/keep.py merge "$store" ../rows "${{ github.run_id }}"
+            git add "$store"
+            if git diff --cached --quiet; then echo "nothing new"; exit 0; fi
+            git commit -q -m "rows of run ${{ github.run_id }}"
+            if git push origin HEAD:refs/heads/results/lane; then exit 0; fi
+            sleep $((attempt * 7))
+          done
+          exit 1
 
   # Whole files of the first target. Configuration B (the smallest kernel Hologram's engine could
   # boot: the kernel's tinyconfig and vv/kernel-smallest/hologram-smallest.config, read from the

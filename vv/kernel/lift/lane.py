@@ -32,14 +32,27 @@ import lift  # noqa: E402
 SPENT = {}
 
 
+TIMED_OUT = 124
+
+
 def run(argv, cwd=None, limit=3600):
+    """A command's code and what it said. One that runs past its time is stopped and says so:
+    a function that holds a step that long gets no claim, and the rest of its project goes on."""
     import time
+    if argv[0] == "lexlean":
+        limit = min(limit, int(os.environ.get("LANE_STEP_SECONDS") or limit))
+    elif argv[0].endswith("differ") or argv[0].endswith("differ-defect"):
+        limit = min(limit, int(os.environ.get("LANE_RUN_SECONDS") or limit))
     start = time.time()
-    done = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=limit)
+    try:
+        done = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=limit)
+        code, said = done.returncode, done.stdout.decode(errors="replace")
+    except subprocess.TimeoutExpired:
+        code, said = TIMED_OUT, "timed out after %d seconds: no claim" % limit
     if argv[0] == "lexlean":
         step = " ".join(word for word in argv[1:3] if not word.startswith("-") and "/" not in word and "." not in word)
         SPENT[step] = SPENT.get(step, 0.0) + time.time() - start
-    return done.returncode, done.stdout.decode(errors="replace")
+    return code, said
 
 
 def code_of(said):
@@ -130,6 +143,8 @@ def side_by_side(out, library, name, log):
         return None, "the entry did not build: " + said.strip().splitlines()[-1][:160]
     code, said = run([binary], cwd=out)
     log.append(said)
+    if code == TIMED_OUT:
+        return None, said
     found = re.search(r"cases compared: (\d+); differing: (\d+)", said)
     if not found:
         return None, "the run said nothing"
@@ -255,6 +270,8 @@ def project_bundle(folder, members, log):
             log.append(said[-20000:])
             if code == 0:
                 return None
+            if code == TIMED_OUT:
+                return said
             said_path = os.path.join(folder, "said.txt")
             with open(said_path, "w", encoding="utf-8") as handle:
                 handle.write(said)
