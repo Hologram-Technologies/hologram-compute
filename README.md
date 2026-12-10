@@ -29,15 +29,19 @@ Other lanes add a folder of their own and a section here saying their key and ce
 
 ## lane (the projected lane, workflow kernel-lift.yml on lane/lift)
 
-key: sha256 (first 32 hex) of the lane's code key, the LexLean release and the model's address.
-The code key is sha256 (first 32 hex) over the sha256 of `vv/kernel/lift/lift.py` and of
-`vv/kernel/lift/lane.py` (the lifter holds the side-by-side harness). The model's address is
-sha256 of the lifted model's text as the lane wrote it; the text itself stays in the job.
+key: sha256 (first 32 hex) of the tools key, the LexLean release and the model's address. The
+model's address is sha256 over the lifted model's text, the side-by-side program (with its entry)
+and the original compiled alone; all three stay in the job. The tools key is sha256 (first 32 hex)
+of the LexLean release and binary, the Lean toolchain, the Rust version, the Debian snapshot that
+gives clang, and the planted-defect rule. A lifter change that leaves a function's model, program
+and original the same leaves its row standing. Rows written before 2026-12-10 13:00 UTC used the
+lifter's and lane's files as the code key instead; they are read by nothing now.
 
-Cells: key, model address, code key, LexLean release, symbol, source file, LexLean's check
+Cells: key, model address, tools key, LexLean release, symbol, source file, LexLean's check
 (`kernel-checked` or its refusal), side by side (`N compared, M differ`, 200,000 generated
 inputs against the function compiled alone on the host), planted defect, projected lines, unsafe
-in the projection, entry lines, unsafe in the entry, raw pointers in the entry, run id.
+in the projection, entry lines, unsafe in the entry, raw pointers in the entry, seconds (LexLean's
+bundle time shared evenly plus the function's own side-by-side time), run id.
 
 Only settled rows are stored: checked by LexLean and run side by side. A row stopped by the job's
 own reason (refused bundle, out of time, no build) is not stored, so a rerun tries it again.
