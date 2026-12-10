@@ -127,7 +127,17 @@ jobs:
         with:
           path: repo
       # The shipped kernel: which functions it has, where, and how long each is.
+      # On the owner's slow line a download can stall and time out (run 48598653671, 41 MB at
+      # 0.1 MB/s): one more try before the job gives up.
+      - id: oracle-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: out
+          key: ${{ needs.base.outputs.oracle_key }}
+          fail-on-cache-miss: true
       - uses: actions/cache/restore@v4
+        if: ${{ steps.oracle-cache.outcome == 'failure' }}
         with:
           path: out
           key: ${{ needs.base.outputs.oracle_key }}
@@ -198,8 +208,16 @@ jobs:
           else
             rm -rf linux; echo "the built tree is not in the κ store; GitHub's cache follows"
           fi
-      - uses: actions/cache/restore@v4
+      - id: tree-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
         if: ${{ steps.tree.outputs.hit != 'true' }}
+        with:
+          path: linux
+          key: ${{ needs.base.outputs.tree_key }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        if: ${{ steps.tree-cache.outcome == 'failure' }}
         with:
           path: linux
           key: ${{ needs.base.outputs.tree_key }}
@@ -278,7 +296,16 @@ jobs:
         with:
           name: described-${{ matrix.batch }}
           path: work
+      - id: linked-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: work/unit-out
+          key: builtin-${{ matrix.batch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: builtin-${{ matrix.batch }}-${{ github.run_id }}-
+          fail-on-cache-miss: true
       - uses: actions/cache/restore@v4
+        if: ${{ steps.linked-cache.outcome == 'failure' }}
         with:
           path: work/unit-out
           key: builtin-${{ matrix.batch }}-${{ github.run_id }}-${{ github.run_attempt }}
