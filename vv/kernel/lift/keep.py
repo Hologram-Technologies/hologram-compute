@@ -22,7 +22,7 @@ import sys
 NL, TAB = chr(10), chr(9)
 LANE = "lane"
 CELLS = ["key", "address", "code", "lexlean", "symbol", "source", "checked", "differential", "defect",
-         "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "seconds", "run"]
+         "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "seconds", "run", "inputs"]
 COUNTS = ("projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers")
 FLOATS = ("seconds",)
 
@@ -57,7 +57,7 @@ def put(rows_dir, address, row):
     path = os.path.join(rows_dir, address + ".json")
     if os.path.exists(path) or not settled(row):
         return 0
-    kept = {k: row[k] for k in CELLS[4:-1] if row.get(k, "") != ""}
+    kept = {k: row[k] for k in CELLS[4:] if k != "run" and row.get(k, "") != ""}
     for count in COUNTS:
         if count in kept and str(kept[count]).lstrip("-").isdigit():
             kept[count] = int(kept[count])

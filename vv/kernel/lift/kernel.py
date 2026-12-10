@@ -23,6 +23,8 @@ import os
 import re
 import shutil
 import subprocess
+
+import kstore
 import sys
 import time
 import tomllib
@@ -479,10 +481,16 @@ def survey_file(job):
     is judged. Nothing is written: the code lives in this process and goes with it."""
     import signal
     tree, source, where, command, keep = job
-    done = subprocess.run(as_text_command(command), shell=True, cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    if done.returncode != 0:
-        return [{"symbol": "-", "key": None, "lift": "refused", "causes": {"source-did-not-compile": 1}, "source": source, "where": where}]
-    module = lift.Module(done.stdout.decode(errors="replace"))
+    # The unit's intermediate code by κ: its compile command, over this tree and compiler.
+    work = kstore.key("hologram/lane/ir/1", kstore.of_bytes(command.encode()), os.environ.get("KAPPA_TREE"))
+    text = kstore.look(work)
+    if text is None:
+        done = subprocess.run(as_text_command(command), shell=True, cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if done.returncode != 0:
+            return [{"symbol": "-", "key": None, "lift": "refused", "causes": {"source-did-not-compile": 1}, "source": source, "where": where}]
+        text = done.stdout
+        kstore.keep(work, text)
+    module = lift.Module(text.decode(errors="replace"))
     rows = []
     asked = files_asked()
     place = placed(module, tree) if asked is not None else {}
@@ -570,6 +578,13 @@ def survey(tree, out, keep=None):
     or run, and the survey says so."""
     import multiprocessing
     jobs = [job[:4] + (keep,) for job in survey_sources(tree)]
+    if kstore.ON:
+        # What every unit's code depends on besides its command: the tree's commit, its
+        # configuration, the compiler. Read once; the workers inherit it.
+        commit = open(os.path.join(tree, ".hologram-commit")).read() if os.path.isfile(os.path.join(tree, ".hologram-commit")) else os.environ.get("LINUX_COMMIT", "")
+        compiler = subprocess.run(["clang", "--version"], stdout=subprocess.PIPE).stdout
+        os.environ["KAPPA_TREE"] = kstore.key("hologram/lane/tree/1", kstore.of_bytes(commit.strip().encode()),
+                                              kstore.of_file(os.path.join(tree, ".config")), kstore.of_bytes(compiler)) or ""
     seen, rows, sources = set(), [], len(jobs)
     if not jobs:
         sys.exit("the survey found no source to read: that is a fault of the survey, not a count")
@@ -608,6 +623,12 @@ def survey(tree, out, keep=None):
           f"{len(rows) - len(lifted) - len(empty)} refused." + NL)
     print(f"Counted by the code itself, the name set aside: the {len(lifted)} that lift are {len({r.get('body') for r in lifted})} distinct bodies, "
           f"the {len(empty)} empty ones are {len({r.get('body') for r in empty})}." + NL)
+    bodied = [r for r in rows if r.get("body")]
+    distinct = len({r["body"] for r in bodied})
+    small = [r for r in rows if r.get("bits") is not None and r["bits"] <= lift.EVERY_BITS]
+    print(f"Duplicates: of all {len(bodied)} functions read, {distinct} are distinct bodies, so {len(bodied) - distinct} are the same code as another "
+          f"and are checked once. Numbers alone, inputs of at most {lift.EVERY_BITS} bits in all (every input can be compared): {len(small)} functions, "
+          f"{sum(1 for r in small if r['lift'] == 'lifted')} of them lift." + NL)
     for where in ("vmlinux", "module"):
         part = [r for r in rows if r["where"] == where]
         print(f"- In {where if where == 'vmlinux' else 'the modules built'}: {len(part)} functions, {sum(1 for r in part if r['lift'] == 'lifted')} lift.")
@@ -655,7 +676,14 @@ def tested(tree, out, size, limit, shard=0, of=1):
     # already has a settled row is not run again. A kept row holds verdicts and counts, no text.
     kept_at = os.path.join(out, "rows")
     os.makedirs(kept_at, exist_ok=True)
-    KEPT = ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "seconds")
+    KEPT = ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "seconds", "inputs")
+    tools = kstore.of_bytes(os.environ.get("LANE_TOOLS", "").encode()) if os.environ.get("LANE_TOOLS") else None
+
+    def verdict_key(folder):
+        """The verdict's name in the κ store: the model, the program beside the original, the
+        original alone, and the tools (lane code and LexLean release)."""
+        parts = [kstore.of_file(os.path.join(work, folder, part)) for part in ("parts.json", "differ.rs", "original.ll")]
+        return kstore.key("hologram/lane/verdict/1", *parts, tools)
 
     def address(folder):
         """What a verdict depends on, besides the tools: the model's text, the program that runs
@@ -672,9 +700,13 @@ def tested(tree, out, size, limit, shard=0, of=1):
     todo, reused = [], 0
     for folder in order:
         path = os.path.join(kept_at, address(folder) + ".json")
+        stored = None if os.path.isfile(path) else kstore.look(verdict_key(folder))
         if os.path.isfile(path):
             with open(path, encoding="utf-8") as handle:
                 by_folder[folder].update({k: v for k, v in json.load(handle).items() if k in KEPT})
+            reused += 1
+        elif stored is not None:
+            by_folder[folder].update({k: v for k, v in json.loads(stored).items() if k in KEPT})
             reused += 1
         else:
             todo.append(folder)
@@ -695,12 +727,13 @@ def tested(tree, out, size, limit, shard=0, of=1):
             if row.get("checked") == "kernel-checked" and re.fullmatch(r"\d+ compared, \d+ differ", row.get("differential", "")):
                 with open(os.path.join(kept_at, address(folder) + ".json"), "w", encoding="utf-8") as handle:
                     json.dump(dict({k: row[k] for k in KEPT if k in row}, symbol=row["symbol"], source=row["source"]), handle)
+                kstore.keep(verdict_key(folder), json.dumps({k: row[k] for k in KEPT if k in row}).encode())
         for name in os.listdir(work):
             if name.startswith("bundle-") and os.path.isdir(os.path.join(work, name)):
                 shutil.rmtree(os.path.join(work, name), ignore_errors=True)
     for r in taken:
         first = by_folder[r["folder"]]
-        for field in ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "stopped"):
+        for field in ("checked", "differential", "defect", "projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers", "stopped", "inputs"):
             if field in first:
                 r[field] = first[field]
         r["model_of"] = first["symbol"] if first["symbol"] != r["symbol"] or first["source"] != r["source"] else "-"
@@ -716,17 +749,18 @@ def tested(tree, out, size, limit, shard=0, of=1):
     caught = [r for r in agree if r["defect"].startswith("caught")]
     with open(os.path.join(out, "tested.tsv"), "w", encoding="utf-8", newline=NL) as handle:
         handle.write(TAB.join(["key", "symbol", "source", "in", "lift", "checked", "side by side", "planted defect", "lockstep",
-                               "model words", "projected lines", "unsafe projected", "entry lines", "unsafe entry", "raw pointers", "body", "same body as"]) + NL)
+                               "model words", "projected lines", "unsafe projected", "entry lines", "unsafe entry", "raw pointers", "body", "same body as", "inputs"]) + NL)
         for r in taken:
             handle.write(TAB.join(str(r.get(f, "-")) for f in ("key", "symbol", "source", "where", "lift", "checked", "differential", "defect",
                                                                 "lockstep", "definitions", "projected_lines", "unsafe_projected",
-                                                                "entry_lines", "unsafe_entry", "raw_pointers", "body", "model_of")) + NL)
+                                                                "entry_lines", "unsafe_entry", "raw_pointers", "body", "model_of", "inputs")) + NL)
     print(NL + "### What lifts, checked and run beside its original" + (f": part {shard + 1} of {of}" if of > 1 else "") + NL)
     print(f"{len(taken)} functions taken ({sum(1 for r in taken if r['where'] == 'vmlinux')} in vmlinux), which are {len(order)} distinct bodies: "
           f"one model a body, and a function that is the same code under another name shares its row. "
           f"**{len(checked)} checked by LexLean** (`kernel-checked`); **{len(agree)} agree with the compiled original** on every input given; "
           f"{len(caught)} of those caught the planted defect." + NL)
     print(f"- {reused} of the {len(order)} bodies kept their row from an earlier run (same model text, same lifter, same LexLean) and were not run again."
+          + f" {sum(1 for r in agree if r.get('inputs') == 'every')} of those that agree were compared on every input their numbers can take, not a sample."
           + (f" **{unreached} were not reached in the time allowed and read `not run`: the next run takes them up.**" if unreached else "") + NL)
 
     def ranked(title, values):

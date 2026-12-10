@@ -89,9 +89,17 @@ jobs:
     steps:
       - run: |
           apt-get -o Acquire::Retries=5 update
-          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends git python3 ca-certificates
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends git python3 ca-certificates clang lld zstd curl
           nproc; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo; df -h . | tail -1
+          curl -sSfL https://sh.rustup.rs -o rustup-init.sh
+          sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@v6
+      # `kappa` built as the lane builds it, and a store in a folder of this job: the stand-in
+      # proves the κ steps too, wherever it runs.
+      - run: |
+          mkdir -p "$RUNNER_TEMP/kappa"
+          KAPPA_ROOT="$RUNNER_TEMP/kappa" sh vv/kernel/lift/kappa.sh setup .
       - run: sh vv/kernel/lift/steps.sh
       # A container job runs as root; on the owner's machine the job folder outlives the job, and
       # files left owned by root stop the next job's checkout. Give them back to the folder's owner.
@@ -675,7 +683,8 @@ jobs:
     name: Whole files of configuration B through the lane
     needs: [queue]
     if: ${{ needs.queue.outputs.files == 'true' }}
-    runs-on: ubuntu-24.04
+    # One job: the owner's machine when the repository names it, where the κ store outlives the job.
+    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     container: debian:trixie-slim
     timeout-minutes: 240
     env:
@@ -699,6 +708,27 @@ jobs:
           ref: ${{ env.CONFIGURATION_COMMIT }}
           path: configuration
           sparse-checkout: vv/kernel-smallest
+      - name: LexLean by name, Lean and Rust by version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p /tmp/lexlean && cd /tmp/lexlean
+          gh release download "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          tar -xzf "$LEXLEAN_BINARIES"
+          bin=$(find . -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          install -m 755 "$bin" /usr/local/bin/lexlean
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          curl -sSfL https://sh.rustup.rs -o rustup-init.sh
+          sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: The κ store, where this runner keeps one
+        run: sh repo/vv/kernel/lift/kappa.sh setup repo
       - name: Fetch the kernel by commit
         run: |
           set -eu
@@ -724,31 +754,27 @@ jobs:
           done < ../configuration/vv/kernel-smallest/hologram-smallest.config
           test "$missed" = 0
           echo "options set: $(grep -c '^CONFIG_' .config)"
-      - name: Build
+      # The built tree by κ (commit, configuration, compiler): built once, read back after.
+      - name: Build, or the built tree from the κ store
         run: |
           set -eu
+          key=
+          if [ -n "${KAPPA_BIN:-}" ]; then
+            key=$(sh repo/vv/kernel/lift/kappa.sh tree-key linux)
+            if sh repo/vv/kernel/lift/kappa.sh tree-get "$key" built; then
+              rm -rf linux && mv built linux
+              ls -l linux/vmlinux | awk '{print $5, $9}'
+              exit 0
+            fi
+            rm -rf built
+          fi
           cd linux
-          make LLVM=1 ARCH=x86_64 LOCALVERSION= -j"$(nproc)" vmlinux
+          jobs=$(awk -v cpus="$(nproc)" '/^MemAvailable:/ { n = int($2 / 1500000); if (n < 1) n = 1; if (n > cpus) n = cpus; print n }' /proc/meminfo)
+          make LLVM=1 ARCH=x86_64 LOCALVERSION= -j"$jobs" vmlinux
           ls -l vmlinux | awk '{print $5, $9}'
-      - name: LexLean by name, Lean and Rust by version
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          mkdir -p /tmp/lexlean && cd /tmp/lexlean
-          gh release download "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
-          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
-          tar -xzf "$LEXLEAN_BINARIES"
-          bin=$(find . -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
-          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
-          install -m 755 "$bin" /usr/local/bin/lexlean
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
-          sh elan-init.sh -y --default-toolchain none
-          "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
-          curl -sSfL https://sh.rustup.rs -o rustup-init.sh
-          sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          df -h . | tail -1
+          cd ..
+          if [ -n "$key" ]; then sh repo/vv/kernel/lift/kappa.sh tree-put "$key" linux; fi
       # Rows of earlier runs, by the address of each model's text: a body the full check already
       # settled is not run again. Read only; this job keeps none.
       - uses: actions/cache/restore@v4
@@ -765,6 +791,8 @@ jobs:
         run: |
           set -eu
           export LIFT_FILES="$PWD/repo/vv/kernel/lift/files-b.txt"
+          # What a verdict depends on besides the model: the lane's code and LexLean's release.
+          export LANE_TOOLS="$(python3 repo/vv/kernel/lift/keep.py code repo/vv/kernel/lift) $LEXLEAN_TAG"
           case " $ASKED " in *" outline "*)
             # The build in outline (what its functions call; which files the lifter takes whole),
             # and the next batch chosen from it: about 2,000 functions, the first batch left out.

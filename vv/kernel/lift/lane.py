@@ -184,6 +184,8 @@ def one(module, symbol, out, known=()):
                 else:
                     counted, problem = side_by_side(out, library, "differ", log)
                     row["differential"] = problem or "%d compared, %d differ" % counted
+                    # "every": the function's whole input domain was compared, not a sample of it.
+                    row["inputs"] = ("every" if "every input compared" in log[-1] else "sampled") if counted else "-"
                     # The defect: one constant of the model changed. The same run must see it.
                     row["defect"] = "not caught"
                     for which in range(3):
@@ -526,6 +528,8 @@ def through(rows, lifted, out, size=40, workers=4):
                 return
             counted, problem = side_by_side(folder, library, "differ", log)
             row["differential"] = problem or "%d compared, %d differ" % counted
+            # "every": the function's whole input domain was compared, not a sample of it.
+            row["inputs"] = ("every" if "every input compared" in log[-1] else "sampled") if counted else "-"
             if counted and counted[1] > 0:
                 first = [line for line in log[-1].splitlines() if line.startswith("first difference")]
                 print("differs from its original: %s in %s; %s" % (row["symbol"], row["source"], (first or ["-"])[0][:3000]), file=sys.stderr, flush=True)

@@ -66,3 +66,7 @@ js-api = ["opfs", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys"]
 name = "sp_floors"
 harness = false
 required-features = ["native"]
+
+[[example]]
+name = "kappa"
+required-features = ["file"]
