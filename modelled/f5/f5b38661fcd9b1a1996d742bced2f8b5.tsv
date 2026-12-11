@@ -1,0 +1,1 @@
+f5b38661fcd9b1a1996d742bced2f8b5	a0cdfde57169f4a2989a1bf7540b7388	seq_buf_puts	18	the original trapped under the harness: segv	4096	598	0	0	3022	136		calls=8 regions=2 kinds=argument0+argument1 width=0 stackless=2 width2=0	

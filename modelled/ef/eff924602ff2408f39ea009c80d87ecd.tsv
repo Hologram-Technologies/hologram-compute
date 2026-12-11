@@ -1,0 +1,1 @@
+eff924602ff2408f39ea009c80d87ecd	114eaaf97df30c1633836caa95f690c7	bpf_sock_common_is_valid_access	11	modelled	4096	4058	0	0	38	1		calls=8 regions=1 kinds=argument0 width=4 stackless=1 width2=4	

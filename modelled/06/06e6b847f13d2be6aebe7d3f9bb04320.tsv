@@ -1,0 +1,1 @@
+06e6b847f13d2be6aebe7d3f9bb04320	aa0f0bd732c8fe8a3874878e36a5ef00	perf_mmap_pfn_mkwrite	4	modelled	4096	4096	0	0	0	6		calls=8 regions=1 kinds=argument0 width=8 stackless=1 width2=8	
