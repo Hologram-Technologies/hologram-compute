@@ -1,0 +1,1 @@
+ac159cb1f354a0719ec1562938883368	a5d64a1c8ca1f83e3ed44db499c41a14	ethtool_convert_link_mode_to_legacy_u32	5	modelled	4096	4096	0	0	0	1		calls=8 regions=2 kinds=argument0+argument1 width=0 stackless=2 width2=0	
