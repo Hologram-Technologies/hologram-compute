@@ -1,0 +1,1 @@
+fd15d91a5c2042e9baae41626babb622	773d7da93ad32f931ab223c33fa2048f	ethtool_get_feature_mask	28	modelled	4096	4096	0	0	0	734		calls=8 regions=1 kinds=constant width=8 stackless=1 width2=8	

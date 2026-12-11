@@ -1,0 +1,1 @@
+554fdf60cfab8decd1da3e7e43593aae	b54f5c88a34ff56e2fbdaf897c583c56	fwnode_get_named_child_node	4	agrees, defect not caught	4096	1	0	0	4095	0		calls=1 regions=1 kinds=argument0 width=8 stackless=1 width2=8	
