@@ -1,0 +1,1 @@
+731f89bbd0c97a02351fe5f5605d3896	f9fd61e4c029b6020f9f88bf058d8f01	HUF_DecompressFastArgs_init	89	the original trapped under the harness: segv	4096	4082	0	0	3	0		calls=8 regions=1 kinds=argument3 width=4 stackless=1 width2=4	
