@@ -23,7 +23,7 @@ env:
   DEBIAN_SNAPSHOT: 20261201T000000Z
   LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
   CONFIGURATION_COMMIT: f68f0578c718219e5c9c0343522971813859368a
-  UORC_COMMIT: 524677d23b6de67cd805dc844c5a4636520b24ff
+  UORC_COMMIT: 1b4151f073f7f545561a7c7d4a3343cde42c9943
 
 jobs:
   trial:
@@ -146,6 +146,55 @@ jobs:
               print("refused: " + name)
           print("table size here: %d MiB (it stays in this job)" % (sum(os.path.getsize(p) for p in glob.glob("out/*/**/*.sig.jsonl", recursive=True)) // 1048576))
           EOF
+      - name: The register, every unit, four at once
+        run: |
+          set -eu
+          export PYTHONPATH="$PWD/uorc/src"
+          mkdir -p reg
+          start=$(date +%s)
+          for p in parts/p??; do
+            ( timeout 6000 python3 -m uorc register --cmds "$p" --root "$PWD/linux" --out "reg/$(basename "$p")" > /dev/null 2> "$p.reg.err" || true ) &
+          done
+          wait
+          echo "register, every unit: $(( $(date +%s) - start )) s"
+          python3 -m uorc queue reg/p* > queue.jsonl 2> queue.err || { echo "queue: exit $?"; head -1 queue.err | cut -c1-200; }
+          python3 - <<'EOF'
+          import glob, json, re
+          # Only counts leave the job. A translator cause may carry a type's name: its detail is dropped.
+          units = refused = 0
+          errors = {}
+          for summary in glob.glob("reg/*/summary.jsonl"):
+              for line in open(summary, encoding="utf-8"):
+                  row = json.loads(line)
+                  units += 1
+                  if not row.get("ok"):
+                      refused += 1
+                      why = re.sub(r"\d{5,}", "N", re.sub(r"[^ ]*/[^ ]*", "P", re.sub(r"'[^']*'", "Q", str(row.get("error") or ""))))[:140]
+                      errors[why] = errors.get(why, 0) + 1
+          print("register units: %d; refused: %d" % (units, refused))
+          for why, count in sorted(errors.items(), key=lambda kv: -kv[1])[:10]:
+              print("register refused by kind: %d: %s" % (count, why))
+          causes = {}
+          for line in open("queue.jsonl", encoding="utf-8"):
+              line = line.strip()
+              if not line:
+                  continue
+              row = json.loads(line)
+              kind = row.get("row")
+              if kind in ("total", "family"):
+                  print("queue " + json.dumps({k: v for k, v in row.items() if isinstance(v, (int, float)) or k in ("row", "family", "verdict")}, sort_keys=True))
+              elif kind == "cause":
+                  name = str(row.get("cause") or "")
+                  if name.startswith("translator:"):
+                      name = "translator: (detail dropped)"
+                  name = name[:80]
+                  have = causes.setdefault(name, {"functions": 0, "alone": 0})
+                  have["functions"] += int(row.get("functions") or 0)
+                  have["alone"] += int(row.get("alone") or 0)
+          for name, have in sorted(causes.items(), key=lambda kv: (-kv[1]["alone"], -kv[1]["functions"]))[:60]:
+              print("queue cause: alone %d, functions %d: %s" % (have["alone"], have["functions"], name))
+          print("queue causes in all: %d" % len(causes))
+          EOF
       - name: Nothing of the table is kept
         if: always()
-        run: rm -rf out parts linux built one.jsonl one.err
+        run: rm -rf out reg queue.jsonl queue.err parts linux built one.jsonl one.err
