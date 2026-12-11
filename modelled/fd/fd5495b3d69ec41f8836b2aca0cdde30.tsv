@@ -1,0 +1,1 @@
+fd5495b3d69ec41f8836b2aca0cdde30	f9e0863263211c1518223b6b44e5ebe5	fwnode_property_read_u32_array	4	agrees, defect not caught	4096	1	0	0	4095	0		calls=1 regions=1 kinds=argument0 width=8 stackless=1 width2=8	
