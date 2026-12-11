@@ -179,6 +179,9 @@ def first_error(said):
 def recheck(out, files, row, earlier):
     """The checked model's files ({"projected", "defect"?}) beside this function's own compiled
     original, side by side, and the planted defect: this run's own check. True when it agrees."""
+    # Absolute: lane.side_by_side runs rustc inside OUT and names its output OUT/<name>, so a
+    # relative OUT doubles (run 48737575414: "couldn't create a temp dir" at work/f/work/f).
+    out = os.path.abspath(out)
     code, said = lane.run(["clang", "-O2", "-c", "original.ll", "-o", "original.o", "-Wno-override-module"], cwd=out)
     if code != 0:
         errors = [line for line in said.splitlines() if "error" in line] or said.strip().splitlines()[-1:]
@@ -1550,7 +1553,7 @@ def batch(queue, name, tree, work, register):
                 except (translate.Refused, subprocess.CalledProcessError) as why:
                     return None, None, None, None, "refused: " + str(why)[:160]
                 said = []
-                counted, problem = lane.side_by_side(os.path.join(work, symbol), path, "differ-translated", said)
+                counted, problem = lane.side_by_side(os.path.abspath(os.path.join(work, symbol)), path, "differ-translated", said)
                 if problem and said:
                     problem += first_error(said[-1])
                 return path, address, counted, problem, None
@@ -1589,7 +1592,7 @@ def batch(queue, name, tree, work, register):
                             changed, _ = lane_translated(work, symbol, defect, via=row.get("same_model_as"))
                         except translate.Refused:
                             continue
-                        counted, problem = lane.side_by_side(os.path.join(work, symbol), changed, "differ-defect-translated", [])
+                        counted, problem = lane.side_by_side(os.path.abspath(os.path.join(work, symbol)), changed, "differ-defect-translated", [])
                         if not problem and counted[1]:
                             flawed_translation = (symbol, defect, changed)
                             row["defect"] = "caught beside the original: %d of %d differ (%s)" % (counted[1], counted[0], defect)
