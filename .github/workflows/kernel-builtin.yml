@@ -134,6 +134,13 @@ jobs:
       matrix:
         batch: ${{ fromJSON(needs.queue.outputs.batches) }}
     steps:
+      # On the owner's runner the job folder outlives the job: everything an earlier run left in it
+      # (its work, its clones, its trees, its worktrees) goes first, so nothing of it is read,
+      # reused or uploaded by this one.
+      - name: An empty job folder
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          echo "job folder emptied: $GITHUB_WORKSPACE"
       - name: Debian's archive at one instant, and the toolchain
         run: |
           set -eu
@@ -515,6 +522,14 @@ jobs:
       SEGMENT_DOWNLOAD_TIMEOUT_MINS: 90
       ON_LOCAL: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 'true' || 'false' }}
     steps:
+      # The job folder outlives the job on the owner's runner, and the link job's container wrote
+      # parts of it as root: emptied by a container, so no earlier run's files are read here.
+      - name: An empty job folder
+        if: ${{ env.ON_LOCAL == 'true' }}
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/w" debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
+            find /w -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          echo "job folder emptied"
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
         with:

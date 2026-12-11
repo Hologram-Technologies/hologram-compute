@@ -165,6 +165,17 @@ def reused(module, symbol, out, known):
     return row
 
 
+def first_error(said):
+    """rustc ends with "aborting due to N previous errors": its first error line and where (the
+    error's own line only, never the quoted code under it). Masked when rows leave the run."""
+    lines = said.splitlines()
+    for at, line in enumerate(lines):
+        if line.startswith("error") and "aborting due to" not in line:
+            where = [l.strip() for l in lines[at + 1:at + 4] if l.strip().startswith("-->")]
+            return "; first error: " + " ".join([line.strip()] + where)[:300]
+    return ""
+
+
 def recheck(out, files, row, earlier):
     """The checked model's files ({"projected", "defect"?}) beside this function's own compiled
     original, side by side, and the planted defect: this run's own check. True when it agrees."""
@@ -176,16 +187,8 @@ def recheck(out, files, row, earlier):
     log = []
     counted, problem = lane.side_by_side(out, files["projected"], "differ", log)
     if problem or not counted or counted[1] != 0:
-        # rustc ends with "aborting due to N previous errors": the first error and where it is say why.
-        first = []
-        if problem and log:
-            said = log[-1].splitlines()
-            for at, line in enumerate(said):
-                if line.startswith("error"):
-                    first = [line.strip()] + [l.strip() for l in said[at + 1:at + 4] if l.strip().startswith("-->")]
-                    break
         row["not_reused"] = "beside the original here: " + (problem or ("%d compared, %d differ" % counted if counted else "nothing compared"))[:200] \
-            + ("; first error: " + " ".join(first)[:300] if first else "")
+            + (first_error(log[-1]) if problem and log else "")
         return False
     row.update({"checked": "kernel-checked", "differential": "%d compared, 0 differ" % counted[0], "defect": "not caught",
                 "lockstep": "not run", "inputs": earlier.get("inputs", "-")})
@@ -643,7 +646,9 @@ def kit_certified(spec, tree, work):
     import importlib.util
     commit, lists = spec["commit"], spec["lists"]
     repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-    kit = os.path.join(work, "kit-lane")
+    # Absolute: git runs in the checkout, so a relative path would land the worktree inside it
+    # (run 48673097936: files-b.txt "not found" in work/kit-lane, made at repo/work/kit-lane).
+    kit = os.path.abspath(os.path.join(work, "kit-lane"))
     if not os.path.isdir(kit):
         kernel.sh(["git", "fetch", "--depth", "1", "origin", commit], cwd=repo)
         kernel.sh(["git", "worktree", "add", "--detach", kit, commit], cwd=repo)
@@ -881,7 +886,7 @@ def modelled_part(spec, tree, work, eight_snapshot):
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "translate"))
     import translate
     repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-    lifter = os.path.join(work, "modelled-lifter")
+    lifter = os.path.abspath(os.path.join(work, "modelled-lifter"))  # git runs in the checkout
     if not os.path.isdir(lifter):
         kernel.sh(["git", "fetch", "--depth", "1", "origin", spec["commit"]], cwd=repo)
         kernel.sh(["git", "worktree", "add", "--detach", lifter, spec["commit"]], cwd=repo)
@@ -1541,7 +1546,10 @@ def batch(queue, name, tree, work, register):
                     path, address = lane_translated(work, symbol, via=rows[symbol].get("same_model_as"))
                 except (translate.Refused, subprocess.CalledProcessError) as why:
                     return None, None, None, None, "refused: " + str(why)[:160]
-                counted, problem = lane.side_by_side(os.path.join(work, symbol), path, "differ-translated", [])
+                said = []
+                counted, problem = lane.side_by_side(os.path.join(work, symbol), path, "differ-translated", said)
+                if problem and said:
+                    problem += first_error(said[-1])
                 return path, address, counted, problem, None
 
             began = time.time()
