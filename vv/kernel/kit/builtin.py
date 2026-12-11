@@ -1252,6 +1252,21 @@ def symbols_of(vmlinux):
     return found
 
 
+def init_stretch(vmlinux):
+    """Where a linked kernel keeps the code it frees after start: (first, past the last) address,
+    or None. A function taken from there into the kernel's own text may call code that is gone
+    (run 48870854407: modpost, a section mismatch at memblock_overlaps_region)."""
+    said = subprocess.run([os.environ.get("NM", "llvm-nm"), "--defined-only", vmlinux], check=True, capture_output=True, text=True).stdout
+    found = {}
+    for line in said.splitlines():
+        words = line.split()
+        if len(words) >= 3 and words[-1] in ("_sinittext", "_einittext"):
+            found[words[-1]] = int(words[0], 16)
+    if len(found) != 2:
+        return None
+    return found["_sinittext"], found["_einittext"]
+
+
 def times_defined(text, symbol):
     """How many times a source file writes out a function of this name. A file may hold two
     bodies under two conditions of the build; the lane's reader of sources sees one of them."""
@@ -1729,6 +1744,9 @@ def batch(queue, name, tree, work, register):
                     modelled_objects, modelled_rows, modelled_shapes = {}, {}, {}
                 have = {symbol for _, symbol in good}
                 left = {}
+                init_text = init_stretch(os.environ.get("SHIPPED_VMLINUX", os.path.join(tree, "vmlinux")))
+                if init_text is None:
+                    print("the shipped kernel does not say where its start-only code lies: none is left out for it", flush=True)
                 for symbol, row in modelled_rows.items():
                     source = row["source"]
                     if symbol in have:
@@ -1744,6 +1762,9 @@ def batch(queue, name, tree, work, register):
                     where = shipped.get(symbol, [])
                     if len(where) != 1 or not where[0][2]:
                         left["not one global function in the shipped kernel"] = left.get("not one global function in the shipped kernel", 0) + 1
+                        continue
+                    if init_text and init_text[0] <= where[0][0] < init_text[1]:
+                        left["in the code freed after start"] = left.get("in the code freed after start", 0) + 1
                         continue
                     if times_defined(pristine[source], symbol) != 1:
                         left["not written out once in its unit"] = left.get("not written out once in its unit", 0) + 1
