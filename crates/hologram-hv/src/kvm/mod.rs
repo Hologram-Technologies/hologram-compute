@@ -1385,6 +1385,9 @@ impl crate::machine::Engine for KvmMachine {
     fn run_cmd(&mut self, cmd: &str, cwd: &str, timeout: Duration) -> Result<Output, MachineError> {
         KvmMachine::run_cmd(self, cmd, cwd, timeout)
     }
+    fn commands(&self) -> Option<crate::agent_proto::Commands> {
+        Some(crate::agent_proto::Commands::new(self.vsock.clone()))
+    }
     fn type_bytes(&self, bytes: &[u8]) {
         KvmMachine::type_bytes(self, bytes);
     }

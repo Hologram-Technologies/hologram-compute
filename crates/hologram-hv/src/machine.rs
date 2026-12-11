@@ -308,6 +308,21 @@ pub trait Machine {
         cwd: &str,
         timeout: Duration,
     ) -> Result<Output, MachineError>;
+    /// A way to run commands that needs no hold on this machine, so several run side by side
+    /// ([`crate::agent_proto::Commands`]). It is asked for as [`Machine::run`] is, through the
+    /// same checks, and wakes the machine the same way. `None` where the machine has none; then
+    /// [`Machine::run`] is the way.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn commands(
+        &mut self,
+        window: Window,
+    ) -> Result<Option<crate::agent_proto::Commands>, MachineError> {
+        let _ = window;
+        Ok(None)
+    }
     /// Type into the serial console.
     ///
     /// # Errors
@@ -464,6 +479,11 @@ pub trait Engine: Sized {
     ///
     /// [`MachineError::Agent`] when the agent does not answer.
     fn run_cmd(&mut self, cmd: &str, cwd: &str, timeout: Duration) -> Result<Output, MachineError>;
+    /// Commands through the guest agent that need no hold on the machine (see
+    /// [`crate::agent_proto::Commands`]); `None` where the engine has none.
+    fn commands(&self) -> Option<crate::agent_proto::Commands> {
+        None
+    }
     /// Type into the serial console.
     fn type_bytes(&self, bytes: &[u8]);
     /// The console's recent output.

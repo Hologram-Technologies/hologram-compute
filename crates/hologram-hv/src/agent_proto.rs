@@ -8,7 +8,8 @@
 
 use std::time::Duration;
 
-use crate::virtio::vsock::Stream;
+use crate::machine::MachineError;
+use crate::virtio::vsock::{Stream, VsockHost};
 
 /// The agent's vsock port.
 pub const PORT: u32 = 1024;
@@ -50,6 +51,36 @@ fn field(s: &mut Stream, timeout: Duration) -> Option<Vec<u8>> {
     s.recv_exact(&mut v, timeout).then_some(v)
 }
 
+/// Commands to the guest agent that need no hold on the machine. Each [`Commands::run`] opens a
+/// stream of its own, and the agent serves each stream on a thread of its own, so commands run
+/// side by side: a long one (a build) does not hold back a short one (a check). A command still
+/// running when the machine sleeps or stops is ended with it and answers with an error.
+#[derive(Clone)]
+pub struct Commands(VsockHost);
+
+impl Commands {
+    /// Commands over the machine's vsock device.
+    #[must_use]
+    pub fn new(vsock: VsockHost) -> Self {
+        Self(vsock)
+    }
+
+    /// Run `cmd` with `/bin/sh -c` in `cwd` (the agent's home when empty), waiting at most
+    /// `timeout` for each piece of the answer.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError::Agent`] when no stream opens or the agent does not answer in time.
+    pub fn run(&self, cmd: &str, cwd: &str, timeout: Duration) -> Result<Output, MachineError> {
+        let mut s = self
+            .0
+            .connect(PORT)
+            .ok_or_else(|| MachineError::Agent("no stream".into()))?;
+        call(&mut s, cmd, cwd, timeout)
+            .ok_or_else(|| MachineError::Agent(format!("no answer within {timeout:?}")))
+    }
+}
+
 /// Send `cmd` (run in `cwd`, the agent's home when empty) on `s`, and wait at most `timeout` for
 /// each piece of the answer.
 #[must_use]
@@ -69,4 +100,26 @@ pub fn call(s: &mut Stream, cmd: &str, cwd: &str, timeout: Duration) -> Option<O
         stderr,
         exit_code,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_no_guest_answers_says_its_time_limit_and_holds_nothing() {
+        let commands = Commands::new(VsockHost::new());
+        let other = commands.clone();
+        let t = std::time::Instant::now();
+        let err = commands
+            .run("true", "", Duration::from_millis(50))
+            .unwrap_err();
+        assert!(
+            matches!(&err, MachineError::Agent(w) if w.contains("no answer within 50ms")),
+            "{err:?}"
+        );
+        assert!(t.elapsed() < Duration::from_secs(5));
+        // A clone is the same machine's agent, and is not held by the first.
+        assert!(other.run("true", "", Duration::from_millis(10)).is_err());
+    }
 }
