@@ -128,7 +128,7 @@ hand = "vv/kernel/translate/hand"
 modelled = { commit = "e047bbbe9deca03feaba69c4ea3cf2ddd575d773", list = "kernel-modelled.tsv" }
 # The kernel-units session's certified functions: its lane at this commit (lane/lift's head,
 # merged here too) over its first whole-file list, run again in this job.
-certified = { commit = "7e154d4109979c0427d45d1f480611e51b483ab2", lists = ["files-b.txt"] }
+certified = { commit = "d91ea4bd2bfa83eb6f1db5425faa0c3b528a2f8a", lists = ["files-b.txt"] }
 files = [
   "lib/bcd.c",
   "arch/x86/lib/cpu.c",

@@ -407,6 +407,8 @@ jobs:
             echo "$line"
           done
       - name: Each function through the lane, and the kernel linked with the lifted objects
+        # A limit of its own, so no one stuck step holds the owner's runner for the job's whole day.
+        timeout-minutes: 300
         env:
           SHIPPED_VMLINUX: out/oracle/vmlinux
           # The track's limits: a LexLean step 40 minutes, a compiled run 10, a function 40 in all.
