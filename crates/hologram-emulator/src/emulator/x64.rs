@@ -1163,7 +1163,7 @@ mod probe;
 pub use super::BlkRecord;
 pub use super::DiskImage;
 pub use pager::PageSource;
-pub use probe::UnitCall;
+pub use probe::{UnitCall, UnitMemory};
 
 /// The x86-64 long-mode integer core.
 pub struct Cpu {
