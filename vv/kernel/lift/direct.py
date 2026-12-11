@@ -53,8 +53,11 @@ FORMAT = """Each line of a `.calls` file is one call, in the form of the kernel 
 host program), rdi, rsi, rdx, an empty field, the value returned (cut to the width the function returns; 0 for a
 function that returns nothing); then `e0`, the six argument registers, and for each pointer argument in order its
 bytes before`>`after the call. A call that did not return has `trap:ill` (the BUG instruction), `trap:fpe`
-(division by zero) or `trap:segv` (a read or write past the end of a window) in place of the value. A call made
-through a pointer to the driver's stand-in adds one word: `call:` the callee's rdi,rsi,rdx `>` what it returned."""
+(division by zero), `trap:unread` (a read of memory outside every window: past a window's end, or through a pointer
+the call found in memory) or `trap:unwritten` (a write there) in place of the value; such a call adds the word
+`fault:r|w:ADDRESS`, the address the call touched (hex), and is no claim either way: the original read or wrote what
+no window recorded. `trap:segv` is left for a fault inside a window, which should not occur. A call made through a
+pointer to the driver's stand-in adds one word: `call:` the callee's rdi,rsi,rdx `>` what it returned."""
 
 
 def specs(path):
@@ -210,6 +213,7 @@ DRIVER = r'''
 #include <signal.h>
 #include <setjmp.h>
 #include <sys/mman.h>
+#include <ucontext.h>
 typedef uint64_t u64;
 extern void direct_target(void);
 static u64 state = 0x123456789ABCDEF1ull;
@@ -224,8 +228,19 @@ static unsigned char *window(int n) {
   mprotect(at + whole, page, PROT_NONE);
   return at + whole - n;
 }
-static sigjmp_buf out; static volatile int why;
-static void trapped(int s) { why = s; siglongjmp(out, 1); }
+static sigjmp_buf out; static volatile int why; static volatile u64 fault_at; static volatile int fault_write;
+/* Every window's first byte and length: a fault outside all of them is memory no window recorded. */
+static unsigned char *win_at[16]; static int win_len[16], wins;
+static unsigned char *track(unsigned char *m, int n) { if (wins < 16) { win_at[wins] = m; win_len[wins++] = n; } return m; }
+static int in_window(u64 a) { for (int i = 0; i < wins; i++) if (a - (u64)(uintptr_t)win_at[i] < (u64)win_len[i]) return 1; return 0; }
+static void trapped(int s, siginfo_t *info, void *context) {
+  why = s; fault_at = (u64)(uintptr_t)info->si_addr; fault_write = 0;
+#ifdef REG_ERR
+  /* x86-64: bit 1 of the page fault's error code says the access was a write. */
+  fault_write = (((ucontext_t *)context)->uc_mcontext.gregs[REG_ERR] & 2) != 0;
+#endif
+  siglongjmp(out, 1);
+}
 static u64 cb_ret, cb_args[3]; static int cb_calls;
 static u64 callback(u64 x, u64 y, u64 z) { cb_args[0] = x; cb_args[1] = y; cb_args[2] = z; cb_calls++; return cb_ret; }
 #define CALLBACK ((u64)(uintptr_t)callback)
@@ -239,9 +254,9 @@ static void hexed(FILE *f, const unsigned char *m, int n) { for (int i = 0; i < 
 int main(int argc, char **argv) {
   FILE *f = fopen(argv[1], "w");
   u64 (*fn)(u64, u64, u64, u64, u64, u64) = (u64 (*)(u64, u64, u64, u64, u64, u64))direct_target;
-  struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = trapped; sa.sa_flags = SA_NODEFER;
+  struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_sigaction = trapped; sa.sa_flags = SA_NODEFER | SA_SIGINFO;
   sigaction(SIGILL, &sa, 0); sigaction(SIGFPE, &sa, 0); sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); sigaction(SIGTRAP, &sa, 0);
-  long written = 0, traps = 0, through = 0, near = 0;
+  long written = 0, traps = 0, through = 0, near = 0, unread = 0;
 @WINDOWS@
   for (u64 c = 0; c < @CASES@; c++) {
     u64 a[6] = {0, 0, 0, 0, 0, 0}; u64 ret = 0;
@@ -260,15 +275,17 @@ int main(int argc, char **argv) {
     why = 0;
     if (!sigsetjmp(out, 1)) ret = fn(a[0], a[1], a[2], a[3], a[4], a[5]);
     fprintf(f, "%llx %llx %llx %llx  ", (unsigned long long)(uintptr_t)direct_target, (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2]);
-    if (why) { fprintf(f, "trap:%s", why == SIGILL ? "ill" : why == SIGFPE ? "fpe" : why == SIGTRAP ? "trap" : "segv"); traps++; }
+    int outside = (why == SIGSEGV || why == SIGBUS) && !in_window(fault_at);
+    if (why) { fprintf(f, "trap:%s", why == SIGILL ? "ill" : why == SIGFPE ? "fpe" : why == SIGTRAP ? "trap" : !outside ? "segv" : fault_write ? "unwritten" : "unread"); traps++; unread += outside; }
     else fprintf(f, "%llx", (unsigned long long)(ret & @MASK@ull));
     fprintf(f, " e0 %llx,%llx,%llx,%llx,%llx,%llx", (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3], (unsigned long long)a[4], (unsigned long long)a[5]);
 @AFTER@
+    if (outside) fprintf(f, " fault:%c:%llx", fault_write ? 'w' : 'r', (unsigned long long)fault_at);
     if (cb_calls) { fprintf(f, " call:%llx,%llx,%llx>%llx", (unsigned long long)cb_args[0], (unsigned long long)cb_args[1], (unsigned long long)cb_args[2], (unsigned long long)cb_ret); through++; }
     fprintf(f, "\n"); written++;
   }
   fclose(f);
-  printf("calls written: %ld; did not return: %ld; through the pointer: %ld; near a boundary: %ld\n", written, traps, through, near);
+  printf("calls written: %ld; did not return: %ld (outside every window: %ld); through the pointer: %ld; near a boundary: %ld\n", written, traps, unread, through, near);
   return 0;
 }
 '''
@@ -280,7 +297,7 @@ def driver(spec, bounds=()):
     for at, kind in enumerate(spec["arguments"]):
         if kind.startswith("mem:"):
             size = int(kind[4:])
-            windows.append("  unsigned char *m%d = window(%d); unsigned char b%d[%d];" % (at, size, at, size))
+            windows.append("  unsigned char *m%d = track(window(%d), %d); unsigned char b%d[%d];" % (at, size, size, at, size))
             setup.append("    fill(m%d, %d, c); a[%d] = (u64)(uintptr_t)m%d;" % (at, size, at, at))
             before.append("    memcpy(b%d, m%d, %d);" % (at, at, size))
             after.append("    fprintf(f, \" \"); hexed(f, b%d, %d); fprintf(f, \">\"); hexed(f, m%d, %d);" % (at, size, at, size))
