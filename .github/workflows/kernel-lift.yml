@@ -681,9 +681,13 @@ jobs:
           python3 repo/vv/kernel/lift/keep.py reuse repo/vv/kernel/lift > tested/rows/reuse.json
           if git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" store; then
             python3 repo/vv/kernel/lift/keep.py load store "$code" "$LEXLEAN_TAG" tested/rows
+            # Models refused on this exact LexLean binary, or past a ceiling: not built again.
+            python3 repo/vv/kernel/lift/keep.py refused-load store "$LEXLEAN_BIN_SHA256" tested/refused-known.json
+            echo "LANE_REFUSED=$PWD/tested/refused-known.json" >> "$GITHUB_ENV"
           else
             echo "no results branch yet"
           fi
+          echo "LANE_REFUSED_OUT=$PWD/tested/rows/refused" >> "$GITHUB_ENV"
       - name: Lift, LexLean in bundles, side by side
         env:
           BUNDLE: ${{ inputs.bundle }}
@@ -759,7 +763,9 @@ jobs:
           git fetch -q --depth 1 origin results/kernel-rows
           git checkout -q -B kernel-rows FETCH_HEAD
           python3 /tmp/keep.py save . "$code" "$LEXLEAN_TAG" ../rows "${{ github.run_id }}"
+          python3 /tmp/keep.py refused-save . ../rows/refused "${{ github.run_id }}"
           git add lane
+          [ -d refused ] && git add refused
           if git diff --cached --quiet; then echo "nothing new"; exit 0; fi
           git commit -q -m "lane: rows of run ${{ github.run_id }}"
           # One file a row: another job's rows never touch these, so a rebase always applies.
@@ -1116,7 +1122,10 @@ jobs:
           # Rows settled by any earlier run of this code and release: those bodies are not run again.
           if git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" store; then
             python3 repo/vv/kernel/lift/keep.py load store "$LANE_CODE" "$LEXLEAN_TAG" tested/rows
+            python3 repo/vv/kernel/lift/keep.py refused-load store "$LEXLEAN_BIN_SHA256" tested/refused-known.json
+            export LANE_REFUSED="$PWD/tested/refused-known.json"
           fi
+          export LANE_REFUSED_OUT="$PWD/tested/rows/refused"
           case " $ASKED " in *" outline "*)
             # The build in outline (what its functions call; which files the lifter takes whole),
             # and the next batch chosen from it: about 2,000 functions, the first batch left out.

@@ -682,6 +682,26 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
     out = os.path.abspath(out)
     libraries, changed, lock = {}, {}, threading.Lock()
 
+    # The refused-models register (keep.py; LANE_REFUSED, this binary's entries): a model LexLean
+    # refused, or that passed a ceiling, on this exact binary is not built again.
+    register, binary = {}, os.environ.get("LEXLEAN_BIN_SHA256", "")
+    if os.environ.get("LANE_REFUSED") and os.path.isfile(os.environ["LANE_REFUSED"]) and os.environ.get("KAPPA_BIN"):
+        import keep
+        with open(os.environ["LANE_REFUSED"], encoding="utf-8") as handle:
+            register = json.load(handle)
+        model_cid = {ident: keep.kappa("of", os.path.join(out, ident, "parts.json")).stdout.strip() for ident in lifted}
+        skipped = [ident for ident in lifted if model_cid[ident] in register]
+        for ident in skipped:
+            entry = register[model_cid[ident]]
+            rows[ident]["checked"] = "%s LexLean %s in run %s, not retried (%s%s)" % (
+                "stopped at a ceiling on" if entry.get("why") == "ceiling" else "refused by",
+                binary[:12], entry.get("run", "-"), entry.get("verdict", "")[:80],
+                ", peak %s MB" % entry["peak_mb"] if entry.get("peak_mb") else "")
+            print("not built: %s: %s" % (rows[ident].get("symbol", ident), rows[ident]["checked"]), flush=True)
+        lifted = [ident for ident in lifted if ident not in skipped]
+    else:
+        model_cid = {}
+
     import threading as _threading
     known = {}
     if peaks_file() and os.path.isfile(peaks_file()):
@@ -732,6 +752,15 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
                 at = lifted.index(ident)
                 status, library = got.get("lifted_f%d" % at, ("no answer", None))
                 rows[ident]["checked"] = status
+                # Into the register: LexLean's own refusal, or a step stopped at a ceiling.
+                why = "refused" if re.match(r"LL\w+:", status) else \
+                    "ceiling" if ("timed out after" in status or "Killed" in status) else None
+                if why and model_cid.get(ident) and os.environ.get("LANE_REFUSED_OUT"):
+                    os.makedirs(os.environ["LANE_REFUSED_OUT"], exist_ok=True)
+                    with open(os.path.join(os.environ["LANE_REFUSED_OUT"], model_cid[ident] + ".json"), "w", encoding="utf-8") as handle:
+                        json.dump({"model": model_cid[ident], "symbol": rows[ident].get("symbol", ident), "verdict": status[:300],
+                                   "why": why, "peak_mb": peak.one, "seconds": int(time.time() - began),
+                                   "lexlean": os.environ.get("LEXLEAN_TAG", ""), "lexlean_bin_sha256": binary}, handle)
                 # What LexLean projected is kept beside the function; the project's own build is not.
                 if library:
                     libraries[ident] = shutil.copy(library, os.path.join(out, ident, "projected.rs"))
