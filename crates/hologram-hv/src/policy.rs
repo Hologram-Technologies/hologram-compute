@@ -18,6 +18,10 @@
 //!   name, never to a private, loopback or link-local address, and over IPv6 only to global
 //!   unicast.
 //! - `subdomainListed`, `caseFolded`, `lookalikeRefused`, `emptyListRefuses`: how names match.
+//! - `screenBounded`: a screen is at least 320 by 200 and at most 7680 by 4320.
+//! - `inputBounded`: only the four kinds of event are delivered, each within its range.
+//! - `forwardNeverPrivileged`: a forward is to a real guest port and never to a host port
+//!   below 1024.
 
 use std::net::IpAddr;
 
@@ -85,6 +89,31 @@ pub enum Call {
     Files = 5,
     /// Power off, keeping nothing.
     Stop = 6,
+    /// Read the screen: the rectangles that changed.
+    Look = 7,
+    /// Deliver a key, pointer or wheel event.
+    Input = 8,
+    /// Forward a guest port to this computer, or stop.
+    Forward = 9,
+    /// Set the screen's size.
+    Screen = 10,
+}
+
+impl Call {
+    /// Every call.
+    pub const ALL: [Call; 11] = [
+        Call::Wake,
+        Call::Sleep,
+        Call::Run,
+        Call::Type,
+        Call::Console,
+        Call::Files,
+        Call::Stop,
+        Call::Look,
+        Call::Input,
+        Call::Forward,
+        Call::Screen,
+    ];
 }
 
 /// The lifecycle's events.
@@ -172,6 +201,115 @@ pub fn next(state: State, event: Event) -> State {
     State::from_word(hologram_hv_policy::hv_next::run(state as u64, event as u64))
 }
 
+/// `hvScreen`: whether the machine offers a screen of `width` by `height` pixels (320 by 200 up
+/// to 7680 by 4320).
+#[must_use]
+pub fn screen(width: u32, height: u32) -> bool {
+    hologram_hv_policy::hv_screen::run(u64::from(width), u64::from(height))
+}
+
+/// `hvGpu`: whether a guest shown in `window` draws with the computer's GPU. It does exactly
+/// when the window is Hologram's own, the computer has a GPU (`gpu`), and the engine's renderer
+/// started (`renderer`); otherwise it draws in software. Proved: a GPU that is present with a
+/// renderer that started is always used (`gpuAlwaysUsed`), and never without all three
+/// (`gpuNeedsAll`).
+#[must_use]
+pub fn gpu(window: Window, gpu: bool, renderer: bool) -> bool {
+    hologram_hv_policy::hv_gpu::run(window.word(), u64::from(gpu), u64::from(renderer)) == 1
+}
+
+/// What a guest asks of the 3D screen device, as `hvGpuAdmit` sorts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuCommand {
+    /// Make a context.
+    ContextMake = 0,
+    /// Use a context: run commands in it, or destroy it.
+    ContextUse = 1,
+    /// Use a resource in a context.
+    ContextResource = 2,
+    /// Make a resource.
+    ResourceMake = 3,
+    /// Use a resource.
+    ResourceUse = 4,
+}
+
+/// Why the 3D screen device refuses a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuRefusal {
+    /// The context is not one the guest may name here: never made, made already, the
+    /// renderer's own (0), or one past the 256 a guest may hold.
+    Context,
+    /// The resource is not one the guest may name here: never made, made already, or one
+    /// past the 65536 a guest may hold.
+    Resource,
+    /// No such command.
+    Command,
+}
+
+/// `hvGpuAdmit`: whether the 3D screen device passes a guest's command on to the renderer.
+/// The caller says what it knows: whether `context` and the command's resource are ones the
+/// guest made, and how many of each it holds. Proved over those facts: nothing runs in a
+/// context never made, no resource never made is used, and neither count passes its limit.
+/// That the facts are true is the caller's to keep, and what the renderer does with a command
+/// passed on is outside the model.
+///
+/// # Errors
+///
+/// The refusal the device answers the guest with.
+pub fn gpu_admit(
+    command: GpuCommand,
+    context: u32,
+    context_known: bool,
+    resource_known: bool,
+    contexts: usize,
+    resources: usize,
+) -> Result<(), GpuRefusal> {
+    match hologram_hv_policy::hv_gpu_admit::run(
+        command as u64,
+        u64::from(context),
+        u64::from(context_known),
+        u64::from(resource_known),
+        contexts as u64,
+        resources as u64,
+    ) {
+        0 => Ok(()),
+        1 => Err(GpuRefusal::Context),
+        2 => Err(GpuRefusal::Resource),
+        _ => Err(GpuRefusal::Command),
+    }
+}
+
+/// `hvInput`: whether the machine delivers this event. `kind` is 0 for a key (`a` its evdev
+/// code, `b` up or down), 1 for a pointer position (`a`, `b` in 0..=32767), 2 for a pointer
+/// button, 3 for the wheel (`a`, `b` the sizes of the horizontal and vertical steps).
+#[must_use]
+pub fn input(kind: u8, a: u32, b: u32) -> bool {
+    hologram_hv_policy::hv_input::run(u64::from(kind), u64::from(a), u64::from(b))
+}
+
+/// Why a forward was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoForward {
+    /// Not a port a guest can listen on.
+    GuestPort,
+    /// A host port below 1024 (0 asks for any free port).
+    HostPort,
+}
+
+/// `hvForward`: whether guest port `guest` may be forwarded to host port `host` (0: any free
+/// port). The listener's address is not the model's to choose: it is always `127.0.0.1`.
+///
+/// # Errors
+///
+/// The model's [`NoForward`].
+pub fn forward(guest: u16, host: u16) -> Result<(), NoForward> {
+    match hologram_hv_policy::hv_forward::run(u64::from(guest), u64::from(host)) {
+        0 => Ok(()),
+        1 => Err(NoForward::GuestPort),
+        _ => Err(NoForward::HostPort),
+    }
+}
+
 /// Why traffic was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -256,7 +394,7 @@ mod tests {
         assert_eq!(engine(true, false, true), Engine::Emulator);
 
         use Call::*;
-        for c in [Wake, Sleep, Run, Type, Console, Files, Stop] {
+        for c in Call::ALL {
             assert_eq!(answer(Window::Other, State::Awake, c), Answer::NoGrant);
             assert!(!granted(Window::Other, c));
             assert!(granted(Window::Own, c));
@@ -276,6 +414,20 @@ mod tests {
         assert_eq!(answer(Window::Own, State::Sleeping, Files), Answer::Busy);
         assert_eq!(answer(Window::Own, State::Waking, Console), Answer::Allow);
         assert_eq!(Answer::Busy.code(), Some("machine.busy"));
+        for c in [Look, Input, Forward, Screen] {
+            assert_eq!(answer(Window::Own, State::Asleep, c), Answer::WakeFirst);
+            assert_eq!(answer(Window::Own, State::Awake, c), Answer::Allow);
+            assert_eq!(answer(Window::Own, State::Waking, c), Answer::Busy);
+        }
+        assert!(screen(1920, 1080) && screen(7680, 4320) && screen(320, 200));
+        assert!(!screen(7681, 4320) && !screen(1920, 4321) && !screen(319, 200) && !screen(0, 0));
+        assert!(input(0, 30, 1) && input(1, 32767, 0) && input(2, 272, 1) && input(3, 120, 0));
+        assert!(!input(0, 0, 1) && !input(0, 300, 1) && !input(1, 32768, 0) && !input(2, 30, 1));
+        assert!(!input(4, 1, 1) && !input(3, 12001, 0) && !input(0, 30, 2));
+        assert_eq!(forward(22, 0), Ok(()));
+        assert_eq!(forward(22, 2222), Ok(()));
+        assert_eq!(forward(0, 2222), Err(NoForward::GuestPort));
+        assert_eq!(forward(22, 22), Err(NoForward::HostPort));
 
         let mut s = State::Asleep;
         for e in [Event::Wake, Event::Ready, Event::Sleep, Event::Slept] {
@@ -328,6 +480,19 @@ mod tests {
                 Err(Refusal::Private),
                 "{p}"
             );
+        }
+    }
+
+    /// The GPU is used exactly when the window is ours, a GPU is present and the renderer started.
+    #[test]
+    fn a_guest_draws_with_the_gpu_only_when_all_three_hold() {
+        for window in [Window::Own, Window::Other] {
+            for present in [false, true] {
+                for renderer in [false, true] {
+                    let want = window == Window::Own && present && renderer;
+                    assert_eq!(gpu(window, present, renderer), want);
+                }
+            }
         }
     }
 }

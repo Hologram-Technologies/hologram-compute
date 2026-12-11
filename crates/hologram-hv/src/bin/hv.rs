@@ -4,11 +4,25 @@
 //! hv import --store DIR --vmlinuz F --agent F --modules DIR --disk F
 //! hv bench  --store DIR --base K [--mem MiB] [--cpus N] [--echo]
 //! hv wake   --store DIR --snapshot K --disk F [--echo]
+//! hv run    --store DIR --snapshot K --disk F --cmd CMD [--sleep]
+//! hv screen --store DIR (--base K | --snapshot K --disk F) --screen WxH [--setup CMD]
+//!           [--png PREFIX] [--measure SECONDS] [--app CMD] [--forward PORT [--ssh KEYFILE]]
+//!           [--resize WxH] [--sleep]
 //! ```
+//!
+//! `screen` gives the machine a screen, a keyboard and a pointer, waits for the guest's desktop,
+//! saves it as a PNG, and measures what looking at it costs while it idles, while keys are
+//! typed, while the pointer moves and while a window is dragged (see `mod screen`).
+//! `--serve PORT` then shows the screen in a browser on this computer (`http://127.0.0.1:PORT/`),
+//! with its keys and pointer: a tool for a person to try the machine, not the app.
 //!
 //! `bench` boots cold, logs in on the console as the QEMU baseline does, runs the baseline's
 //! workload through the agent, and sleeps; `wake` wakes the snapshot, runs the workload again
 //! and sleeps again. Each prints `key value` lines.
+//!
+//! `run` wakes the snapshot, runs one command through the agent, prints what it wrote and exits
+//! with its code. The machine is then powered off and nothing is kept; with `--sleep` it sleeps
+//! instead and its new snapshot is printed, so what the command started is running at the next wake.
 
 use std::collections::HashMap;
 
@@ -38,12 +52,15 @@ pub const WORKLOAD: &str = "TIMEFORMAT=%R; for i in 1 2; do time (perl -e 'my @p
 gzip -c /usr/bin/perl >/dev/null; find /usr/share -xdev | wc -l >/dev/null); done; echo BENCH-DONE; nproc; \
 TIMEFORMAT=%R; time (head -c 16777216 /dev/zero | sha256sum >/dev/null); time (dd if=/dev/zero of=/root/w bs=1M count=256 conv=fsync status=none; rm -f /root/w); echo ALL-$((40+2))-DONE\n";
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 fn main() {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use hologram_hv::kvm::{import, load_base, KvmMachine};
+    #[cfg(not(windows))]
+    use hologram_hv::kvm::{import, load_base, KvmMachine as Vm};
+    #[cfg(windows)]
+    use hologram_hv::whp::{import, load_base, WhpMachine as Vm};
     use hologram_hv::Config;
     use hologram_space::KappaLabel71;
 
@@ -67,12 +84,18 @@ fn main() {
             .unwrap_or_default(),
         echo_console: a.contains_key("echo"),
         listeners: hologram_hv::machine::Listeners::default(),
+        display: a.get("screen").map(|v| {
+            let (w, h) = v.split_once('x').expect("--screen WxH");
+            (w.parse().expect("--screen"), h.parse().expect("--screen"))
+        }),
+        #[cfg(feature = "gpu3d")]
+        gpu: a.contains_key("gpu"),
     };
     let fail = |e: hologram_hv::MachineError| -> ! {
         eprintln!("hv: {e}");
         std::process::exit(1)
     };
-    let workload = |m: &mut KvmMachine| {
+    let workload = |m: &mut Vm| {
         if let Ok(mut w) = m.workspace().lock() {
             w.write_path("bench.sh", WORKLOAD.as_bytes());
         }
@@ -96,7 +119,7 @@ fn main() {
         }
         println!("workload_ok {}", text.contains("ALL-42-DONE"));
     };
-    let report_rss = |m: &KvmMachine| {
+    let report_rss = |m: &Vm| {
         if let Some((mon, guest)) = m.monitor_rss() {
             println!("monitor_rss_bytes {mon}\nguest_resident_bytes {guest}");
         }
@@ -123,7 +146,7 @@ fn main() {
             let cfg = cfg();
             let base = load_base(&cfg.store, &label(get("base"))).unwrap_or_else(|e| fail(e));
             let t0 = Instant::now();
-            let mut m = KvmMachine::boot(cfg, &base).unwrap_or_else(|e| fail(e));
+            let mut m = Vm::boot(cfg, &base).unwrap_or_else(|e| fail(e));
             println!("cold_agent_ready_s {:.3}", m.ready_after.as_secs_f64());
             let login = m.wait_console(b"login: ", Duration::from_secs(60));
             println!(
@@ -146,7 +169,7 @@ fn main() {
         "wake" => {
             let cfg = cfg();
             let t0 = Instant::now();
-            let mut m = KvmMachine::wake(cfg, &label(get("snapshot")), &PathBuf::from(get("disk")))
+            let mut m = Vm::wake(cfg, &label(get("snapshot")), &PathBuf::from(get("disk")))
                 .unwrap_or_else(|e| fail(e));
             println!("wake_agent_ready_s {:.3}", m.ready_after.as_secs_f64());
             let r = m.read_stats();
@@ -174,7 +197,7 @@ fn main() {
         }
         "api" => {
             // The plugin's commands through the handle, each answer checked.
-            use hologram_hv::kvm::native::NativeMachine;
+            type NativeMachine = hologram_hv::native::NativeMachine<Vm>;
             use hologram_hv::{Machine, Window};
             let cfg = cfg();
             let base = load_base(&cfg.store, &label(get("base"))).unwrap_or_else(|e| fail(e));
@@ -299,64 +322,889 @@ fn main() {
         }
         "run" => {
             let cfg = cfg();
-            let mut m = KvmMachine::wake(cfg, &label(get("snapshot")), &PathBuf::from(get("disk")))
+            let mut m = Vm::wake(cfg, &label(get("snapshot")), &PathBuf::from(get("disk")))
                 .unwrap_or_else(|e| fail(e));
             let o = m
                 .run_cmd(&get("cmd"), "", Duration::from_secs(600))
                 .unwrap_or_else(|e| fail(e));
             print!("{}", String::from_utf8_lossy(&o.stdout));
             eprint!("{}", String::from_utf8_lossy(&o.stderr));
-            m.power_off();
+            if a.contains_key("sleep") {
+                // Keep what the command left running: the machine sleeps and its snapshot is named.
+                let t = Instant::now();
+                let (snap, s) = m.sleep_now().unwrap_or_else(|e| fail(e));
+                println!("sleep_s {:.3}", t.elapsed().as_secs_f64());
+                println!(
+                    "snapshot {}\nsleep_bytes_written {}",
+                    snap.as_str(),
+                    s.bytes_written
+                );
+            } else {
+                m.power_off();
+            }
             std::process::exit(o.exit_code);
         }
+        "screen" => {
+            let cfg = cfg();
+            let t0 = Instant::now();
+            let mut m = match a.get("snapshot") {
+                Some(k) => Vm::wake(cfg, &label(k.clone()), &PathBuf::from(get("disk"))),
+                None => {
+                    load_base(&cfg.store, &label(get("base"))).and_then(|base| Vm::boot(cfg, &base))
+                }
+            }
+            .unwrap_or_else(|e| fail(e));
+            println!("agent_ready_s {:.3}", m.ready_after.as_secs_f64());
+            screen::run(&mut m, &a, t0);
+            report_rss(&m);
+            if a.contains_key("sleep") {
+                let t = Instant::now();
+                let (snap, s) = m.sleep_now().unwrap_or_else(|e| fail(e));
+                println!("sleep_s {:.3}", t.elapsed().as_secs_f64());
+                println!(
+                    "snapshot {}\nsleep_bytes_written {}",
+                    snap.as_str(),
+                    s.bytes_written
+                );
+            } else {
+                m.power_off();
+            }
+        }
         _ => {
-            eprintln!("usage: hv import|bench|wake|run (see the source's header)");
+            eprintln!("usage: hv import|bench|wake|run|screen (see the source's header)");
             std::process::exit(2);
         }
     }
 }
 
-/// `hv whp --vmlinuz F --initrd F [--mem MiB] [--exits N]`: boot the kernel on the Windows
-/// Hypervisor Platform and print its console (see `whp.rs` for how far that goes today).
-#[cfg(windows)]
-fn main() {
-    let (cmd, a) = args();
-    let _ = WORKLOAD;
-    if cmd != "whp" {
-        eprintln!("usage: hv whp --vmlinuz F --initrd F [--mem MiB] [--exits N]");
-        std::process::exit(2);
+/// `hv screen`: the screen, the keyboard, the pointer and a forwarded port, exercised and timed.
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+mod screen {
+    use std::collections::HashMap;
+    use std::f64::consts::TAU;
+    use std::io::{Read, Write};
+    use std::time::{Duration, Instant};
+
+    #[cfg(not(windows))]
+    use hologram_hv::kvm::KvmMachine as Vm;
+    #[cfg(windows)]
+    use hologram_hv::whp::WhpMachine as Vm;
+    use hologram_hv::{Frame, Input};
+
+    fn crc32(data: &[u8]) -> u32 {
+        let table: Vec<u32> = (0..256u32)
+            .map(|n| {
+                (0..8).fold(n, |c, _| {
+                    if c & 1 == 1 {
+                        0xedb8_8320 ^ (c >> 1)
+                    } else {
+                        c >> 1
+                    }
+                })
+            })
+            .collect();
+        !data.iter().fold(!0u32, |c, b| {
+            table[((c ^ u32::from(*b)) & 0xff) as usize] ^ (c >> 8)
+        })
     }
-    let get = |k: &str| {
-        a.get(k)
-            .cloned()
-            .unwrap_or_else(|| panic!("--{k} is required"))
-    };
-    let bz = std::fs::read(get("vmlinuz")).expect("vmlinuz");
-    let elf = hologram_hv::boot::vmlinux_from_bzimage(&bz).expect("a bzImage");
-    let initrd = std::fs::read(get("initrd")).expect("initrd");
-    let mem = a.get("mem").map_or(512, |v| v.parse().expect("--mem")) << 20;
-    let exits = a
-        .get("exits")
-        .map_or(2_000_000, |v| v.parse().expect("--exits"));
-    let t0 = std::time::Instant::now();
-    let mut m = match hologram_hv::whp::WhpMachine::new(mem, &elf, &initrd) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("hv: {e}");
-            std::process::exit(1);
+
+    /// An uncompressed PNG of B8G8R8X8 pixels (no dependency; a screenshot is proof, not a codec).
+    fn png(w: u32, h: u32, bgrx: &[u8]) -> Vec<u8> {
+        let mut raw = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
+        for row in bgrx.chunks(w as usize * 4).take(h as usize) {
+            raw.push(0);
+            for p in row.chunks(4) {
+                raw.extend_from_slice(&[p[2], p[1], p[0]]);
+            }
         }
-    };
-    let out = m.run(exits).unwrap_or_else(|e| {
-        eprintln!("hv: {e}");
-        m.console()
-    });
-    print!("{}", String::from_utf8_lossy(&out));
-    eprintln!(
-        "
-hv: {} console bytes in {:.3} s",
-        out.len(),
-        t0.elapsed().as_secs_f64()
-    );
+        let mut z = vec![0x78, 0x01];
+        let mut blocks = raw.chunks(65535).peekable();
+        while let Some(b) = blocks.next() {
+            z.push(u8::from(blocks.peek().is_none()));
+            z.extend_from_slice(&(b.len() as u16).to_le_bytes());
+            z.extend_from_slice(&(!(b.len() as u16)).to_le_bytes());
+            z.extend_from_slice(b);
+        }
+        let (mut s1, mut s2) = (1u32, 0u32);
+        for chunk in raw.chunks(5552) {
+            for b in chunk {
+                s1 += u32::from(*b);
+                s2 += s1;
+            }
+            s1 %= 65521;
+            s2 %= 65521;
+        }
+        z.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |ty: &[u8; 4], data: &[u8]| {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let mut body = ty.to_vec();
+            body.extend_from_slice(data);
+            out.extend_from_slice(&body);
+            out.extend_from_slice(&crc32(&body).to_be_bytes());
+        };
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        chunk(b"IHDR", &ihdr);
+        chunk(b"IDAT", &z);
+        chunk(b"IEND", &[]);
+        out
+    }
+
+    /// The screen as a viewer would hold it: built only from the rectangles the looks returned.
+    #[derive(Default)]
+    struct Canvas {
+        w: u32,
+        h: u32,
+        px: Vec<u8>,
+    }
+
+    impl Canvas {
+        fn apply(&mut self, f: &Frame) {
+            if f.width == 0 {
+                return;
+            }
+            if (self.w, self.h) != (f.width, f.height) {
+                (self.w, self.h) = (f.width, f.height);
+                self.px = vec![0; f.width as usize * f.height as usize * 4];
+            }
+            let mut at = 0;
+            for r in &f.rects {
+                let row = r.w as usize * 4;
+                for y in 0..r.h as usize {
+                    let to = ((r.y as usize + y) * self.w as usize + r.x as usize) * 4;
+                    self.px[to..to + row].copy_from_slice(&f.pixels[at..at + row]);
+                    at += row;
+                }
+            }
+        }
+    }
+
+    fn pick(v: &mut [f64], q: f64) -> f64 {
+        if v.is_empty() {
+            return 0.0;
+        }
+        v.sort_by(f64::total_cmp);
+        v[((v.len() - 1) as f64 * q).round() as usize]
+    }
+
+    /// Of the tiles a stretch of looks changed, how many were a picture already seen (by name).
+    #[derive(Default)]
+    struct Repeats {
+        /// Each name, and the count of tiles seen when it was last seen.
+        last: HashMap<[u8; 32], u64>,
+        seen: u64,
+        counted: u64,
+        /// Seen again within 256 tiles, within 4096, ever.
+        again: [u64; 3],
+    }
+
+    impl Repeats {
+        fn see(&mut self, names: &[[u8; 32]], count: bool) {
+            for name in names {
+                self.seen += 1;
+                let before = self.last.insert(*name, self.seen);
+                if !count {
+                    continue;
+                }
+                self.counted += 1;
+                if let Some(at) = before {
+                    let ago = self.seen - at;
+                    self.again[0] += u64::from(ago <= 256);
+                    self.again[1] += u64::from(ago <= 4096);
+                    self.again[2] += 1;
+                }
+            }
+        }
+
+        fn say(&self, what: &str) {
+            println!(
+                "tiles_{what}_changed {}\ntiles_{what}_seen_in_last_256 {}\ntiles_{what}_seen_in_last_4096 {}\ntiles_{what}_seen_ever {}\ntiles_{what}_distinct {}",
+                self.counted,
+                self.again[0],
+                self.again[1],
+                self.again[2],
+                self.last.len(),
+            );
+        }
+    }
+
+    /// Look at the screen for `secs` while `act` drives it, and print what the looks cost.
+    fn measure(m: &Vm, canvas: &mut Canvas, name: &str, secs: f64, mut act: impl FnMut(&Vm, f64)) {
+        let d = m.display();
+        let first = m.look(false);
+        canvas.apply(&first);
+        let (mut bytes, mut copy, mut done) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut frames, mut total) = (first.frames, 0u64);
+        let (flushed0, read0) = d.work();
+        let gpu0 = d.gpu_work();
+        let t0 = Instant::now();
+        while t0.elapsed().as_secs_f64() < secs {
+            act(m, t0.elapsed().as_secs_f64());
+            if !d.wait(Duration::from_millis(2)) {
+                continue;
+            }
+            let t = Instant::now();
+            let f = m.look(false);
+            let took = t.elapsed();
+            // Every frame the guest finished costs a look, whether or not it changed a tile.
+            copy.push(took.as_secs_f64() * 1e3);
+            frames = f.frames;
+            if f.rects.is_empty() {
+                continue;
+            }
+            total += f.pixels.len() as u64;
+            bytes.push(f.pixels.len() as f64);
+            done.push((f.waited.unwrap_or_default() + took).as_secs_f64() * 1e3);
+            frames = f.frames;
+            canvas.apply(&f);
+        }
+        println!(
+            "{name}_guest_fps {:.1}\n{name}_looks {}\n{name}_looks_with_change {}\n{name}_bytes_per_s {:.0}\n{name}_bytes_per_look_median {:.0}\n{name}_bytes_per_look_least {:.0}\n{name}_copy_ms_median {:.3}\n{name}_copy_ms_p95 {:.3}\n{name}_frame_done_to_rects_ms_median {:.3}\n{name}_frame_done_to_rects_ms_p95 {:.3}",
+            (frames - first.frames) as f64 / secs,
+            copy.len(),
+            bytes.len(),
+            total as f64 / secs,
+            pick(&mut bytes, 0.5),
+            pick(&mut bytes, 0.0),
+            pick(&mut copy, 0.5),
+            pick(&mut copy, 0.95),
+            pick(&mut done, 0.5),
+            pick(&mut done, 0.95),
+        );
+        // Of the screen, how much the guest flushed for a frame and how much a look read.
+        let (flushed, read) = d.work();
+        let screen = (f64::from(first.width) * f64::from(first.height)).max(1.0);
+        let per = |px: u64, n: u64| px as f64 / n.max(1) as f64 / screen * 100.0;
+        println!(
+            "{name}_flushed_percent_of_screen_per_frame {:.2}
+{name}_read_percent_of_screen_per_look {:.2}",
+            per(flushed - flushed0, frames - first.frames),
+            per(read - read0, copy.len() as u64),
+        );
+        if d.gpu() {
+            // With the renderer: what a frame cost the host, apart from what a look costs.
+            let (wait, back, bytes, obey, span, count) = d.gpu_work();
+            let n = (frames - first.frames).max(1) as f64;
+            println!(
+                "{name}_gpu_fence_wait_ms_per_frame {:.3}\n{name}_gpu_read_back_ms_per_frame {:.3}\n{name}_gpu_read_back_bytes_per_frame {:.0}\n{name}_gpu_commands_ms_per_frame {:.3}\n{name}_gpu_first_command_to_flush_ms_per_frame {:.3}\n{name}_gpu_commands_per_frame {:.1}",
+                (wait - gpu0.0) as f64 / 1e6 / n,
+                (back - gpu0.1) as f64 / 1e6 / n,
+                (bytes - gpu0.2) as f64 / n,
+                (obey - gpu0.3) as f64 / 1e6 / n,
+                (span - gpu0.4) as f64 / 1e6 / n,
+                (count - gpu0.5) as f64 / n,
+            );
+        }
+    }
+
+    /// Processor time this process has used, in seconds.
+    #[cfg(windows)]
+    fn cpu_seconds() -> Option<f64> {
+        hologram_hv::whp::sys::cpu_seconds()
+    }
+
+    /// Processor time this process has used, in seconds (`/proc/self/stat`, 100 ticks a second).
+    #[cfg(not(windows))]
+    fn cpu_seconds() -> Option<f64> {
+        let s = std::fs::read_to_string("/proc/self/stat").ok()?;
+        let mut f = s.rsplit_once(')')?.1.split_whitespace().skip(11);
+        let (u, k): (f64, f64) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?);
+        Some((u + k) / 100.0)
+    }
+
+    /// Look until nothing has changed for `quiet`, at most `limit`.
+    fn settle(m: &Vm, canvas: &mut Canvas, quiet: Duration, limit: Duration) {
+        let (t0, mut last) = (Instant::now(), Instant::now());
+        while last.elapsed() < quiet && t0.elapsed() < limit {
+            if m.display().wait(Duration::from_millis(50)) {
+                let f = m.look(false);
+                if !f.rects.is_empty() {
+                    canvas.apply(&f);
+                    last = Instant::now();
+                }
+            }
+        }
+    }
+
+    fn save(prefix: Option<&String>, what: &str, canvas: &Canvas) {
+        let Some(prefix) = prefix else { return };
+        let path = format!("{prefix}-{what}.png");
+        match std::fs::write(&path, png(canvas.w, canvas.h, &canvas.px)) {
+            Ok(()) => println!("png {path}"),
+            Err(e) => println!("png_failed {path} {e}"),
+        }
+    }
+
+    pub fn run(m: &mut Vm, a: &HashMap<String, String>, t0: Instant) {
+        let agent = |m: &mut Vm, what: &str, cmd: &str| match m.run_cmd(
+            cmd,
+            "",
+            Duration::from_secs(900),
+        ) {
+            Ok(o) => {
+                println!("{what}_exit {}", o.exit_code);
+                let text = [o.stdout.as_slice(), o.stderr.as_slice()].concat();
+                let all = String::from_utf8_lossy(&text).lines().count();
+                if all > 60 {
+                    println!("{what}_lines_not_shown {} (the last 60 follow)", all - 60);
+                }
+                for l in String::from_utf8_lossy(&text)
+                    .lines()
+                    .rev()
+                    .take(60)
+                    .collect::<Vec<_>>()
+                    .iter()
+                    .rev()
+                {
+                    println!("{what}| {l}");
+                }
+            }
+            Err(e) => println!("{what}_failed {e}"),
+        };
+        if let Some(cmd) = a.get("setup") {
+            agent(m, "setup", cmd);
+        }
+        let mut canvas = Canvas::default();
+        // The first frame: the guest's driver has found the screen and drawn on it.
+        while canvas.w == 0 && t0.elapsed() < Duration::from_secs(180) {
+            if m.display().wait(Duration::from_millis(100)) {
+                canvas.apply(&m.look(false));
+            }
+        }
+        println!("first_frame_s {:.3}", t0.elapsed().as_secs_f64());
+        // A machine woken with another screen than it slept with: wait for the guest to adopt it.
+        if let Some(want) = m.display().size() {
+            let t = Instant::now();
+            while (canvas.w, canvas.h) != want && t.elapsed() < Duration::from_secs(90) {
+                if m.display().wait(Duration::from_millis(100)) {
+                    canvas.apply(&m.look(false));
+                }
+            }
+            if t.elapsed() > Duration::from_millis(200) {
+                println!("size_adopted_s {:.3}", t.elapsed().as_secs_f64());
+            }
+        }
+        println!("screen {}x{}", canvas.w, canvas.h);
+        if canvas.w == 0 {
+            return;
+        }
+        let png_prefix = a.get("png");
+        settle(
+            m,
+            &mut canvas,
+            Duration::from_secs(4),
+            Duration::from_secs(120),
+        );
+        println!("desktop_settled_s {:.3}", t0.elapsed().as_secs_f64());
+        save(png_prefix, "desktop", &canvas);
+        let t = Instant::now();
+        let whole = m.look(true);
+        println!(
+            "whole_look_ms {:.3}\nwhole_look_bytes {}",
+            t.elapsed().as_secs_f64() * 1e3,
+            whole.pixels.len()
+        );
+
+        if let Some((w, h)) = a.get("resize").and_then(|v| v.split_once('x')) {
+            let (w, h) = (w.parse().expect("--resize"), h.parse().expect("--resize"));
+            let t = Instant::now();
+            m.resize(w, h);
+            while (canvas.w, canvas.h) != (w, h) && t.elapsed() < Duration::from_secs(30) {
+                if m.display().wait(Duration::from_millis(20)) {
+                    canvas.apply(&m.look(false));
+                }
+            }
+            println!(
+                "resize_to {}x{}\nresize_s {:.3}",
+                canvas.w,
+                canvas.h,
+                t.elapsed().as_secs_f64()
+            );
+            settle(
+                m,
+                &mut canvas,
+                Duration::from_secs(3),
+                Duration::from_secs(60),
+            );
+            save(png_prefix, "resized", &canvas);
+        }
+
+        if let Some(secs) = a
+            .get("measure")
+            .map(|v| v.parse::<f64>().expect("--measure"))
+        {
+            let (cpu, t) = (cpu_seconds(), Instant::now());
+            measure(m, &mut canvas, "idle", secs, |_, _| {});
+            if let (Some(a), Some(b)) = (cpu, cpu_seconds()) {
+                // Of one processor: 100 is one host processor busy the whole time.
+                println!(
+                    "idle_host_cpu_percent {:.1}",
+                    (b - a) / t.elapsed().as_secs_f64() * 100.0
+                );
+            }
+            if let Some((mon, guest)) = m.monitor_rss() {
+                println!(
+                    "idle_monitor_bytes {mon}
+idle_guest_resident_bytes {guest}"
+                );
+            }
+            if let Some(cmd) = a.get("app") {
+                // GNOME opens on its overview: Escape leaves it, so the app's window has the keys.
+                for down in [true, false] {
+                    m.send_input(Input::Key { code: 1, down });
+                }
+                settle(
+                    m,
+                    &mut canvas,
+                    Duration::from_secs(1),
+                    Duration::from_secs(10),
+                );
+                agent(m, "app", cmd);
+                // Its window is on the screen once the screen changes.
+                let _ = m.display().wait(Duration::from_secs(60));
+                settle(
+                    m,
+                    &mut canvas,
+                    Duration::from_secs(3),
+                    Duration::from_secs(60),
+                );
+                save(png_prefix, "app", &canvas);
+            }
+            // Typing: "hologram ", a key down or up every 40 ms.
+            let keys = [35u16, 24, 38, 24, 34, 19, 30, 50, 57];
+            let mut sent = 0usize;
+            measure(m, &mut canvas, "typing", secs, |m, t| {
+                while (sent as f64) * 0.04 < t {
+                    let code = keys[(sent / 2) % keys.len()];
+                    m.send_input(Input::Key {
+                        code,
+                        down: sent.is_multiple_of(2),
+                    });
+                    sent += 1;
+                }
+            });
+            if sent % 2 == 1 {
+                m.send_input(Input::Key {
+                    code: keys[(sent / 2) % keys.len()],
+                    down: false,
+                });
+            }
+            println!("typing_keys_sent {}", sent / 2);
+            settle(
+                m,
+                &mut canvas,
+                Duration::from_secs(1),
+                Duration::from_secs(10),
+            );
+            save(png_prefix, "typed", &canvas);
+
+            // How long a key takes to reach the screen: one key at a time, the screen quiet
+            // before each. `key_to_frame` ends when the guest has finished the frame that shows
+            // it (the guest's part: the key delivered, the program drawing, the flush);
+            // `key_to_rects` ends when the look has returned its pixels (the monitor's part
+            // added).
+            let d = m.display();
+            let (mut to_frame, mut to_rects) = (Vec::new(), Vec::new());
+            let tries = 40usize;
+            for i in 0..tries {
+                settle(
+                    m,
+                    &mut canvas,
+                    Duration::from_millis(150),
+                    Duration::from_secs(2),
+                );
+                let code = keys[i % keys.len()];
+                let t = Instant::now();
+                m.send_input(Input::Key { code, down: true });
+                while t.elapsed() < Duration::from_millis(500) {
+                    if !d.wait(Duration::from_millis(1)) {
+                        continue;
+                    }
+                    let before = t.elapsed();
+                    let f = m.look(false);
+                    let now = t.elapsed();
+                    if f.rects.is_empty() {
+                        continue;
+                    }
+                    canvas.apply(&f);
+                    let flushed = before.saturating_sub(f.waited.unwrap_or_default());
+                    to_frame.push(flushed.as_secs_f64() * 1e3);
+                    to_rects.push(now.as_secs_f64() * 1e3);
+                    break;
+                }
+                m.send_input(Input::Key { code, down: false });
+            }
+            println!(
+                "key_seen {} of {tries}
+key_to_frame_ms_median {:.3}
+key_to_frame_ms_p95 {:.3}
+key_to_rects_ms_median {:.3}
+key_to_rects_ms_p95 {:.3}",
+                to_rects.len(),
+                pick(&mut to_frame, 0.5),
+                pick(&mut to_frame, 0.95),
+                pick(&mut to_rects, 0.5),
+                pick(&mut to_rects, 0.95),
+            );
+            // The same looks as tiles in one buffer kept across looks: what a look costs then.
+            let mut tiles = Vec::new();
+            let (mut cost, mut held) = (Vec::new(), 0usize);
+            // Each changed tile named, and how many were a picture already seen: among the 256
+            // tiles changed before it, the 4096 before it, or ever. What is on the screen now
+            // is seen first and not counted, so a tile that goes back to it counts.
+            let mut names = Vec::new();
+            let mut repeats = Repeats::default();
+            let _ = m.look_tiles(true, &mut tiles);
+            hologram_hv::virtio::gpu::name_tiles(&mut tiles, &mut names);
+            repeats.see(&names, false);
+            let mut naming = Vec::new();
+            for i in 0..tries {
+                let code = keys[i % keys.len()];
+                m.send_input(Input::Key { code, down: true });
+                m.send_input(Input::Key { code, down: false });
+                let t = Instant::now();
+                while t.elapsed() < Duration::from_millis(200) {
+                    if !d.wait(Duration::from_millis(1)) {
+                        continue;
+                    }
+                    let c = Instant::now();
+                    let _ = m.look_tiles(false, &mut tiles);
+                    if !tiles.is_empty() {
+                        cost.push(c.elapsed().as_secs_f64() * 1e3);
+                        held = held.max(tiles.capacity());
+                        let c = Instant::now();
+                        hologram_hv::virtio::gpu::name_tiles(&mut tiles, &mut names);
+                        naming.push(c.elapsed().as_secs_f64() * 1e3);
+                        repeats.see(&names, true);
+                    }
+                }
+            }
+            println!(
+                "tiles_looks {}
+tiles_look_ms_median {:.3}
+tiles_look_ms_p95 {:.3}
+tiles_buffer_bytes {held}",
+                cost.len(),
+                pick(&mut cost, 0.5),
+                pick(&mut cost, 0.95),
+            );
+            if !naming.is_empty() {
+                println!(
+                    "tiles_name_ms_median {:.3}\ntiles_name_ms_p95 {:.3}",
+                    pick(&mut naming, 0.5),
+                    pick(&mut naming, 0.95),
+                );
+            }
+            repeats.say("typing");
+            // The canvas missed those looks: take the screen whole again.
+            canvas.apply(&m.look(true));
+
+            // The pointer on a circle, a position every 8 ms.
+            let at = |t: f64, r: f64| {
+                let (x, y) = (
+                    0.5 + r * (t * TAU / 2.0).cos(),
+                    0.5 + r * (t * TAU / 2.0).sin(),
+                );
+                Input::Move {
+                    x: (x * 32767.0) as u16,
+                    y: (y * 32767.0) as u16,
+                }
+            };
+            let mut moved = 0usize;
+            measure(m, &mut canvas, "pointer", secs, |m, t| {
+                while (moved as f64) * 0.008 < t {
+                    m.send_input(at(t, 0.3));
+                    moved += 1;
+                }
+            });
+            m.send_input(Input::Move { x: 16384, y: 16384 });
+            std::thread::sleep(Duration::from_millis(300));
+            let p = m.look(false);
+            canvas.apply(&p);
+            println!(
+                "pointer_sent_to_centre_guest_has_it_at {} {} of {}x{} visible {}\npointer_image_bytes {}",
+                p.pointer.x,
+                p.pointer.y,
+                p.width,
+                p.height,
+                p.pointer.visible,
+                m.display().pointer_image().len()
+            );
+
+            // A window dragged on a circle: Super held, the left button down on the window.
+            m.send_input(Input::Key {
+                code: 125,
+                down: true,
+            });
+            // The keyboard and the pointer are two devices: the guest must have the key first.
+            std::thread::sleep(Duration::from_millis(200));
+            m.send_input(Input::Button {
+                code: 0x110,
+                down: true,
+            });
+            let mut dragged = 0usize;
+            measure(m, &mut canvas, "drag", secs, |m, t| {
+                while (dragged as f64) * 0.008 < t {
+                    m.send_input(at(t, 0.1));
+                    dragged += 1;
+                }
+            });
+            // Still held: the window is wherever the drag left it.
+            save(png_prefix, "dragging", &canvas);
+            // Three more seconds of the same drag looked at as tiles, each named: how many of
+            // the tiles a moving window changes are a picture already seen.
+            {
+                let (mut tiles, mut names) = (Vec::new(), Vec::new());
+                let mut repeats = Repeats::default();
+                let _ = m.look_tiles(true, &mut tiles);
+                hologram_hv::virtio::gpu::name_tiles(&mut tiles, &mut names);
+                repeats.see(&names, false);
+                let (t, mut sent) = (Instant::now(), 0usize);
+                while t.elapsed() < Duration::from_secs(3) {
+                    let now = t.elapsed().as_secs_f64();
+                    while (sent as f64) * 0.008 < now {
+                        m.send_input(at(now, 0.1));
+                        sent += 1;
+                    }
+                    if !d.wait(Duration::from_millis(1)) {
+                        continue;
+                    }
+                    let _ = m.look_tiles(false, &mut tiles);
+                    hologram_hv::virtio::gpu::name_tiles(&mut tiles, &mut names);
+                    repeats.see(&names, true);
+                }
+                repeats.say("drag");
+                // The canvas missed those looks: take the screen whole again.
+                canvas.apply(&m.look(true));
+            }
+            m.send_input(Input::Button {
+                code: 0x110,
+                down: false,
+            });
+            m.send_input(Input::Key {
+                code: 125,
+                down: false,
+            });
+            settle(
+                m,
+                &mut canvas,
+                Duration::from_secs(2),
+                Duration::from_secs(20),
+            );
+            save(png_prefix, "dragged", &canvas);
+
+            // What a viewer built from rectangles alone, against the screen itself.
+            let whole = m.look(true);
+            let differing = whole
+                .pixels
+                .chunks(4)
+                .zip(canvas.px.chunks(4))
+                .filter(|(a, b)| a[..3] != b[..3])
+                .count();
+            println!(
+                "rectangles_rebuild_the_screen {} ({} of {} pixels differ)",
+                differing == 0 && whole.pixels.len() == canvas.px.len(),
+                differing,
+                whole.pixels.len() / 4
+            );
+        }
+
+        if let Some(port) = a
+            .get("forward")
+            .map(|v| v.parse::<u16>().expect("--forward"))
+        {
+            let (kind, x, y) = (hologram_hv::policy::forward(port, 0), 0, 0);
+            let _ = (x, y);
+            println!("forward_model_says {kind:?}");
+            match m.forwards().open(0, port) {
+                Ok(host) => {
+                    println!("forward 127.0.0.1:{host} -> guest {port}");
+                    let t = Instant::now();
+                    let mut banner = [0u8; 64];
+                    let n = std::net::TcpStream::connect(("127.0.0.1", host))
+                        .and_then(|mut s| {
+                            s.set_read_timeout(Some(Duration::from_secs(10)))?;
+                            s.read(&mut banner)
+                        })
+                        .unwrap_or(0);
+                    println!(
+                        "forward_first_bytes_ms {:.1}\nforward_first_bytes {:?}",
+                        t.elapsed().as_secs_f64() * 1e3,
+                        String::from_utf8_lossy(&banner[..n]).trim_end()
+                    );
+                    if let Some(key) = a.get("ssh") {
+                        let t = Instant::now();
+                        let o = std::process::Command::new("ssh")
+                            .args(["-i", key, "-p", &host.to_string()])
+                            .args([
+                                "-o",
+                                "StrictHostKeyChecking=no",
+                                "-o",
+                                "UserKnownHostsFile=/dev/null",
+                            ])
+                            .args([
+                                "-o",
+                                "BatchMode=yes",
+                                "-o",
+                                "ConnectTimeout=20",
+                                "-o",
+                                "LogLevel=ERROR",
+                            ])
+                            .args(["root@127.0.0.1", "echo over-ssh; uname -sr; hostname"])
+                            .output();
+                        match o {
+                            Ok(o) => {
+                                println!(
+                                    "ssh_exit {:?}\nssh_s {:.3}",
+                                    o.status.code(),
+                                    t.elapsed().as_secs_f64()
+                                );
+                                let _ = std::io::stdout().write_all(&o.stdout);
+                                let _ = std::io::stdout().write_all(&o.stderr);
+                            }
+                            Err(e) => println!("ssh_failed {e}"),
+                        }
+                    }
+                    println!("forward_closed {}", m.forwards().close(host));
+                    let refused = std::net::TcpStream::connect(("127.0.0.1", host)).is_err();
+                    println!("forward_refused_after_close {refused}");
+                }
+                Err(e) => println!("forward_failed {e}"),
+            }
+        }
+
+        if let Some(port) = a.get("serve").map(|v| v.parse::<u16>().expect("--serve")) {
+            serve(m, port);
+        }
+    }
+
+    /// One request: its first line and its body.
+    fn request(s: &mut std::net::TcpStream) -> Option<(String, Vec<u8>)> {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let end = loop {
+            if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break i + 4;
+            }
+            let n = s.read(&mut chunk).ok()?;
+            if n == 0 || buf.len() > 1 << 16 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        };
+        let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+        let len = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(1 << 20);
+        let mut body = buf[end..].to_vec();
+        while body.len() < len {
+            let n = s.read(&mut chunk).ok()?;
+            if n == 0 {
+                return None;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        let line = String::from_utf8_lossy(&buf[..end]);
+        Some((line.lines().next()?.to_string(), body))
+    }
+
+    /// `--serve PORT`: the screen in a browser on this computer, for a person to try. A page on
+    /// `127.0.0.1` posts its keys and pointer and gets back the tiles that changed. One request
+    /// at a time, one connection each; nothing leaves the computer. A test tool, not the app.
+    fn serve(m: &Vm, port: u16) {
+        let l = match std::net::TcpListener::bind(("127.0.0.1", port)) {
+            Ok(l) => l,
+            Err(e) => return println!("serve_failed {e}"),
+        };
+        println!("serve http://127.0.0.1:{port}/");
+        // One viewer at a time: the sums of what was shown are of one screen. The newest page
+        // takes over, and the page before it is told so.
+        let mut viewer = String::new();
+        for mut s in l.incoming().flatten() {
+            let _ = s.set_nodelay(true);
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            let Some((line, body)) = request(&mut s) else {
+                continue;
+            };
+            let (kind, out): (&str, Vec<u8>) = if line.starts_with("GET / ") {
+                (
+                    "text/html; charset=utf-8",
+                    include_bytes!("view.html").to_vec(),
+                )
+            } else if line.starts_with("POST /off") {
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                println!("serve_off");
+                return;
+            } else if line.starts_with("POST /io") {
+                for e in body.as_chunks::<8>().0 {
+                    let word = |i: usize| u16::from_le_bytes([e[i], e[i + 1]]);
+                    let (down, code) = (e[1] != 0, word(2));
+                    let _ = m.send_input(match e[0] {
+                        0 => Input::Key { code, down },
+                        1 => Input::Move {
+                            x: word(4),
+                            y: word(6),
+                        },
+                        2 => Input::Button { code, down },
+                        _ => Input::Wheel {
+                            dx: i32::from(word(4) as i16),
+                            dy: i32::from(word(6) as i16),
+                        },
+                    });
+                }
+                let id = line
+                    .split("id=")
+                    .nth(1)
+                    .map(|v| v.chars().take_while(char::is_ascii_alphanumeric).collect())
+                    .unwrap_or_default();
+                let first = line.contains("whole=1");
+                if first {
+                    viewer.clone_from(&id);
+                } else if id != viewer {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    continue;
+                }
+                let whole = first;
+                if !whole {
+                    // The page asks again at once: wait here a little for the guest to draw.
+                    let _ = m.display().wait(Duration::from_millis(8));
+                }
+                let t = Instant::now();
+                let f = m.look(whole);
+                let took = t.elapsed().as_micros() as u32;
+                let mut out = Vec::with_capacity(16 + f.rects.len() * 16 + f.pixels.len());
+                for v in [f.width, f.height, f.rects.len() as u32, took] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+                for r in &f.rects {
+                    for v in [r.x, r.y, r.w, r.h] {
+                        out.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+                out.extend_from_slice(&f.pixels);
+                ("application/octet-stream", out)
+            } else {
+                ("text/plain", Vec::new())
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                out.len()
+            );
+            let _ = s
+                .write_all(head.as_bytes())
+                .and_then(|()| s.write_all(&out));
+        }
+    }
 }
 
 #[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]

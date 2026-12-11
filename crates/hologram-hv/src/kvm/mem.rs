@@ -98,20 +98,25 @@ impl GuestRam {
         self.ptr as u64
     }
 
-    fn check(&self, gpa: u64, n: usize) -> Result<(), OutOfRange> {
-        let end = gpa.checked_add(n as u64).ok_or(OutOfRange)?;
-        if end > self.len {
-            return Err(OutOfRange);
-        }
-        Ok(())
+    /// The place in this RAM of the `n` bytes at guest physical `gpa` (`layout::ram_offset`).
+    fn place(&self, gpa: u64, n: usize) -> Result<u64, OutOfRange> {
+        crate::layout::ram_offset(self.len, gpa, n as u64).ok_or(OutOfRange)
     }
 
-    /// Mark pages `[gpa, gpa + n)` as written by the host.
-    fn mark(&self, gpa: u64, n: usize) {
+    /// `n` bytes from `at`, a place in this RAM, are inside it.
+    fn within(&self, at: u64, n: usize) -> Result<(), OutOfRange> {
+        match at.checked_add(n as u64) {
+            Some(end) if end <= self.len => Ok(()),
+            _ => Err(OutOfRange),
+        }
+    }
+
+    /// Mark the pages of `n` bytes from `at`, a place in this RAM, as written by the host.
+    fn mark(&self, at: u64, n: usize) {
         if n == 0 {
             return;
         }
-        for p in gpa / PAGE..=(gpa + n as u64 - 1) / PAGE {
+        for p in at / PAGE..=(at + n as u64 - 1) / PAGE {
             self.host_dirty[(p / 64) as usize].fetch_or(1 << (p % 64), Ordering::Relaxed);
         }
     }
@@ -149,28 +154,51 @@ impl GuestRam {
 
     /// Copy page `i` out.
     pub fn read_page(&self, i: u64, out: &mut [u8; PAGE as usize]) -> Result<(), OutOfRange> {
-        self.read(i * PAGE, out)
+        self.within(i * PAGE, out.len())?;
+        // SAFETY: the page is inside the mapping (checked above) and `out` is ours.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                self.ptr.add((i * PAGE) as usize),
+                out.as_mut_ptr(),
+                out.len(),
+            );
+        };
+        Ok(())
     }
 }
 
 impl GuestMem for GuestRam {
     fn read(&self, gpa: u64, buf: &mut [u8]) -> Result<(), OutOfRange> {
-        self.check(gpa, buf.len())?;
+        let at = self.place(gpa, buf.len())?;
         // SAFETY: the range is inside the mapping (checked above) and `buf` is ours.
         unsafe {
-            std::ptr::copy_nonoverlapping(self.ptr.add(gpa as usize), buf.as_mut_ptr(), buf.len())
+            std::ptr::copy_nonoverlapping(self.ptr.add(at as usize), buf.as_mut_ptr(), buf.len())
         };
         Ok(())
     }
 
     fn write(&self, gpa: u64, data: &[u8]) -> Result<(), OutOfRange> {
-        self.check(gpa, data.len())?;
+        let at = self.place(gpa, data.len())?;
         // SAFETY: as for `read`.
         unsafe {
-            std::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr.add(gpa as usize), data.len())
+            std::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr.add(at as usize), data.len())
         };
-        self.mark(gpa, data.len());
+        self.mark(at, data.len());
         Ok(())
+    }
+
+    fn host(&self, gpa: u64, len: usize) -> Option<*mut u8> {
+        // Above 4 GiB a guest address is not its place in this memory: `place` gives the place,
+        // and only for a range that lies whole in one part of it.
+        let at = self.place(gpa, len).ok()?;
+        // SAFETY: the range is inside the mapping (checked above); the address is only formed.
+        Some(unsafe { self.ptr.add(at as usize) })
+    }
+
+    fn wrote(&self, gpa: u64, len: usize) {
+        if let Ok(at) = self.place(gpa, len) {
+            self.mark(at, len);
+        }
     }
 }
 

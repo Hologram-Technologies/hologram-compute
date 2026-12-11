@@ -16,6 +16,9 @@ on:
     paths:
       - ".github/workflows/kernel-oracle.yml"
       - "vv/kernel/**"
+      # counted by the Kernel census workflow, which runs no lockstep leg
+      - "!vv/kernel/census/**"
+      - "!vv/kernel/coverage/**"
 
 permissions:
   contents: read
@@ -731,9 +734,9 @@ jobs:
           truncate -s 262144 "initrd/m/$file.ko"
           # Nothing in this machine calls crc32c through the crypto API, so that unit is given its caller.
           if [ "${{ matrix.watched }}" = crc32c ]; then mkdir initrd/m/callers && cp oracle/model/crc32c_caller.ko initrd/m/callers/; fi
-          # The load order is the native monitor's own list (crates/hologram-hv/src/boot.rs, MODULES).
+          # The load order: vv/kernel/kit/modules.txt (the native monitor's list as it stood; main has dropped it).
           # One unit has another file name in this release: crc32c_generic is crc32c-cryptoapi.
-          sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
+          grep -v '^#' vv/kernel/kit/modules.txt | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
           test "$(wc -l < initrd/m/order)" = 17
           echo "$file" > initrd/m/watched
           echo "$entries" > initrd/m/entries
@@ -841,7 +844,7 @@ jobs:
               cp unit-out/crc16-model.ko initrd-model/m/crc16.ko
               cp unit-out/crc32c-cryptoapi-model.ko initrd-model/m/crc32c-cryptoapi.ko
             fi
-            sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > "initrd-$units/m/order"
+            grep -v '^#' vv/kernel/kit/modules.txt | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > "initrd-$units/m/order"
             test "$(wc -l < "initrd-$units/m/order")" = 17
             echo crc16 > "initrd-$units/m/watched"
             echo crc16 > "initrd-$units/m/entries"
@@ -937,6 +940,132 @@ jobs:
         with:
           name: cost
           path: cost.md
+
+  # The real-time loop: a changed crc16 unit answering in a running guest, each stage timed.
+  # First with no model in it (the kernel's own source edited on the host), then from an edit
+  # to the model. The guest runs under KVM on this runner's processor. Nothing built here is
+  # kept: the units exist inside the run, and only the times and the consoles are uploaded.
+  live:
+    name: A changed unit answering in a running guest
+    needs: [build, unit, configuration]
+    # Not yet working (the guest never reads what is sent; see vv/kernel/README.md), so it runs
+    # only when asked, and is no check on a pull request.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      image: debian:trixie-slim
+      options: --device /dev/kvm
+    steps:
+      - name: Debian's archive at one instant, the toolchain and the machine
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd tar curl qemu-system-x86 busybox-static
+          qemu-system-x86_64 --version | head -1
+          ls -l /dev/kvm
+          grep -m1 'model name' /proc/cpuinfo | tee processor.txt
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ env.MODEL_REPOSITORY }}
+          ref: ${{ env.MODEL_REF }}
+          path: model
+      - uses: actions/download-artifact@v4
+        with:
+          name: configuration
+          path: configuration
+      - uses: actions/cache/restore@v4
+        with:
+          path: linux
+          key: tree-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: oracle-a-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: unit-out
+          key: unit-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - name: Rust, by version
+        run: |
+          set -eu
+          curl -sSfL https://sh.rustup.rs -o rustup-init.sh
+          sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
+          "$HOME/.cargo/bin/rustc" --version
+      - name: The released LexLean, by name, and Lean's toolchain as the unit pins it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p lexlean-release && cd lexlean-release
+          curl -fsSL --retry 5 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$LEXLEAN_REPOSITORY/releases/tags/$LEXLEAN_TAG" > release.json
+          asset=$(python3 -c 'import json,os; print([a["id"] for a in json.load(open("release.json"))["assets"] if a["name"] == os.environ["LEXLEAN_BINARIES"]][0])')
+          curl -fsSL --retry 5 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" -o "$LEXLEAN_BINARIES" "https://api.github.com/repos/$LEXLEAN_REPOSITORY/releases/assets/$asset"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          tar -xzf "$LEXLEAN_BINARIES"
+          bin=$(find . -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          chmod +x "$bin"
+          mkdir -p "$HOME/.local/bin" && cp "$bin" "$HOME/.local/bin/lexlean"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/lexlean" --version
+          cd ..
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat model/units/crc16/lean-toolchain)"
+      - name: The live machine's initrd and the module that asks
+        run: |
+          set -eu
+          ln -s out/oracle oracle
+          mkdir -p initrd/bin
+          cp /usr/bin/busybox initrd/bin/busybox || cp /bin/busybox initrd/bin/busybox
+          # What the share needs, from the oracle's own units, in the order the machine loads them.
+          mkdir -p initrd/m
+          for unit in virtio_mmio netfs 9pnet 9pnet_virtio 9p; do cp "out/oracle/m/$unit.ko" initrd/m/; echo "$unit"; done > initrd/m/order
+          cat initrd/m/order
+          install -m 755 repo/vv/kernel/live/init initrd/init
+          (cd initrd && find . | LC_ALL=C sort | cpio --quiet -o -H newc --reproducible) > live.cpio
+          # The asking module, against crc16's line of the list the unit's own build writes.
+          export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
+          mkdir ask && cp repo/vv/kernel/live/ask.c repo/vv/kernel/live/Kbuild ask/
+          (cd linux && make LLVM=1 LOCALVERSION= lib/crc/crc16.ko)
+          awk -F'\t' '$2 == "crc16"' linux/Module.symvers > crc16.symvers
+          wc -l linux/Module.symvers crc16.symvers
+          test "$(wc -l < crc16.symvers)" = 1
+          (cd linux && make LLVM=1 LOCALVERSION= M="$(cd ../ask && pwd)" KBUILD_EXTRA_SYMBOLS="$(cd .. && pwd)/crc16.symvers" modules)
+          llvm-strip --strip-debug ask/ask.ko
+          modinfo ask/ask.ko
+      - name: Swap the unit in the running guest, three ways asked, each stage timed
+        run: |
+          set -eu
+          python3 repo/vv/kernel/live/live.py || status=$?
+          { echo "Processor: $(cut -d: -f2- processor.txt)"; echo; cat live.md; } >> "$GITHUB_STEP_SUMMARY"
+          exit "${status:-0}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live
+          path: |
+            live.md
+            processor.txt
+            live-*.console
+
+  # How much of what is compiled comes from a model: a count of source lines, from the kept
+  # tree's own record of what the build compiled. Counts leave the job; no source does.
+  # The census of the kernel's functions and the ledger of lines that come from a model read the
+  # tree this workflow keeps, in a workflow of their own (kernel-census.yml): a change to either
+  # does not run the lockstep legs here.
 
   node:
     name: A Kubernetes node's check of the configuration
@@ -1118,22 +1247,47 @@ jobs:
           rustc --edition 2021 -C opt-level=2 vectors/vectors.rs -o vectors/vectors
           # The original kernel's unit, the same source as other code, and the unit built from
           # the model: each must have answered every call as the model does.
-          vectors/vectors runs/baseline-1.calls
-          vectors/vectors runs/othercode.calls
-          vectors/vectors runs/model.calls
+          # Every call the harness recorded must be one that was compared: the number in the run's
+          # trace, the lines of its calls file and the calls the comparison counted are held equal,
+          # so a call the comparison could not read is a failure and never a smaller total.
+          recorded() { grep '^unit-calls ' "runs/$1.trace" | cut -d' ' -f2; }
+          counted() { sed -n "s/.* \([0-9][0-9]*\) $2.*/\1/p" "$1" | head -n 1; }
+          for run in baseline-1 othercode model; do
+            vectors/vectors "runs/$run.calls" > said.txt || { cat said.txt; exit 1; }
+            cat said.txt
+            echo "$run: recorded $(recorded "$run"), lines $(wc -l < "runs/$run.calls"), compared and agreeing $(counted said.txt 'calls agree')"
+            test "$(recorded "$run")" = "$(wc -l < "runs/$run.calls")"
+            test "$(recorded "$run")" = "$(counted said.txt 'calls agree')"
+            test "$(counted said.txt 'differ')" = 0
+          done
           # The planted defect must be seen here too: a run whose unit answers wrongly.
           # Exit 1 is a call answered wrongly; 2 is a run with no call to judge, which proves nothing.
-          status=0; vectors/vectors runs/defect.calls || status=$?
+          status=0; vectors/vectors runs/defect.calls > said.txt || status=$?
+          cat said.txt
           if [ "$status" != 1 ]; then echo "the planted defect was not seen call by call (exit $status)"; exit 1; fi
+          # Exit 1 is also a call not recorded whole: the defect counts only if a compared call differs.
+          test "$(counted said.txt 'differ')" -gt 0
+          test "$(counted said.txt 'not recorded whole')" = 0
+          test "$(recorded defect)" = "$(wc -l < runs/defect.calls)"
           echo "the planted defect is seen: its unit does not answer as the model does"
           # crc32c: every digest the caller was given, and every call of the model's own entry.
           mkdir vectors32 && cp repo/vv/kernel/units/crc32c/vectors.rs projected-crc32c/crc32c_model.rs vectors32/
           rustc --edition 2021 -C opt-level=2 vectors32/vectors.rs -o vectors32/vectors
           for run in baseline-1 othercode model; do
-            vectors32/vectors "runs/crc32c-$run.calls" "runs/crc32c-$run.console"
+            vectors32/vectors "runs/crc32c-$run.calls" "runs/crc32c-$run.console" > said.txt || { cat said.txt; exit 1; }
+            cat said.txt
+            # Every recorded call is a line the comparison read; the kernel's own entries are judged
+            # by the digests they produce, the model's entry call by call.
+            echo "crc32c-$run: recorded $(recorded "crc32c-$run"), lines $(wc -l < "runs/crc32c-$run.calls"), read $(counted said.txt 'calls into the unit'), digests agreeing $(counted said.txt 'digests agree')"
+            test "$(recorded "crc32c-$run")" = "$(wc -l < "runs/crc32c-$run.calls")"
+            test "$(recorded "crc32c-$run")" = "$(counted said.txt 'calls into the unit')"
+            test "$(counted said.txt 'digests agree')" -gt 0
+            test "$(grep -a -c 'CRC32C-DIGEST ' "runs/crc32c-$run.console")" = "$(counted said.txt 'digests agree')"
           done
-          status=0; vectors32/vectors runs/crc32c-defect.calls runs/crc32c-defect.console || status=$?
+          status=0; vectors32/vectors runs/crc32c-defect.calls runs/crc32c-defect.console > said.txt || status=$?
+          cat said.txt
           if [ "$status" != 1 ]; then echo "crc32c: the planted defect was not seen digest by digest (exit $status)"; exit 1; fi
+          test "$(sed -n 's/.*digests agree with the model, \([0-9][0-9]*\) differ.*/\1/p' said.txt)" -gt 0
           echo "crc32c: the planted defect is seen: its unit does not answer as the model does"
           # The model's unit must have been judged on calls of its own entry, not only on digests.
           vectors32/vectors runs/crc32c-model.calls runs/crc32c-model.console | grep -q "of crc32c_unit_update's, [1-9]"
