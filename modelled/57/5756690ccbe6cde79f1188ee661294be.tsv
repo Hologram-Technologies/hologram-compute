@@ -1,0 +1,1 @@
+5756690ccbe6cde79f1188ee661294be	96f4db74a35e88442e8a09cf6c06ce70	pcibios_disable_device	5	not run							direct: calls or reads outside itself: pcibios_disable_irq		

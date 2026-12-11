@@ -1,0 +1,1 @@
+2b4b2ad513ea5088942694eed132ed5d	d972b0b9c721094771849bc8366f19e0	pci_set_vga_state	56	not run							direct: calls or reads outside itself: arch_set_vga_state		

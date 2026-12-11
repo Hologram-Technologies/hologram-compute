@@ -1,0 +1,1 @@
+8a61c7c0156b4bad69af89af9a4216c0	8c79156e63d8841275170c81764a181b	quirk_eisa_bridge	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

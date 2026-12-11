@@ -1,0 +1,1 @@
+7d66bbff3596cb1c4f33a078af4679a8	79d7b9da8520d605d90ae785d42f22d4	console_verbose	5	not run							direct: calls or reads outside itself: console_printk, printk_console_no_auto_verbose		

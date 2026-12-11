@@ -1,0 +1,1 @@
+df6c7bef1306c84af7342065b453a5ab	8e4bb59f1d0ab063ccb9e30b573df4af	sock_diag_register_inet_compat	4	not run							direct: calls or reads outside itself: inet_rcv_compat		

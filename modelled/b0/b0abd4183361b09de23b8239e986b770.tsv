@@ -1,0 +1,1 @@
+b0abd4183361b09de23b8239e986b770	5fe5c263b0ad94f4c8fa4f518dca6fda	reset_palette	10	not run							direct: calls or reads outside itself: console_locked, default_blu, default_grn, default_red, ignore_console_lock_warning		

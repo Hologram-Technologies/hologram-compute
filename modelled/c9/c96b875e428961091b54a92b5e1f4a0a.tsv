@@ -1,0 +1,1 @@
+c96b875e428961091b54a92b5e1f4a0a	b09b5e8f8f6320c8dc9e922bc733e997	cpuidle_play_dead	20	not run							direct: calls or reads outside itself: cpuidle_curr_driver, cpuidle_devices		

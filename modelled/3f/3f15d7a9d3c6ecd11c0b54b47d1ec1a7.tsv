@@ -1,0 +1,1 @@
+3f15d7a9d3c6ecd11c0b54b47d1ec1a7	65cf48f44febc9e3ff2e05ef0b6818c5	quirk_pcie_aspm_read	3	not run							direct: calls or reads outside itself: raw_pci_ext_ops, raw_pci_ops		

@@ -1,0 +1,1 @@
+45b5459598f61f722c5b3fdea215c7f7	c169ebb713314c6f543fdf5d1e8aaecd	pci_quirk_intel_pch_acs	11	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

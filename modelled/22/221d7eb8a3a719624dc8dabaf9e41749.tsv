@@ -1,0 +1,1 @@
+221d7eb8a3a719624dc8dabaf9e41749	cd0853381fb77f500136456d4104d637	acpi_os_read_pci_configuration	30	not run							direct: calls or reads outside itself: raw_pci_ext_ops, raw_pci_ops		

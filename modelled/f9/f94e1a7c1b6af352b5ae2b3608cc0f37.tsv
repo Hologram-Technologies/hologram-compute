@@ -1,0 +1,1 @@
+f94e1a7c1b6af352b5ae2b3608cc0f37	3d4006d5921acf4376ac2bcf2a63df9f	pci_quirk_al_acs	17	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

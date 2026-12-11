@@ -1,0 +1,1 @@
+517eef17962859361f88b03a6fbea67a	a7bb280fd4d81b959f4e27cd6117596e	vmware_set_capabilities	11	not run							direct: calls or reads outside itself: boot_cpu_data, cpu_caps_set, vmware_hypercall_mode, vmware_tsc_khz		

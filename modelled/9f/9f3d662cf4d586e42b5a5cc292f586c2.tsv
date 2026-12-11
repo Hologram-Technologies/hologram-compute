@@ -1,0 +1,1 @@
+9f3d662cf4d586e42b5a5cc292f586c2	b869fa0ac257c8aae5a3a0cd947dfb7d	tgl_l_uncore_mmio_init	5	not run							direct: calls or reads outside itself: tgl_l_uncore_imc_freerunning, tgl_mmio_uncores, tgl_uncore_imc_free_running, uncore_mmio_		

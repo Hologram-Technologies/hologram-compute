@@ -1,0 +1,1 @@
+3ed5a334bfcf43250a74122283eb24b0	b584a883b5758412b5e6d496888402dd	parse_pci	5	not run							direct: calls or reads outside itself: acpi_noirq, acpi_pci_disabled		

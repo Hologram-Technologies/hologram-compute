@@ -1,0 +1,1 @@
+70c033e04200352cc01e1e409929a8c9	ba82493e99da9684deade4928e2bf480	acpi_pm_suspend	5	not run							direct: calls or reads outside itself: suspend_resume_callback, suspend_resume_cb_data		

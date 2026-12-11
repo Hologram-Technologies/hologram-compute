@@ -1,0 +1,1 @@
+925fa5abe29d3ffd1976c59824371f05	579e744fe623ee5a4208d6619714e209	pci_fixup_d3cold_delay_1sec	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

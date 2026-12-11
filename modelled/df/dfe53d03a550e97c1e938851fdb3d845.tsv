@@ -1,0 +1,1 @@
+dfe53d03a550e97c1e938851fdb3d845	aa6925537d8cb1f9f298951ebef563dc	pci_quirk_zhaoxin_pcie_ports_acs	21	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

@@ -1,0 +1,1 @@
+9228cad721162c5abc0014357d1d62cc	8ba00e0e2054f9f31003c1be90e96c39	netif_get_link_ksettings	14	not run							direct: calls or reads outside itself: mutex_is_locked, rtnl_mutex		

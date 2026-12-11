@@ -1,0 +1,1 @@
+3386b7fc5221646d407ffec55d9f73db	db007900a12f8764e351df9e5441f35d	quirk_via_bridge	28	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

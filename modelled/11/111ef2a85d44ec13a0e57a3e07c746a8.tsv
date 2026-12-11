@@ -1,0 +1,1 @@
+111ef2a85d44ec13a0e57a3e07c746a8	e0c50b10ce8ffbc88c2f6f33a7ce716e	x86_early_init_platform_quirks	27	not run							direct: calls or reads outside itself: boot_params, x86_platform		

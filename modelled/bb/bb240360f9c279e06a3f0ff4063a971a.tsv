@@ -1,0 +1,1 @@
+bb240360f9c279e06a3f0ff4063a971a	5d86657e161848fea6a468d74331abec	pcibios_penalize_isa_irq	9	not run							direct: calls or reads outside itself: acpi_isa_irq_penalty, acpi_noirq, pirq_penalty		

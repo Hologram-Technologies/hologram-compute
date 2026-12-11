@@ -1,0 +1,1 @@
+18cfd2fe7399a4c1c42c0b450b836d3b	c2b780e591ca3460898375ad093f55c6	nhmex_uncore_cpu_init	10	not run							direct: calls or reads outside itself: __num_cores_per_package, boot_cpu_data, nhmex_msr_uncores, nhmex_uncore_cbox, nhmex_uncor		
