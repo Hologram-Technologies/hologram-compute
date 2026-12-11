@@ -1,0 +1,1 @@
+9b732613650aeb77bd7616a85b16487f	6c023afcc9c1681391e3da3b21f493b5	insn_get_modrm_rm_off	3	agrees, defect not caught	4096	118	0	0	3978	0		calls=8 regions=1 kinds=argument0 width=4 stackless=1 width2=4	
