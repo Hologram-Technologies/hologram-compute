@@ -1,0 +1,1 @@
+ce8b3cab92fa066d7062310a2e76ee09	39d4132374d65cdc67b000e7a4c5b091	fwnode_get_mac_addr	13	agrees, defect not caught	4096	1	0	0	4095	0		calls=1 regions=1 kinds=argument0 width=8 stackless=1 width2=8	
