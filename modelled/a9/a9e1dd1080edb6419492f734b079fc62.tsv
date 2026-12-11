@@ -1,0 +1,1 @@
+a9e1dd1080edb6419492f734b079fc62	d5bf5b432de23677fd8c9d3798aa7001	pci_slot_attr_show	6	the original trapped under the harness: segv	4096	1	0	0	0	0		calls=1 regions=1 kinds=argument1 width=8 stackless=1 width2=8	
