@@ -1,0 +1,39 @@
+# The crc-ccitt unit, as the unit kit reads it. Everything else this unit needs is written from
+# here by vv/kernel/kit/unit.py when the workflow runs.
+name = "crc-ccitt"
+# The file of torvalds/linux that gives way to the unit, the option that builds it, the header
+# that declares what it exports, and what the unit says of itself.
+upstream = "lib/crc/crc-ccitt.c"
+config = "CONFIG_CRC_CCITT"
+header = "linux/crc-ccitt.h"
+says = "CRC-CCITT calculations"
+
+[model]
+repository = "holo-linux"
+ref = "unit/crc-ccitt"
+project = "units/crc-ccitt"
+root = "KernelUnit.CrcCcitt.byteStep"
+
+[[export]]
+symbol = "crc_ccitt"
+shape = "fold"
+c = "u16 crc_ccitt(u16 crc, const u8 *buffer, size_t len)"
+# The model's step takes the value and one byte, each as this type, and answers the value.
+value = "u16"
+byte = "u16"
+
+# The header's crc_ccitt_byte reads this table, so other units read it without calling the entry.
+[table]
+symbol = "crc_ccitt_table"
+c = "u16 const crc_ccitt_table[256]"
+reader = "crc_ccitt_byte"
+
+# The planted defect: this text, found once in the upstream file, becomes the other.
+[defect]
+find = "0x1189"
+replace = "0x1188"
+
+# Nothing in Hologram's machine calls this unit, so the kit's caller does.
+[workload]
+kind = "caller"
+refused = "UNIT-EXERCISE-FAILED"
