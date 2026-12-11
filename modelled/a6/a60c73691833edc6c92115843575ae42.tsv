@@ -1,0 +1,1 @@
+a60c73691833edc6c92115843575ae42	931787ae5ce32e980703c225a8167fca	devm_ioremap_match	3	modelled, no constant to plant	4096	4096	0	0	0	0		calls=8 regions=1 kinds=argument1 width=8 stackless=1 width2=8	
