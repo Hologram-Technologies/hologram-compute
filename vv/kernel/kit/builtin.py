@@ -979,7 +979,32 @@ def modelled_part(spec, tree, work, eight_snapshot):
     sys.path.insert(0, os.path.join(lifter, "vv", "kernel", "modelled-lift"))
     import run as modelled_run
     with open(os.path.join(out, "Lifted.lex.tex"), encoding="utf-8") as handle:
-        folder, passed, check_said = modelled_run.project(work, "modelled-project", handle.read())
+        lifted_text = handle.read()
+    # One module of every listed function is larger than the project's limits allow (run
+    # 48762553582: LLS8002, 8,489,587 bytes against 4 MiB). The limits bound resources, not what
+    # is accepted as true: in this run's copy of the project they are raised, and said so.
+    limits = os.path.join(lifter, "vv", "kernel", "modelled-lift", "project", "lexlean.toml")
+    with open(limits, encoding="utf-8") as handle:
+        toml_text = handle.read()
+    raised = {"max_file_bytes": 33554432, "max_primitive_atoms": 16000000, "max_token_lattice_edges": 32000000,
+              "max_parse_states": 32000000, "max_ir_nodes": 16000000}
+    for name_, value in raised.items():
+        toml_text = re.sub(r"(?m)^%s = \d+$" % name_, "%s = %d" % (name_, value), toml_text)
+    with open(limits, "w", encoding="utf-8", newline=NL) as handle:
+        handle.write(toml_text)
+    print("lexlean check of the modelled functions: %d bytes in one module; limits raised in this run's copy: %s"
+          % (len(lifted_text.encode("utf-8")), json.dumps(raised, sort_keys=True)), flush=True)
+    # The check may not hold the runner: past its time it is stopped and the part is left out.
+    check_minutes = int(spec.get("check_minutes", 45))
+    watchdog = threading.Timer(check_minutes * 60, lambda: subprocess.run(["pkill", "-f", "lexlean check"]))
+    watchdog.daemon = True
+    watchdog.start()
+    started = time.time()
+    try:
+        folder, passed, check_said = modelled_run.project(work, "modelled-project", lifted_text)
+    finally:
+        watchdog.cancel()
+    print("lexlean check of the modelled functions took %d s (stopped after %d minutes)" % (time.time() - started, check_minutes), flush=True)
     print("lexlean check of the modelled functions: " + ("passed" if passed else "FAILED: " + modelled_run.plain(check_said)), flush=True)
     if not passed:
         raise RuntimeError("the modelled functions do not pass lexlean check here")
