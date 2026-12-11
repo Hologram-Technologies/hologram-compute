@@ -96,8 +96,14 @@ fn args() -> Args {
             // points at, before and after, and what the pointer at OFFSET in it points at.
             "--record" => {
                 let v = value();
-                let n: Vec<usize> = v.split(':').map(|w| w.parse().expect("--record is numbers")).collect();
-                assert!(n.len() == 2 || n.len() == 4, "--record is ARGUMENT:SIZE[:OFFSET:LENGTH]");
+                let n: Vec<usize> = v
+                    .split(':')
+                    .map(|w| w.parse().expect("--record is numbers"))
+                    .collect();
+                assert!(
+                    n.len() == 2 || n.len() == 4,
+                    "--record is ARGUMENT:SIZE[:OFFSET:LENGTH]"
+                );
                 a.record = Some(UnitRecord {
                     argument: n[0],
                     size: n[1],
@@ -317,7 +323,13 @@ fn main() {
                     bytes.iter().map(|b| format!("{b:02x}")).collect()
                 }
             };
-            let _ = write!(calls, " {} {} {}", hexed(&c.record), hexed(&c.pointed), hexed(&c.record_after));
+            let _ = write!(
+                calls,
+                " {} {} {}",
+                hexed(&c.record),
+                hexed(&c.pointed),
+                hexed(&c.record_after)
+            );
         }
         calls.push('\n');
     }

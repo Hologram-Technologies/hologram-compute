@@ -284,7 +284,8 @@ impl Cpu {
                 }
                 let (mut record_at, mut recorded, mut pointed) = (0u64, Vec::new(), Vec::new());
                 if let Some(record) = p.record {
-                    record_at = [self.r[RDI], self.r[RSI], self.r[RDX], self.r[RCX]][record.argument];
+                    record_at =
+                        [self.r[RDI], self.r[RSI], self.r[RDX], self.r[RCX]][record.argument];
                     recorded = self.probe_read(record_at, record.size).unwrap_or_default();
                     if let Some((offset, len)) = record.pointer {
                         if recorded.len() >= offset + 8 {
