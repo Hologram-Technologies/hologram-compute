@@ -245,7 +245,7 @@ jobs:
         run: |
           set -eu
           # The machine's modules are the native monitor's own list; one has another file name in this release.
-          sed -n '/pub const MODULES/,/^];/p' repo/crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > order
+          grep -v '^#' repo/vv/kernel/kit/modules.txt | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > order
           test "$(wc -l < order)" = 17
           here=$(pwd)
           (cd linux && python3 "$here/repo/vv/kernel/coverage/count.py" "$here/order" "$here/repo/vv/kernel/coverage/units.tsv" "$here/coverage.md")
@@ -334,7 +334,7 @@ jobs:
       - name: Census
         run: |
           set -eu
-          sed -n '/pub const MODULES/,/^];/p' repo/crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > order
+          grep -v '^#' repo/vv/kernel/kit/modules.txt | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > order
           test "$(wc -l < order)" = 17
           here=$(pwd)
           (cd linux && python3 "$here/repo/vv/kernel/census/census.py" run "$here/order" "$here/census.md" "$here/register.tsv")

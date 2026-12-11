@@ -4,21 +4,22 @@
 //! per vCPU, one device thread (network and vsock), and on a wake one pager thread. The vCPU
 //! threads serve MMIO and port exits themselves: the console, the PM1 registers, and virtio-blk
 //! and virtio-9p requests run where the exit happened; virtio-net and virtio-vsock are handed to
-//! the device thread, the only thread allowed sockets.
+//! the device thread, the only thread allowed sockets. The screen's commands run on the vCPU
+//! that sent them; a look copies the changed rectangles on the caller's thread, and a key or
+//! pointer event is written into the guest's buffer on the caller's thread too.
 
 pub mod mem;
 pub mod native;
 pub mod seccomp;
 pub mod vcpu;
 
-use std::fs::{File, OpenOptions};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use hologram_space::{KappaLabel71, KappaStore, PieceTree};
+use hologram_space::{KappaLabel71, KappaStore};
 use kvm_bindings::{
     kvm_clock_data, kvm_irqchip, kvm_pit_config, kvm_pit_state2, kvm_userspace_memory_region,
     CpuId, KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE,
@@ -29,6 +30,8 @@ use vmm_sys_util::eventfd::EventFd;
 use zerocopy::{AsBytes, FromBytes};
 
 use crate::agent_proto;
+use crate::base::open_disk;
+pub use crate::base::{import, load_base, workspace_of};
 use crate::boot;
 use crate::disk::KappaDisk;
 use crate::kappa::{self, Manifest, Reader};
@@ -38,10 +41,12 @@ use crate::pack::PackStore;
 use crate::policy::Event;
 use crate::virtio::blk::Blk;
 use crate::virtio::fs::{Workspace, P9};
-use crate::virtio::net::{Net, PolicyEgress};
+use crate::virtio::gpu::{Display, Frame, Gpu};
+use crate::virtio::input::{Input, InputDevice, InputHost, Kind};
+use crate::virtio::net::{Forwards, Net, PolicyEgress};
 use crate::virtio::serial::Serial;
 use crate::virtio::vsock::{Stream, Vsock, VsockHost};
-use crate::virtio::{GuestMem, Transport};
+use crate::virtio::{Device, GuestMem, Transport};
 use mem::{GuestRam, Pager};
 
 const BACKEND: &[u8] = b"kvm-x86_64";
@@ -66,6 +71,12 @@ struct Bus {
     kick: EventFd,
     stop: AtomicBool,
     why: Mutex<Option<String>>,
+    /// Whether the screen device's work is done on its own thread, not the processor's that
+    /// rang it (the 3D device: the host may draw for milliseconds, and the guest should not
+    /// stand still for them).
+    gpu_later: bool,
+    /// Set when the guest rang the screen device and its thread has not yet taken the work.
+    gpu_due: (Mutex<bool>, Condvar),
 }
 
 impl Bus {
@@ -79,6 +90,17 @@ impl Bus {
 
     fn raise(&self, slot: usize) {
         let _ = self.irqs[slot].write(1);
+    }
+
+    /// Let a device take what the host has for it, now, on the caller's thread.
+    fn poll(&self, slot: Slot) {
+        let i = slot as usize;
+        if self.transports[i]
+            .lock()
+            .is_ok_and(|mut t| t.poll(&*self.ram))
+        {
+            self.raise(i);
+        }
     }
 
     fn pio_out(&self, port: u16, data: &[u8]) {
@@ -156,6 +178,12 @@ impl Bus {
             // Sockets live on the device thread.
             drop(t);
             let _ = self.kick.write(1);
+        } else if self.gpu_later && matches!(slot, Slot::Gpu) {
+            drop(t);
+            if let Ok(mut due) = self.gpu_due.0.lock() {
+                *due = true;
+            }
+            self.gpu_due.1.notify_one();
         } else if t.notify(q, &*self.ram) {
             drop(t);
             self.raise(i);
@@ -253,11 +281,17 @@ pub struct KvmMachine {
     vcpus: Vec<VcpuThread>,
     cpuids: Vec<CpuId>,
     device: Option<JoinHandle<()>>,
+    /// The thread that does the screen device's work when it is done later ([`Bus::gpu_later`]).
+    gpu_queue: Option<JoinHandle<()>>,
     store: Arc<PackStore>,
     disk: Arc<Mutex<KappaDisk>>,
     workspace: Workspace,
     vsock: VsockHost,
     agent: Option<Stream>,
+    display: Display,
+    keys: InputHost,
+    pointer: InputHost,
+    forwards: Forwards,
     /// RAM names, ascending: the page, its digest, and where its piece sits in the pack. Shared
     /// with the pager.
     names: Arc<Vec<(u64, [u8; 32], u64)>>,
@@ -315,13 +349,27 @@ impl KvmMachine {
 
         let disk = Arc::new(Mutex::new(p.disk));
         let vsock = VsockHost::new();
+        let display = Display::new(cfg.display);
+        let (keys, pointer) = (InputHost::default(), InputHost::default());
+        let forwards = Forwards::default();
+        // In `Slot` order.
         let transports = vec![
             Mutex::new(Transport::new(Box::new(Blk::new(disk.clone())))),
             Mutex::new(Transport::new(Box::new(P9::new(p.workspace.clone())))),
-            Mutex::new(Transport::new(Box::new(Net::new(PolicyEgress::new(
-                cfg.allow.clone(),
-            ))))),
+            Mutex::new(Transport::new(Box::new(Net::new(
+                PolicyEgress::new(cfg.allow.clone()),
+                forwards.clone(),
+            )))),
             Mutex::new(Transport::new(Box::new(Vsock::new(vsock.clone())))),
+            Mutex::new(Transport::new(Self::screen_device(&cfg, &display))),
+            Mutex::new(Transport::new(Box::new(InputDevice::new(
+                Kind::Keyboard,
+                keys.clone(),
+            )))),
+            Mutex::new(Transport::new(Box::new(InputDevice::new(
+                Kind::Pointer,
+                pointer.clone(),
+            )))),
         ];
         let mut serial = Serial::new();
         {
@@ -334,6 +382,9 @@ impl KvmMachine {
                 listeners.call(b);
             }));
         }
+        let gpu_later = transports[Slot::Gpu as usize]
+            .lock()
+            .is_ok_and(|t| t.later());
         let bus = Arc::new(Bus {
             ram: p.ram,
             serial: Mutex::new(serial),
@@ -343,6 +394,8 @@ impl KvmMachine {
             kick: EventFd::new(libc::EFD_NONBLOCK).map_err(host("eventfd"))?,
             stop: AtomicBool::new(false),
             why: Mutex::new(None),
+            gpu_later,
+            gpu_due: (Mutex::new(false), Condvar::new()),
         });
         {
             let b = bus.clone();
@@ -369,11 +422,16 @@ impl KvmMachine {
             vcpus: Vec::new(),
             cpuids,
             device: None,
+            gpu_queue: None,
             store,
             disk,
             workspace: p.workspace,
             vsock,
             agent: None,
+            display,
+            keys,
+            pointer,
+            forwards,
             names: Arc::new(Vec::new()),
             dirty_log,
             hot: Vec::new(),
@@ -413,6 +471,16 @@ impl KvmMachine {
                 .spawn(move || device_loop(&bus))
                 .map_err(host("spawn device thread"))?,
         );
+        if self.bus.gpu_later {
+            let bus = self.bus.clone();
+            self.gpu_queue = Some(
+                std::thread::Builder::new()
+                    .name("hv-gpu-queue".into())
+                    .stack_size(1 << 20)
+                    .spawn(move || gpu_loop(&bus))
+                    .map_err(host("spawn screen device thread"))?,
+            );
+        }
         ready.wait();
         Ok(())
     }
@@ -470,7 +538,8 @@ impl KvmMachine {
             ram.write(paddr, &elf[off..off + n])
                 .map_err(|_| MachineError::Boot("kernel segment outside RAM".into()))?;
         }
-        let initrd_at = (mem - initrd.len() as u64) & !(PAGE - 1);
+        // Under the device window, where the kernel's early code reaches it.
+        let initrd_at = (mem.min(layout::LOW_RAM) - initrd.len() as u64) & !(PAGE - 1);
         if initrd_at < kernel.end {
             return Err(MachineError::Boot(
                 "the initrd does not fit above the kernel".into(),
@@ -592,10 +661,17 @@ impl KvmMachine {
         pager
             .serve(ram.host_addr(), ram.len(), names.clone(), store.clone())
             .map_err(host("pager"))?;
-        // Measured here without gain (the hot pages are scattered across the pack), so off unless asked.
-        if !hot.is_empty() && std::env::var("HV_PREFETCH").is_ok_and(|v| v == "1") {
+        // `HV_PREFETCH=1`: the pages the last wake touched first; measured here without gain (they
+        // are scattered across the pack). `HV_PREFETCH=all`: every named page, behind the guest, so
+        // that after a moment nothing waits on its first touch; the machine then holds all its memory.
+        let ahead = match std::env::var("HV_PREFETCH").as_deref() {
+            Ok("1") => hot,
+            Ok("all") => names.iter().map(|n| n.0).collect(),
+            _ => Vec::new(),
+        };
+        if !ahead.is_empty() {
             pager
-                .prefetch(ram.host_addr(), names.clone(), hot, store.clone())
+                .prefetch(ram.host_addr(), names.clone(), ahead, store.clone())
                 .map_err(host("prefetch"))?;
         }
         let disk = open_disk(
@@ -632,6 +708,8 @@ impl KvmMachine {
         rss_trace("restored");
         m.life.on(Event::Wake);
         m.start(fds, msrs)?;
+        // A screen of another size than the one it slept with: the guest is told now.
+        m.bus.poll(Slot::Gpu);
         drop(man);
         mem::trim();
         rss_trace("started");
@@ -679,7 +757,12 @@ impl KvmMachine {
             .map_err(|_| bad())?
             .restore(&mut r)
             .ok_or_else(bad)?;
-        for t in &self.bus.transports {
+        for (i, t) in self.bus.transports.iter().enumerate() {
+            // A machine that slept before it had a screen, a keyboard or a pointer has no
+            // state for them, and its guest never met them: they stay as reset.
+            if r.is_empty() && i > Slot::Vsock as usize {
+                break;
+            }
             t.lock()
                 .map_err(|_| bad())?
                 .restore(&mut r)
@@ -736,6 +819,10 @@ impl KvmMachine {
             let _ = t.handle.join();
         }
         if let Some(d) = self.device.take() {
+            let _ = d.join();
+        }
+        self.bus.gpu_due.1.notify_all();
+        if let Some(d) = self.gpu_queue.take() {
             let _ = d.join();
         }
         if let Some(p) = &self.pager {
@@ -822,65 +909,58 @@ fn rss_trace(at: &str) {
     }
 }
 
-fn open_disk(
-    cfg: &Config,
-    store: &Arc<PackStore>,
-    base: KappaLabel71,
-    tree_k: KappaLabel71,
-    path: &Path,
-    named: &kappa::Names,
-    offsets: Option<&[u64]>,
-) -> Result<KappaDisk, MachineError> {
-    let tree_bytes = store
-        .get(&tree_k)
-        .map_err(store_err("disk tree"))?
-        .ok_or_else(|| MachineError::Store("disk tree not in the store".into()))?;
-    let tree = PieceTree::decode(&tree_bytes).map_err(store_err("disk tree"))?;
-    let file = File::open(path).map_err(host("open base disk"))?;
-    std::fs::create_dir_all(&cfg.scratch).map_err(host("scratch"))?;
-    let ov_path = cfg.scratch.join(format!(
-        "hv-overlay-{}-{}",
-        std::process::id(),
-        Instant::now().elapsed().as_nanos()
-    ));
-    let overlay = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .read(true)
-        .write(true)
-        .open(&ov_path)
-        .map_err(host("overlay"))?;
-    // The overlay is the machine's alone: unlinked now, it disappears with the process.
-    let _ = std::fs::remove_file(&ov_path);
-    KappaDisk::new(
-        file,
-        base,
-        tree,
-        tree_k,
-        overlay,
-        named,
-        offsets,
-        store.clone(),
-    )
-    .map_err(|e| MachineError::Store(format!("disk: {e:?}")))
-}
-
 #[allow(unsafe_code)]
 fn set_memory(vm: &VmFd, ram: &GuestRam, dirty_log: bool) -> Result<(), MachineError> {
-    let region = kvm_userspace_memory_region {
-        slot: 0,
-        flags: if dirty_log {
-            KVM_MEM_LOG_DIRTY_PAGES
-        } else {
-            0
-        },
-        guest_phys_addr: 0,
-        memory_size: ram.len(),
-        userspace_addr: ram.host_addr(),
-    };
-    // SAFETY: the mapping outlives the VM (both are owned by the machine, the mapping dropped
-    // after the VM fd), and it is never unmapped while the slot exists.
-    unsafe { vm.set_user_memory_region(region) }.map_err(host("memory slot"))
+    // One slot for each part of RAM (`layout::ram_parts`), numbered in their order.
+    for (slot, (gpa, place, len)) in layout::ram_parts(ram.len()).into_iter().enumerate() {
+        let region = kvm_userspace_memory_region {
+            slot: slot as u32,
+            flags: if dirty_log {
+                KVM_MEM_LOG_DIRTY_PAGES
+            } else {
+                0
+            },
+            guest_phys_addr: gpa,
+            memory_size: len,
+            userspace_addr: ram.host_addr() + place,
+        };
+        // SAFETY: the mapping outlives the VM (both are owned by the machine, the mapping
+        // dropped after the VM fd), and it is never unmapped while the slot exists.
+        unsafe { vm.set_user_memory_region(region) }.map_err(host("memory slot"))?;
+    }
+    Ok(())
+}
+
+/// The screen device's work, when the guest's processors do not wait for it: each time the
+/// guest rings, both of its queues are served here and the guest is interrupted when answers
+/// are ready. The guest goes on preparing its next commands meanwhile.
+fn gpu_loop(bus: &Bus) {
+    seccomp::confine(seccomp::Role::Device);
+    let i = Slot::Gpu as usize;
+    while !bus.stop.load(Ordering::SeqCst) {
+        let due = {
+            let Ok(due) = bus.gpu_due.0.lock() else {
+                return;
+            };
+            let Ok((mut due, _)) =
+                bus.gpu_due
+                    .1
+                    .wait_timeout_while(due, Duration::from_millis(50), |d| !*d)
+            else {
+                return;
+            };
+            std::mem::take(&mut *due)
+        };
+        if !due {
+            continue;
+        }
+        let raised = bus.transports[i]
+            .lock()
+            .is_ok_and(|mut t| t.notify(0, &*bus.ram) | t.notify(1, &*bus.ram));
+        if raised {
+            bus.raise(i);
+        }
+    }
 }
 
 fn device_loop(bus: &Bus) {
@@ -969,6 +1049,50 @@ impl KvmMachine {
         self.workspace.clone()
     }
 
+    /// The screen's host side (to wait for a frame, or read the pointer's image).
+    #[must_use]
+    pub fn display(&self) -> Display {
+        self.display.clone()
+    }
+
+    /// The rectangles of the screen that changed since the last look (`whole`: all of it),
+    /// copied from guest memory on this thread.
+    #[must_use]
+    pub fn look(&self, whole: bool) -> Frame {
+        self.display.look(&*self.bus.ram, whole)
+    }
+
+    /// [`KvmMachine::look`] as tiles in a buffer the caller keeps (see [`Display::look_tiles`]).
+    #[must_use]
+    pub fn look_tiles(&self, whole: bool, out: &mut Vec<u8>) -> Frame {
+        self.display.look_tiles(&*self.bus.ram, whole, out)
+    }
+
+    /// Offer the guest a screen of another size, and tell it now.
+    pub fn resize(&self, width: u32, height: u32) {
+        self.display.resize(width, height);
+        self.bus.poll(Slot::Gpu);
+    }
+
+    /// Deliver `input` now: it is in the guest's buffer, and the interrupt raised, when this
+    /// returns. `false` when the guest has taken nothing for so long that the queue is full.
+    pub fn send_input(&self, input: Input) -> bool {
+        let (host, slot) = if input.is_key() {
+            (&self.keys, Slot::Keys)
+        } else {
+            (&self.pointer, Slot::Pointer)
+        };
+        let taken = host.push(input);
+        self.bus.poll(slot);
+        taken
+    }
+
+    /// The ports forwarded to the guest.
+    #[must_use]
+    pub fn forwards(&self) -> Forwards {
+        self.forwards.clone()
+    }
+
     /// Sleep now (the caller has asked the model).
     ///
     /// # Errors
@@ -981,6 +1105,35 @@ impl KvmMachine {
             self.life.on(Event::Failed);
         }
         r
+    }
+
+    /// The screen device: the 3D one where `hvGpu` says the guest draws with the GPU (the
+    /// caller's two facts, and the renderer having started), the software one otherwise.
+    #[cfg(feature = "gpu3d")]
+    fn screen_device(cfg: &Config, display: &Display) -> Box<dyn Device> {
+        use crate::policy::{self, Window};
+        use crate::virtio::gpu::gpu3d::{Gpu3d, CAPSET_VIRGL2};
+        // `Config::gpu` is the caller's word for both of its facts.
+        let window = Window::Own;
+        // The renderer is started only where the caller's facts could let it be used.
+        let device = (cfg.gpu && policy::gpu(window, cfg.gpu, true))
+            .then(|| Gpu3d::start(display.clone(), &[CAPSET_VIRGL2]));
+        let started = matches!(device, Some(Ok(_)));
+        match device {
+            Some(Ok(d)) if policy::gpu(window, cfg.gpu, started) => Box::new(d),
+            other => {
+                if let Some(Err(e)) = other {
+                    eprintln!("hv: {e}; the guest draws in software");
+                }
+                Box::new(Gpu::new(display.clone()))
+            }
+        }
+    }
+
+    /// The screen device: the software one.
+    #[cfg(not(feature = "gpu3d"))]
+    fn screen_device(_cfg: &Config, display: &Display) -> Box<dyn Device> {
+        Box::new(Gpu::new(display.clone()))
     }
 
     /// Replace the workspace with one saved in the emulator's encoding (written while asleep).
@@ -1001,6 +1154,12 @@ impl KvmMachine {
 
 impl KvmMachine {
     fn sleep_inner(&mut self) -> Result<(Snapshot, Stats), MachineError> {
+        if self.display.gpu() {
+            // The renderer's state is not saved yet; a sleep would wake to a broken screen.
+            return Err(MachineError::Host(
+                "a machine that draws with the GPU does not sleep yet".into(),
+            ));
+        }
         let written_before = self.store.bytes_written();
         let mut stats = self.read_stats();
         self.agent = None;
@@ -1009,6 +1168,10 @@ impl KvmMachine {
         self.bus.stop.store(true, Ordering::SeqCst);
         let _ = self.bus.kick.write(1);
         if let Some(d) = self.device.take() {
+            let _ = d.join();
+        }
+        self.bus.gpu_due.1.notify_all();
+        if let Some(d) = self.gpu_queue.take() {
             let _ = d.join();
         }
         self.vsock.drop_all();
@@ -1047,10 +1210,17 @@ impl KvmMachine {
         let ram = self.bus.ram.clone();
         let host_dirty = ram.take_host_dirty();
         let dirty = if self.dirty_log {
-            let mut d = self
-                .vm
-                .get_dirty_log(0, ram.len() as usize)
-                .map_err(host("dirty log"))?;
+            // Each slot's log, laid end to end: a part of RAM begins on a whole word of the
+            // bitmap (`LOW_RAM` is a multiple of 64 pages), so page numbers stay places in RAM.
+            let mut d = Vec::with_capacity((ram.len() / PAGE).div_ceil(64) as usize);
+            for (slot, (_, place, len)) in layout::ram_parts(ram.len()).into_iter().enumerate() {
+                d.resize((place / PAGE / 64) as usize, 0);
+                d.extend(
+                    self.vm
+                        .get_dirty_log(slot as u32, len as usize)
+                        .map_err(host("dirty log"))?,
+                );
+            }
             for (w, h) in d.iter_mut().zip(host_dirty) {
                 *w |= h;
             }
@@ -1205,106 +1375,53 @@ impl Drop for KvmMachine {
     }
 }
 
-/// Import the pinned files into `store` and return the base record's κ and the base: the
-/// kernel's ELF (unpacked from `vmlinuz`), an initrd built from `agent` and the modules under
-/// `modules` (the disk's own `/usr/lib/modules/<release>/kernel`), and the disk's piece table.
-///
-/// # Errors
-///
-/// [`MachineError`].
-pub fn import(
-    store_dir: &Path,
-    vmlinuz: &Path,
-    agent: &Path,
-    modules: &Path,
-    disk: &Path,
-) -> Result<(KappaLabel71, Base), MachineError> {
-    let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
-    let bz = std::fs::read(vmlinuz).map_err(host("read vmlinuz"))?;
-    let elf = boot::vmlinux_from_bzimage(&bz).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
-    boot::Kernel::parse(&elf).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
-    let kernel = store.put("blake3", &elf).map_err(store_err("kernel"))?;
-    let agent = std::fs::read(agent).map_err(host("read agent"))?;
-    let mut mods = Vec::new();
-    for m in boot::MODULES {
-        let b = std::fs::read(modules.join(m)).map_err(host("read module"))?;
-        let name = m.rsplit('/').next().unwrap_or(m).to_string();
-        mods.push((name, b));
+impl crate::machine::Engine for KvmMachine {
+    fn boot(cfg: Config, base: &Base) -> Result<Self, MachineError> {
+        KvmMachine::boot(cfg, base)
     }
-    let initrd = store
-        .put("blake3", &boot::initrd(&agent, &mods))
-        .map_err(store_err("initrd"))?;
-    let mut f = File::open(disk).map_err(host("open disk"))?;
-    let mut b = hologram_space::PieceTreeBuilder::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = std::io::Read::read(&mut f, &mut buf).map_err(host("read disk"))?;
-        if n == 0 {
-            break;
-        }
-        b.update(&buf[..n]);
+    fn wake(cfg: Config, snapshot: &Snapshot, disk_path: &Path) -> Result<Self, MachineError> {
+        KvmMachine::wake(cfg, snapshot, disk_path)
     }
-    let tree = b.finish();
-    let disk_k = tree.kappa();
-    let disk_tree = store
-        .put("blake3", &tree.encode())
-        .map_err(store_err("tree"))?;
-    let base = Base {
-        kernel,
-        initrd,
-        disk: disk_k,
-        disk_tree,
-        disk_path: disk.to_path_buf(),
-    };
-    let bk = store
-        .put("blake3", &base.encode())
-        .map_err(store_err("base"))?;
-    store.flush().map_err(store_err("flush"))?;
-    Ok((bk, base))
-}
-
-/// The workspace a sleeping machine holds, in the emulator's encoding, read from its manifest.
-///
-/// # Errors
-///
-/// [`MachineError::Store`].
-pub fn workspace_of(store_dir: &Path, snapshot: &Snapshot) -> Result<Vec<u8>, MachineError> {
-    let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
-    let bytes = match store.read_locator(snapshot) {
-        Some((m, _, _)) => m,
-        None => store
-            .get(snapshot)
-            .map_err(store_err("manifest"))?
-            .ok_or_else(|| MachineError::Store("manifest not in the store".into()))?
-            .to_vec(),
-    };
-    if hologram_space::kappa::address_bytes(&bytes) != *snapshot {
-        return Err(MachineError::Store(
-            "the manifest is not what its name names".into(),
-        ));
+    fn run_cmd(&mut self, cmd: &str, cwd: &str, timeout: Duration) -> Result<Output, MachineError> {
+        KvmMachine::run_cmd(self, cmd, cwd, timeout)
     }
-    let man = Manifest::decode(&bytes).map_err(store_err("manifest"))?;
-    let bad = || MachineError::Store("device state".into());
-    let mut r = Reader::new(&man.devices);
-    Serial::new().restore(&mut r).ok_or_else(bad)?;
-    Transport::device_state(&mut r).ok_or_else(bad)?; // virtio-blk
-    let p9 = Transport::device_state(&mut r).ok_or_else(bad)?;
-    let mut r = Reader::new(p9);
-    let n = r.u32().map_err(|_| bad())? as usize;
-    r.take(12 * n).map_err(|_| bad())?;
-    Ok(r.take(p9.len() - 4 - 12 * n).map_err(|_| bad())?.to_vec())
-}
-
-/// The base record named `k`.
-///
-/// # Errors
-///
-/// [`MachineError::Store`].
-pub fn load_base(store_dir: &Path, k: &KappaLabel71) -> Result<Base, MachineError> {
-    let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
-    let b = store
-        .get(k)
-        .map_err(store_err("base"))?
-        .ok_or_else(|| MachineError::Store("base not in the store".into()))?;
-    Base::decode(&b).ok_or_else(|| MachineError::Store("not a base record".into()))
+    fn commands(&self) -> Option<crate::agent_proto::Commands> {
+        Some(crate::agent_proto::Commands::new(self.vsock.clone()))
+    }
+    fn type_bytes(&self, bytes: &[u8]) {
+        KvmMachine::type_bytes(self, bytes);
+    }
+    fn console_tail(&self) -> Vec<u8> {
+        KvmMachine::console_tail(self)
+    }
+    fn workspace(&self) -> Workspace {
+        KvmMachine::workspace(self)
+    }
+    fn adopt_workspace(&self, saved: &[u8]) {
+        KvmMachine::adopt_workspace(self, saved);
+    }
+    fn sleep_now(&mut self) -> Result<(Snapshot, Stats), MachineError> {
+        KvmMachine::sleep_now(self)
+    }
+    fn power_off(&mut self) {
+        KvmMachine::power_off(self);
+    }
+    fn display(&self) -> Display {
+        KvmMachine::display(self)
+    }
+    fn look(&self, whole: bool) -> Frame {
+        KvmMachine::look(self, whole)
+    }
+    fn look_tiles(&self, whole: bool, out: &mut Vec<u8>) -> Frame {
+        KvmMachine::look_tiles(self, whole, out)
+    }
+    fn resize(&self, width: u32, height: u32) {
+        KvmMachine::resize(self, width, height);
+    }
+    fn send_input(&self, input: Input) -> bool {
+        KvmMachine::send_input(self, input)
+    }
+    fn forwards(&self) -> Forwards {
+        KvmMachine::forwards(self)
+    }
 }

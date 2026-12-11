@@ -1,0 +1,129 @@
+# The vsock-addr unit, as the unit kit reads it (vv/kernel/kit/part.py). It is the first unit
+# that is part of a kernel module holding state: `vsock` is built from several object files, and
+# this unit takes the place of one of them. Everything else the unit needs is written from here
+# when the workflow runs.
+name = "vsock-addr"
+# The file of torvalds/linux that gives way to the unit, the module it is one object of, and the
+# option that builds that module. It must be `m` in the oracle.
+upstream = "net/vmw_vsock/vsock_addr.c"
+module = "vsock"
+config = "CONFIG_VSOCKETS"
+# The headers the kernel's own file reads, in its order. The glue reads the same ones so that
+# each export carries the version the kernel gives it; the last declares what the unit exports.
+headers = ["linux/types.h", "linux/socket.h", "linux/stddef.h", "net/sock.h", "net/vsock_addr.h"]
+
+[model]
+repository = "holo-linux"
+ref = "5434578eb710b25856ecafef60922eba8755a617"  # unit/vsock-addr as last measured (run 48276080707)
+project = "units/vsock-addr"
+
+# The record the entries are handed by address, as the public header linux/vm_sockets.h lays it
+# out on x86-64: 16 bytes, the size of a socket address. The model states the fields and their
+# widths; where each lies is stated here, because the model has no way to state it. The fields
+# are in the model's order. `shape` is how LexLean's projection spells the model's record.
+# `values` are numbers worth trying in a field beside 0 and all ones (40 is the vsock family).
+[record]
+c = "struct sockaddr_vm"
+size = 16
+shape = "Adt0::C0"
+
+[[record.field]]
+name = "family"
+type = "u16"
+at = 0
+values = [40]
+
+[[record.field]]
+name = "reserved"
+type = "u16"
+at = 2
+
+[[record.field]]
+name = "port"
+type = "u32"
+at = 4
+values = [1024, 5000]
+
+[[record.field]]
+name = "cid"
+type = "u32"
+at = 8
+values = [2, 3]
+
+[[record.field]]
+name = "flags"
+type = "u8"
+at = 12
+values = [1, 2, 3]
+
+[[record.field]]
+name = "fillOne"
+type = "u8"
+at = 13
+
+[[record.field]]
+name = "fillTwo"
+type = "u8"
+at = 14
+
+[[record.field]]
+name = "fillThree"
+type = "u8"
+at = 15
+
+# The six entries the header declares, each with its shape and the projected word that answers.
+[[export]]
+symbol = "vsock_addr_init"
+c = "void vsock_addr_init(struct sockaddr_vm *addr, u32 cid, u32 port)"
+shape = "fill"
+package = "vsock_addr_fresh"
+gpl = true
+
+[[export]]
+symbol = "vsock_addr_validate"
+c = "int vsock_addr_validate(const struct sockaddr_vm *addr)"
+shape = "test_nullable"
+package = "vsock_addr_verdict"
+gpl = true
+
+[[export]]
+symbol = "vsock_addr_bound"
+c = "bool vsock_addr_bound(const struct sockaddr_vm *addr)"
+shape = "test"
+package = "vsock_addr_is_bound"
+gpl = true
+
+[[export]]
+symbol = "vsock_addr_unbind"
+c = "void vsock_addr_unbind(struct sockaddr_vm *addr)"
+shape = "fill_none"
+package = "vsock_addr_unbound"
+gpl = true
+
+[[export]]
+symbol = "vsock_addr_equals_addr"
+c = "bool vsock_addr_equals_addr(const struct sockaddr_vm *addr, const struct sockaddr_vm *other)"
+shape = "test_pair"
+package = "vsock_addr_same_address"
+gpl = true
+
+[[export]]
+symbol = "vsock_addr_cast"
+c = "int vsock_addr_cast(const struct sockaddr_unsized *addr, size_t len, struct sockaddr_vm **out_addr)"
+shape = "cast"
+package = "vsock_addr_cast_verdict"
+admits = "vsock_addr_cast_admits"
+gpl = true
+
+# The planted defect: this text, found once in the upstream file, becomes the other. With it an
+# address whose port is "any" counts as bound and every other one as not.
+[defect]
+find = "!= VMADDR_PORT_ANY"
+replace = "== VMADDR_PORT_ANY"
+
+# What calls the unit: the kit's caller (every entry, 600 rounds), then a program of this folder
+# that opens vsock sockets and binds them, which is the kernel's own code calling the unit.
+[workload]
+program = "workload.c"
+# What the console shows when the defect is caught.
+refused = "UNIT-EXERCISE-FAILED"

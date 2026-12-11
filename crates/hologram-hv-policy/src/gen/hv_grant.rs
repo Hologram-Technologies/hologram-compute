@@ -632,7 +632,7 @@ pub fn f0(v0: u64, v1: u64) -> bool {
     let a2 = f1();
     if nat_eq(a1, a2) {
         let a3 = v1;
-        let a4 = 7u64;
+        let a4 = 11u64;
         nat_lt(a3, a4)
     } else {
         false

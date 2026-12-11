@@ -1,0 +1,62 @@
+# The two transforms inside ext4's directory hash, as the unit kit reads it. This unit is two
+# functions inside a module of many files, not a module of its own: in the copy of the tree the
+# workflow builds from, their definitions are taken out of the kernel's file and the object built
+# from the model answers them. Everything else is the kernel's own.
+name = "ext4-dirhash"
+upstream = "fs/ext4/hash.c"
+# The module the file is part of, and the option that builds it.
+module = "ext4"
+config = "CONFIG_EXT4_FS"
+header = "fs/ext4/ext4.h"
+says = "The half-MD4 and TEA transforms of ext4's directory hash"
+# Every function the upstream file defines. Two give way to the model; the rest are the kernel's
+# own and are named as left out in the unit's row.
+functions = ["TEA_transform", "half_md4_transform", "dx_hack_hash_unsigned", "dx_hack_hash_signed", "str2hashbuf_signed", "str2hashbuf_unsigned", "__ext4fs_dirhash", "ext4fs_dirhash"]
+# The model states what the kit assumes of the file (its functions, its entry, the name and the
+# length of each function that gives way); each is put to LexLean before any kernel build.
+assumes = true
+# The form of the model the cost is measured on.
+form = "straight-line: 24 steps, 16 rounds"
+# ext4's file is larger than a checksum unit's; every run's is given this length.
+pad = 4194304
+# The modules ext4 calls into: built beside it, so that the build knows their exports.
+needs = ["fs/jbd2/jbd2.ko", "fs/mbcache.ko", "lib/crc/crc16.ko"]
+
+[model]
+repository = "holo-linux"
+ref = "6401e4a4bd1c38d075cb740141bdf0d5090d89af"  # unit/ext4-dirhash as last measured (run 48180388963)
+project = "units/ext4-dirhash"
+root = "KernelUnit.Ext4Dirhash.transform"
+
+[[export]]
+symbol = "half_md4_transform"
+shape = "half-md4-transform"
+c = "__u32 half_md4_transform(__u32 buf[4], __u32 const in[8])"
+
+# The functions that give way, and what is left in the place of each.
+[[replace]]
+function = "half_md4_transform"
+declaration = "__u32 half_md4_transform(__u32 buf[4], __u32 const in[8]);"
+
+[[replace]]
+function = "TEA_transform"
+declaration = "void TEA_transform(__u32 buf[4], __u32 const in[]);"
+
+# The kernel's compiler folds those functions into their one caller, so there is no call of it to
+# record on the kernel's own unit. The calls recorded are of the module's directory hash, which
+# every run has: with each, the caller's structure (argument 3, 24 bytes) before and after, and
+# the 16 bytes of seed its pointer at offset 16 points at.
+[probe]
+entry = "ext4fs_dirhash"
+record = "3:24:16:16"
+
+# The planted defect: this text, found once in the upstream file, becomes the other.
+[defect]
+find = "in[7] + K1, 19"
+replace = "in[7] + K1, 18"
+
+# The machine's own work: directories made, listed and looked up on an ext4 file system.
+[workload]
+kind = "script"
+script = "exercise.script"
+refused = 'HTREE\|htree\|CHECKED-[1-9]\|LOOKED-[1-9]'
