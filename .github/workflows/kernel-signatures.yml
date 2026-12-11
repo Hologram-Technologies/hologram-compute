@@ -23,7 +23,7 @@ env:
   DEBIAN_SNAPSHOT: 20261201T000000Z
   LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
   CONFIGURATION_COMMIT: f68f0578c718219e5c9c0343522971813859368a
-  UORC_COMMIT: 05f58e20643d35d1af43dc06cec9617ee651d60f
+  UORC_COMMIT: 524677d23b6de67cd805dc844c5a4636520b24ff
 
 jobs:
   trial:
@@ -79,8 +79,8 @@ jobs:
           step=$(( total / 24 + 1 ))
           awk -v s="$step" 'NR % s == 1' c.cmds > sample.cmds
           echo "sample: $(wc -l < sample.cmds) units of $total"
-          # At 05f58e20 the layout reader stops on unnamed bit-fields, and clang 19 has no declared
-          # mode: the sample is timed with and without layouts, in the full mode.
+          # clang 19 has no declared mode: the sample is timed with and without layouts, in the
+          # full mode. (At 05f58e20 the layout reader stopped on unnamed bit-fields; 524677d reads them.)
           for mode in layouts plain; do
             flag=""; [ "$mode" = layouts ] && flag="--layouts"
             ok=0; bad=0; late=0; fn=0; bytes=0; start=$(date +%s); worst=0
@@ -99,7 +99,7 @@ jobs:
             if [ -s "why.$mode" ]; then grep -v '^$' "why.$mode" | sort | uniq -c | sort -rn | head -8 | sed "s/^/$mode refused: /"; fi
           done
           rm -f one.jsonl one.err
-      - name: Every unit, without layouts, four at once
+      - name: Every unit, with layouts, four at once
         run: |
           set -eu
           export PYTHONPATH="$PWD/uorc/src"
@@ -107,7 +107,7 @@ jobs:
           split -n l/4 -d c.cmds parts/p
           start=$(date +%s)
           for p in parts/p*; do
-            ( timeout 5700 python3 -m uorc signatures --cmds "$p" --root "$PWD/linux" --out "out/$(basename "$p")" > /dev/null 2> "$p.err" || true ) &
+            ( timeout 5700 python3 -m uorc signatures --cmds "$p" --root "$PWD/linux" --layouts --out "out/$(basename "$p")" > /dev/null 2> "$p.err" || true ) &
           done
           wait
           echo "every unit: $(( $(date +%s) - start )) s"
