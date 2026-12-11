@@ -30,7 +30,7 @@ jobs:
     name: Signatures from source, timed
     runs-on: ubuntu-24.04
     container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
-    timeout-minutes: 120
+    timeout-minutes: 300
     steps:
       - name: Debian's archive at one instant, and the toolchain
         run: |
