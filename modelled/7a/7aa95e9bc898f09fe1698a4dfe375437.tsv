@@ -1,0 +1,1 @@
+7aa95e9bc898f09fe1698a4dfe375437	bdcc3777613e360e61e9b98da595caf8	sock_ops_convert_ctx_access	434	the original trapped under the harness: segv	4096	4095	0	0	0	67		calls=8 regions=2 kinds=argument0+argument1 width=2 stackless=2 width2=2	
