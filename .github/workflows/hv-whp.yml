@@ -1,0 +1,32 @@
+name: hv, the Windows hypervisor on a runner
+
+# Says whether the Windows Hypervisor Platform is present on the hosted Windows runner, by
+# running the one test that uses it with its output shown. The crate's ordinary test run
+# captures that output, so a passing test there does not say whether it ran or stood aside.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/hv-whp.yml"
+      - "crates/hologram-hv/src/whp/**"
+  workflow_dispatch: {}
+
+jobs:
+  present:
+    name: is the hypervisor present
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@v2
+      - name: The runner's processor and memory
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors, VirtualizationFirmwareEnabled | Format-List
+          Get-CimInstance Win32_ComputerSystem | Select-Object HypervisorPresent, TotalPhysicalMemory | Format-List
+      - name: A partition runs guest code, or says the platform is absent
+        run: cargo test -p hologram-hv --lib a_partition_runs_guest_code -- --nocapture
