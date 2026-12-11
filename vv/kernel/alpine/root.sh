@@ -71,10 +71,23 @@ sudo chown 0:0 "$work/root"
 sudo find "$work/root" -exec touch -h -d @1764806400 {} +
 sudo tar --sort=name --mtime=@1764806400 --numeric-owner --format=gnu -C "$work/root" -cf "$work/tree.tar" .
 zstd -q -f -T0 "$work/tree.tar" -o "$out/tree.tar.zst"
+# The disk from that tar, not from a folder: mke2fs then adds the files in the tar's order,
+# not in the order the host lists a folder, so the same tree gives the same disk. mke2fs is
+# Debian's, from the snapshot by its date (DEBIAN_SNAPSHOT) in an image by its digest, so one
+# version of it always writes the disk; reading a tar needs e2fsprogs 1.47.1 or later.
 rm -f "$out/disk.img"
 truncate -s 512M "$out/disk.img"
-sudo env E2FSPROGS_FAKE_TIME=1764806400 mke2fs -q -F -t ext4 -L root -U "$uuid" -E "hash_seed=$uuid" \
-  -d "$work/root" "$out/disk.img"
+cp "$work/tree.tar" "$out/tree.tar"
+docker run --rm -v "$out:/o" -e SNAP="${DEBIAN_SNAPSHOT:?DEBIAN_SNAPSHOT names the snapshot mke2fs comes from}" -e UUID="$uuid" \
+  debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 sh -euc '
+  rm -f /etc/apt/sources.list.d/*
+  echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$SNAP trixie main" > /etc/apt/sources.list
+  apt-get -qq -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+  DEBIAN_FRONTEND=noninteractive apt-get -qq -o Acquire::Retries=5 install -y --no-install-recommends e2fsprogs > /dev/null
+  mke2fs -V 2>&1 | head -1
+  SOURCE_DATE_EPOCH=1764806400 E2FSPROGS_FAKE_TIME=1764806400 mke2fs -q -F -t ext4 -L root -U "$UUID" \
+    -E "hash_seed=$UUID" -d /o/tree.tar /o/disk.img'
+rm -f "$out/tree.tar"
 sudo chown "$(id -u)" "$out/disk.img"
 sudo rm -rf "$work"
 ls -l "$out"

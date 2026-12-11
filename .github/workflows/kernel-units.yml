@@ -354,7 +354,7 @@ jobs:
       # Named by its recorded κ (vv/kernel/alpine/root.kappa): the disk, the package list and
       # Alpine's signed indexes they came from. Built once; every run then uses that κ.
       - id: keys
-        run: echo "root=alpine-root-kappa-$(cat vv/kernel/alpine/root.kappa)" | tee -a "$GITHUB_OUTPUT"
+        run: echo "root=alpine-root-kappa-$(cat vv/kernel/alpine/root.kappa)-disk-$(cat vv/kernel/alpine/disk.kappa)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         id: root
         with:
@@ -386,6 +386,12 @@ jobs:
             exit 1
           fi
           diff vv/kernel/alpine/packages.txt root/packages.txt
+          # The disk, a second kind beside the tree's κ and never equated with it.
+          echo "the disk's κ: $(cat root/disk.kappa)"
+          if [ "$(cat root/disk.kappa)" != "$(cat vv/kernel/alpine/disk.kappa)" ]; then
+            echo "::error::the disk's κ is $(cat root/disk.kappa), not the recorded $(cat vv/kernel/alpine/disk.kappa)"
+            exit 1
+          fi
 
   harness:
     name: The lockstep harness, built once

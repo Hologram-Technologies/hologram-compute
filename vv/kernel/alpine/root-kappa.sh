@@ -4,7 +4,8 @@
 # signed indexes the packages came from,
 # with the release and the mini root file system's checksum. Needs b3sum and python3.
 #
-#   sh vv/kernel/alpine/root-kappa.sh <root-folder>      prints the κ; writes <root-folder>/root.json
+#   sh vv/kernel/alpine/root-kappa.sh <root-folder>      prints the tree's κ; writes <root-folder>/root.json
+#                                                        and the disk's own κ to <root-folder>/disk.kappa
 set -eu
 dir=${1:?usage: root-kappa.sh <root-folder>}
 python3 - "$dir" <<'PY'
@@ -31,5 +32,12 @@ with tarfile.open(tree) as archive:
         data = archive.extractfile(member).read() if member.isfile() else (member.linkname or "").encode()
         print("%s %o %d:%d %s %s" % (hashlib.sha256(data).hexdigest()[:16], member.mode, member.uid, member.gid,
                                      member.type.decode(errors="replace"), member.name), file=sys.stderr)
+# The disk is a second kind, named apart (never in root.json): the tree is what Alpine gave,
+# the disk is one writing of it.
+disk = os.path.join(d, "disk.img")
+if not os.path.isfile(disk):
+    subprocess.run(["zstd", "-q", "-f", "-d", os.path.join(d, "disk.img.zst"), "-o", disk], check=True)
+with open(os.path.join(d, "disk.kappa"), "w", encoding="utf-8") as handle:
+    handle.write(kappa(disk) + "\n")
 print(kappa(os.path.join(d, "root.json")))
 PY
