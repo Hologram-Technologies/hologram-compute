@@ -653,8 +653,7 @@ impl WhpMachine {
             None,
         )?;
         store.forget_index();
-        let workspace: Workspace =
-            Arc::new(Mutex::new(hologram_emulator::emulator::ninep::Fs9p::new()));
+        let workspace: Workspace = Arc::new(Mutex::new(hologram_guest_io::ninep::Fs9p::new()));
         let vcpus = cfg.vcpus;
         let mut m = Self::assemble(cfg, store, ram, disk, workspace, vcpus)?;
         enter(&m.bus.part, kernel.pvh_entry).map_err(MachineError::Host)?;
@@ -730,8 +729,7 @@ impl WhpMachine {
             Some(disk_off),
         )?;
         store.forget_index();
-        let workspace: Workspace =
-            Arc::new(Mutex::new(hologram_emulator::emulator::ninep::Fs9p::new()));
+        let workspace: Workspace = Arc::new(Mutex::new(hologram_guest_io::ninep::Fs9p::new()));
         let mut cfg = cfg;
         cfg.mem_mib = man.mem_bytes >> 20;
         cfg.vcpus = man.vcpus;
@@ -1195,7 +1193,7 @@ impl WhpMachine {
     /// Replace the workspace with one saved in the emulator's encoding.
     pub fn adopt_workspace(&self, saved: &[u8]) {
         if let (Some(fs), Ok(mut w)) = (
-            hologram_emulator::emulator::ninep::from_snapshot(saved),
+            hologram_guest_io::ninep::from_snapshot(saved),
             self.workspace.lock(),
         ) {
             *w = fs;
