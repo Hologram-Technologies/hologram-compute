@@ -1,0 +1,1 @@
+17648e21584278d323628b7f6ff0053b	fbb0136b9193841314a5020d23cbb03b	ec_parse_io_ports	21	agrees, defect not caught	4096	4096	0	0	0	0		calls=8 regions=2 kinds=argument0+argument1 width=4 stackless=2 width2=4	
