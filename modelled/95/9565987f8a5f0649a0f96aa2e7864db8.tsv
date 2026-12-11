@@ -1,0 +1,1 @@
+9565987f8a5f0649a0f96aa2e7864db8	e29682d17fbe754da02fdae8ed288d60	kthread_is_per_cpu	8	agrees, defect not caught	4096	2108	0	0	1988	0		calls=8 regions=1 kinds=argument0 width=4 stackless=1 width2=4	
