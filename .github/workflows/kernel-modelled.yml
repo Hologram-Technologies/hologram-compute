@@ -389,7 +389,7 @@ jobs:
       - name: Lifted, checked, and run on those calls, with planted defects
         run: |
           set -eu
-          sed -n '/pub const MODULES/,/^];/p' repo/crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > order
+          grep -v '^#' repo/vv/kernel/kit/modules.txt | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > order
           test "$(wc -l < order)" = 17
           here=$(pwd)
           status=0
