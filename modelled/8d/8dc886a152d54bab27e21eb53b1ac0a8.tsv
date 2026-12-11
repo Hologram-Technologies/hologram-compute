@@ -1,0 +1,1 @@
+8dc886a152d54bab27e21eb53b1ac0a8	70552d7fe5109d93e8845e117a788a5e	write_byte	12	differs	4096	0	1	0	4095	0			trap: the kernel trapped (segv), the model returned
