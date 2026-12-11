@@ -90,11 +90,11 @@ jobs:
               if [ "$code" = 0 ]; then
                 ok=$((ok+1)); fn=$(( fn + $(grep -c '"row": *"function"' one.jsonl || true) )); bytes=$(( bytes + $(wc -c < one.jsonl) ))
               elif [ "$code" = 124 ]; then late=$((late+1))
-              else bad=$((bad+1)); head -c 400 one.err | head -1 | sed -E "s/'[^']*'/Q/g; s#[^ ]*/[^ ]*#P#g; s/[0-9]+/N/g" | cut -c1-110 >> "why.$mode"; fi
+              else bad=$((bad+1)); { head -c 400 one.err | head -1; grep -E '^ *File .*uorc' one.err | tail -1 | sed -E 's/^.*[\/]([A-Za-z_]+\.py)", (line [0-9]+), in (.*)$/at \1 \2 \3/'; tail -n 1 one.err | cut -c1-160; } | tr '\n' '|' | sed -E "s/'[^']*'/Q/g; s#[^ ]*/[^ ]*#P#g; s/[0-9]{5,}/N/g" | cut -c1-260 >> "why.$mode"; echo >> "why.$mode"; fi
             done < sample.cmds
             echo "$mode: $ok read, $bad refused, $late past 600 s; $fn function rows, $bytes bytes; $(( $(date +%s) - start )) s in all, slowest unit $worst s"
             # Why, by kind: quoted words, paths and numbers are taken out of the compiler's first line.
-            if [ -s "why.$mode" ]; then sort "why.$mode" | uniq -c | sort -rn | head -8 | sed "s/^/$mode refused: /"; fi
+            if [ -s "why.$mode" ]; then grep -v '^$' "why.$mode" | sort | uniq -c | sort -rn | head -8 | sed "s/^/$mode refused: /"; fi
           done
           rm -f one.jsonl one.err
       - name: Every unit, declared mode, four at once
