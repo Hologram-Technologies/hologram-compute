@@ -1,0 +1,8 @@
+#!/bin/busybox sh
+# The initial RAM disk's first program: Hologram's text, not the kernel's. It says which kernel
+# is running, then hands over to a shell that must work out an answer and say it.
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+echo "SMALLEST-KERNEL $(/bin/busybox uname -srm), processors $(/bin/busybox grep -c ^processor /proc/cpuinfo)"
+echo "SMALLEST-MEMORY $(/bin/busybox grep MemTotal /proc/meminfo)"
+exec /bin/busybox sh -c 'echo "SMALLEST-SHELL-ANSWER $((6 * 7))"; /bin/busybox reboot -f'

@@ -739,6 +739,22 @@ const SECTORS_PER_BLOCK: u64 = (DISK_BLOCK / DISK_SECTOR) as u64;
 /// Fixed capacity of the named-block read cache, in 4 KiB blocks (2 MiB).
 const BLOCK_CACHE_BLOCKS: usize = 512;
 
+/// One `virtio-blk` request as the device answered it: what a lockstep run
+/// compares between two machines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlkRecord {
+    /// The request type (`VIRTIO_BLK_T_*`: 0 read, 1 write, 8 get-id).
+    pub kind: u32,
+    /// The first 512-byte sector the request names.
+    pub sector: u64,
+    /// How many bytes were read from or written to the disk.
+    pub bytes: u64,
+    /// The BLAKE3 name of those bytes, in order.
+    pub data: [u8; 32],
+    /// The status byte the device returned.
+    pub status: u8,
+}
+
 /// A disk image the machine reads but does not hold: the host keeps the bytes
 /// (a JavaScript array outside the module's memory, say), and the disk reads a
 /// 4 KiB block of it when the guest first needs it. The bytes must not change

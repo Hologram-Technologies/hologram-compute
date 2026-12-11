@@ -1,0 +1,46 @@
+# Boot the distribution (Alpine: OpenRC, musl, busybox) on the kernel under test, exercise the watched unit, power off.
+# A marker is typed as MADE-""$? so that the terminal's echo of the line is not the marker;
+# the marker expected is the one a command that succeeded prints.
+expect UNIT-LOADING
+hold
+send go
+expect UNIT-DESCRIBED
+probe
+send go
+expect login:
+send root
+expect :~#
+send echo UPTIME $(cut -d' ' -f1 /proc/uptime); free -k; grep -E '^(MemTotal|MemAvailable|Slab):' /proc/meminfo; echo RELEASE $(uname -r); echo CONFIG-AT $(ls /boot/config-$(uname -r)); echo MEASURED-""done
+expect MEASURED-done
+send mke2fs -q -t ext4 -O ^metadata_csum,uninit_bg -U 0f0e0d0c-0b0a-4908-8706-050403020101 -E hash_seed=0f0e0d0c-0b0a-4908-8706-050403020101 /root/unit.img 32M; echo MADE-""$?
+expect MADE-0
+send mkdir -p /mnt/u; mount -o loop /root/unit.img /mnt/u; echo MOUNTED-""$?
+expect MOUNTED-0
+send mkdir /mnt/u/names; i=0; while [ $i -lt 1500 ]; do : > /mnt/u/names/entry-$i-$((i * 7919 % 1000003)).name; i=$((i + 1)); done; echo NAMED-""$?
+expect NAMED-0
+send ls /mnt/u/names | sha256sum; ls /mnt/u/names | wc -l; echo LISTED-""$?
+expect LISTED-0
+send n=0; for i in 0 1 77 500 1499; do test -e /mnt/u/names/entry-$i-$((i * 7919 % 1000003)).name || n=$((n + 1)); done; test -e /mnt/u/names/absent && n=$((n + 1)); echo LOOKED-""$n
+expect LOOKED-0
+send cp -a /etc /mnt/u/ ; sync; ls /mnt/u | wc -l; umount /mnt/u; echo WROTE-""$?
+expect WROTE-0
+send e2fsck -fn /root/unit.img; echo CHECKED-""$?
+expect CHECKED-0
+send { echo '[defaults]'; echo ' hash_alg = tea'; grep -v '^.defaults.$' /etc/mke2fs.conf; } > /root/other.conf; grep -c . /root/other.conf; echo CONFIGURED-""$?
+expect CONFIGURED-0
+send MKE2FS_CONFIG=/root/other.conf mke2fs -q -t ext4 -O ^metadata_csum,uninit_bg -U 0f0e0d0c-0b0a-4908-8706-050403020102 -E hash_seed=0f0e0d0c-0b0a-4908-8706-050403020102 /root/other.img 32M; echo MADE-""$?
+expect MADE-0
+send dumpe2fs -h /root/other.img 2> /dev/null | grep -i 'hash'; mount -o loop /root/other.img /mnt/u; echo MOUNTED-""$?
+expect MOUNTED-0
+send mkdir /mnt/u/names; i=0; while [ $i -lt 1000 ]; do : > /mnt/u/names/other-$i-$((i * 104729 % 1000003)).name; i=$((i + 1)); done; echo NAMED-""$?
+expect NAMED-0
+send ls /mnt/u/names | sha256sum; ls /mnt/u/names | wc -l; echo LISTED-""$?
+expect LISTED-0
+send n=0; for i in 0 1 77 500 999; do test -e /mnt/u/names/other-$i-$((i * 104729 % 1000003)).name || n=$((n + 1)); done; test -e /mnt/u/names/absent && n=$((n + 1)); sync; umount /mnt/u; echo LOOKED-""$n
+expect LOOKED-0
+send e2fsck -fn /root/other.img; echo CHECKED-""$?
+expect CHECKED-0
+send sha256sum /root/unit.img; echo EXERCISED-""done
+expect EXERCISED-done
+send poweroff
+halt
