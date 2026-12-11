@@ -307,28 +307,66 @@ def project_bundle(folder, members, log):
     if len(digests) != 1:
         return all_refused("no one rust-core target is offered")
     digest = digests.pop()
-    request = {"spec": "lexlean/production-request/2",
-               "roots": [{"root": "KernelUnit.Lifted." + root, "package": {"name": package, "version": "0.1.0"},
-                          "targets": [{"id": "rust-core", "digest": digest}]}
-                         # LexLean takes the roots of a request only in ascending order of name.
-                         for package, root, _, _ in sorted(members, key=lambda member: member[1])]}
-    with open(os.path.join(folder, "request.json"), "w", encoding="utf-8") as handle:
-        json.dump(request, handle, separators=(",", ":"))
-    shutil.rmtree(os.path.join(folder, ".lexlean", "production"), ignore_errors=True)
-    refused = settle(["lexlean", "production", "build", "--request", "request.json"])
-    if refused:
-        return all_refused(refused)
-    produced = os.path.join(folder, ".lexlean", "production")
-    bundles = [os.path.join(produced, name) for name in sorted(os.listdir(produced)) if os.path.isdir(os.path.join(produced, name))]
-    if len(bundles) != 1:
-        return all_refused("the projection left %d bundles" % len(bundles))
-    code, said = run(["lexlean", "production", "verify-artifact", bundles[0]], cwd=folder)
-    log.append(said)
-    if code != 0:
-        return all_refused(code_of(said))
-    if key and run(["env", "KAPPA_ROOT=" + roots[0], "sh", kappa_sh, "dirs-put", key, "production=" + produced], cwd=folder)[0] == 0:
-        PROJECTS["kept"] += 1
-    return read_result(folder, members, bundles[0], log)
+    # The build, after UORust's production_build (UOR-Foundation/UORust, crates/uorust/src/certify.rs,
+    # MIT or Apache-2.0): a root LexLean names in a refusal is taken out and the rest built again
+    # in this same checked project (no new check, no halving); a root the kernel rejects inside a
+    # batch (LLV7015) is built alone afterwards, as such roots are accepted alone. A refusal naming
+    # no root is the project's, and goes to the halves as before.
+    def at_of(text):
+        return {int(n) for n in re.findall(r"KernelUnit\.Lifted\.f(\d+)x_", text)}
+
+    by_at = {int(re.match(r"f(\d+)x_root", member[1]).group(1)): member for member in members}
+    pending, alone, out, builds = [sorted(by_at)], [], {}, 0
+    while pending or alone:
+        batch = pending.pop(0) if pending else [alone.pop(0)]
+        chosen = [by_at[at] for at in batch]
+        request = {"spec": "lexlean/production-request/2",
+                   "roots": [{"root": "KernelUnit.Lifted." + root, "package": {"name": package, "version": "0.1.0"},
+                              "targets": [{"id": "rust-core", "digest": digest}]}
+                             # LexLean takes the roots of a request only in ascending order of name.
+                             for package, root, _, _ in sorted(chosen, key=lambda member: member[1])]}
+        with open(os.path.join(folder, "request.json"), "w", encoding="utf-8") as handle:
+            json.dump(request, handle, separators=(",", ":"))
+        produced = os.path.join(folder, ".lexlean", "production")
+        shutil.rmtree(produced, ignore_errors=True)
+        refused = settle(["lexlean", "production", "build", "--request", "request.json"])
+        if refused:
+            named = at_of(log[-1]) & set(batch)
+            if not named:
+                # Not one root's: the whole first build goes to the halves; a later one is refused.
+                if not out and len(batch) == len(by_at):
+                    return all_refused(refused)
+                out.update({by_at[at][0]: (refused, None) for at in batch})
+                continue
+            for at in sorted(named):
+                if refused.startswith("LLV7015") and len(batch) > 1:
+                    alone.append(at)
+                else:
+                    out[by_at[at][0]] = (refused + (" (built alone)" if len(batch) == 1 else ""), None)
+            rest = [at for at in batch if at not in named]
+            if rest:
+                pending.insert(0, rest)
+            print("project %s: %d roots refused (%s), %d built again without them"
+                  % (os.path.basename(folder), len(named), refused[:40], len(rest)), file=sys.stderr, flush=True)
+            continue
+        bundles = [os.path.join(produced, name) for name in sorted(os.listdir(produced)) if os.path.isdir(os.path.join(produced, name))]
+        if len(bundles) != 1:
+            out.update({by_at[at][0]: ("the projection left %d bundles" % len(bundles), None) for at in batch})
+            continue
+        code, said = run(["lexlean", "production", "verify-artifact", bundles[0]], cwd=folder)
+        log.append(said)
+        if code != 0:
+            out.update({by_at[at][0]: (code_of(said), None) for at in batch})
+            continue
+        builds += 1
+        if len(batch) == len(by_at) and key and \
+                run(["env", "KAPPA_ROOT=" + roots[0], "sh", kappa_sh, "dirs-put", key, "production=" + produced], cwd=folder)[0] == 0:
+            PROJECTS["kept"] += 1
+        # Each build's bundle kept apart, so the next build does not clear what this one made.
+        place = os.path.join(folder, "built-%d" % builds)
+        shutil.move(bundles[0], place)
+        out.update(read_result(folder, chosen, place, log))
+    return out
 
 
 def read_result(folder, members, bundle, log):
@@ -574,6 +612,45 @@ def project_key(folder):
     return kstore.step("lexlean-project", tool, inputs) if inputs else None
 
 
+class Peak:
+    """The memory of one project's processes, sampled from /proc every second while it runs: the
+    largest one process held and the most all of them held at once, in MB. A process is the
+    project's when its working folder is inside the project's (LexLean, Lake and Lean run there).
+    Nothing where /proc is not."""
+
+    def __init__(self, folder):
+        import threading
+        self.folder, self.one, self.all, self.stop = os.path.abspath(folder), 0, 0, threading.Event()
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+
+    def watch(self):
+        page = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
+        while not self.stop.wait(1.0):
+            total = 0
+            for pid in os.listdir("/proc") if os.path.isdir("/proc") else []:
+                if not pid.isdigit():
+                    continue
+                try:
+                    # bundle-N and its halves (bundle-Na, bundle-Nab, ...), never bundle-N0.
+                    if not re.match(re.escape(self.folder) + r"[ab]*(/|$)", os.readlink("/proc/%s/cwd" % pid)):
+                        continue
+                    with open("/proc/%s/statm" % pid) as handle:
+                        resident = int(handle.read().split()[1]) * page // (1 << 20)
+                except (OSError, ValueError, IndexError):
+                    continue
+                total += resident
+                self.one = max(self.one, resident)
+            self.all = max(self.all, total)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stop.set()
+        self.thread.join()
+
+
 PROJECTS = {"restored": 0, "refused on restore": 0, "kept": 0, "built": 0}
 
 
@@ -597,7 +674,9 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
             # The original alone: no defect roots in the project (they are planted in its Rust).
             members.append(("lifted_f%d" % at, "f%dx_root" % at, parts["shared"], renamed(parts["own"], "f%dx_" % at)))
         began = time.time()
-        got = bundle_or_halves(os.path.join(out, "bundle-%d" % (start // size)), members, log)
+        # The project's folders are bundle-N and its halves: watched by their common prefix.
+        with Peak(os.path.join(out, "bundle-%d" % (start // size))) as peak:
+            got = bundle_or_halves(os.path.join(out, "bundle-%d" % (start // size)), members, log)
         with lock:
             # LexLean's time for the project, shared out evenly: a function's own part is not measured.
             for ident in group:
@@ -645,15 +724,14 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
                             handle.write(done.stdout)
                 except subprocess.TimeoutExpired:
                     pass
-            for heavy in (".lake", ".lexlean"):
+            for heavy in [".lake", ".lexlean"] + [n for n in os.listdir(os.path.join(out, name)) if n.startswith("built-")]:
                 shutil.rmtree(os.path.join(out, name, heavy), ignore_errors=True)
-        try:
-            import resource
-            peak = "; largest LexLean or Lean process so far %d MB" % (resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024)
-        except (ImportError, AttributeError):
-            peak = ""
-        print("bundle %d: %d functions, %d projected, %s, %d s%s" % (start // size, len(group), sum(1 for i in group if i in libraries),
-                                                                   sorted({rows[i]["checked"] for i in group}), time.time() - began, peak), flush=True)
+        # This project's own peak, with its functions' names, so the ones that need most are known.
+        for ident in group:
+            rows[ident]["project_peak_mb"] = peak.one
+        print("bundle %d: %d functions, %d projected, %s, %d s; memory: one process at most %d MB, all of the project's at once %d MB; %s"
+              % (start // size, len(group), sum(1 for i in group if i in libraries), sorted({rows[i]["checked"] for i in group}),
+                 time.time() - began, peak.one, peak.all, " ".join(rows[i].get("symbol", i) for i in group)), flush=True)
 
     with concurrent.futures.ThreadPoolExecutor(max(1, at_once)) as pool:
         list(pool.map(project, range(0, len(lifted), size)))

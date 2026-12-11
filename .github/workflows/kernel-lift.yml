@@ -22,9 +22,12 @@ on:
       bundle:
         description: "tested: functions a LexLean project."
         default: "8"
+      verify_width:
+        description: "tested: LEXLEAN_VERIFY_WIDTH, LexLean's module verification width (its default is 1)."
+        default: "1"
       at_once:
-        description: "tested: LexLean projects run side by side in one part (bounded by memory; the log gives the peak)."
-        default: "2"
+        description: "tested: LexLean projects run side by side in one part; auto is one per two cores (the log gives the memory peak)."
+        default: "auto"
       shards:
         description: "tested: runners to spread the bodies over."
         default: "1"
@@ -1021,12 +1024,14 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: /tmp/kernel-lexlean-projects
-          key: kernel-lexlean-projects-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: kernel-lexlean-projects-w${{ inputs.verify_width }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            kernel-lexlean-projects-${{ matrix.shard }}-
+            kernel-lexlean-projects-w${{ inputs.verify_width }}-${{ matrix.shard }}-
       - name: The listed files, lifted, checked and run beside their originals
         env:
           LANE_PROJECT_ROOTS: /tmp/kernel-lexlean-projects
+          # Kept apart by width in the cache's name, so a measurement never takes another width's project.
+          LEXLEAN_VERIFY_WIDTH: ${{ inputs.verify_width }}
           LANE_BUNDLES_AT_ONCE: ${{ inputs.at_once }}
           BUNDLE: ${{ inputs.bundle }}
           ASKED: ${{ inputs.batches }}
@@ -1072,7 +1077,7 @@ jobs:
         if: always()
         with:
           path: /tmp/kernel-lexlean-projects
-          key: kernel-lexlean-projects-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: kernel-lexlean-projects-w${{ inputs.verify_width }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
       # Verdicts for the results branch: names, addresses and verdicts only (one day).
       - uses: actions/upload-artifact@v4
         if: always()

@@ -599,7 +599,7 @@ def survey(tree, out, keep=None):
                                                               sort_keys=True, separators=(",", ":")).encode()) or ""
     seen, rows, sources = set(), [], len(jobs)
     if not jobs:
-        sys.exit("the survey found no source to read: that is a fault of the survey, not a count")
+        survey_guard([], 0)
     with multiprocessing.Pool(os.cpu_count() or 2) as pool:
         for found in pool.imap_unordered(survey_file, jobs, chunksize=4):
             for row in found:
@@ -615,7 +615,33 @@ def survey(tree, out, keep=None):
     return summarize_survey(rows, sources, out)
 
 
+def survey_guard(rows, sources):
+    """A survey that read too little fails the job, with its cause, never passes as a small count:
+    no compiled source at all, or under half the functions the census counted in the listed files.
+    A smaller shortfall, and listed files with none, are said in the log (the census's placing of a
+    header's functions may differ a little; that is not taken for a fault until measured).""" 
+    if not sources:
+        sys.exit("the survey found no compiled source: the tree is not a built one (or not this "
+                 "configuration's); a fault of the run, not a count")
+    asked = files_asked()
+    if not asked:
+        return
+    have = {}
+    for row in rows:
+        source = os.path.normpath(str(row.get("source", ""))).replace(chr(92), "/")
+        have[source] = have.get(source, 0) + 1
+    expected = sum(count or 0 for count in asked.values())
+    found = sum(have.get(path, 0) for path in asked)
+    missing = sorted(path for path in asked if not have.get(path))
+    print("survey: %d functions in the %d listed files; the census counted %d; listed files with none: %d %s"
+          % (found, len(asked), expected, len(missing), " ".join(missing[:20])), file=sys.stderr, flush=True)
+    if found * 2 < expected:
+        sys.exit("the survey read %d functions in the %d listed files, where the census counted %d; listed files with none: %d (%s). "
+                 "A fault of the run, not a count." % (found, len(asked), expected, len(missing), ", ".join(missing[:8])))
+
+
 def summarize_survey(rows, sources, out):
+    survey_guard(rows, sources)
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "survey.tsv"), "w", encoding="utf-8", newline=NL) as handle:
         handle.write(TAB.join(["key", "symbol", "source", "in", "lift", "causes", "model words", "memory places"]) + NL)
@@ -670,6 +696,35 @@ def summarize_survey(rows, sources, out):
 
 # Certified bodies' files put into the κ store this run: stored, failed, or missing a file.
 CERTIFIED_PUT = {"stored": 0, "failed": 0, "no files": 0}
+
+
+def projects_at_once():
+    """"auto": one project per two cores, LexLean's build and the Lean beside it each a core at
+    full load (UORust's production_build, UOR-Foundation/UORust, crates/uorust/src/certify.rs),
+    and no more than memory holds: the smaller of the container's limit and the memory free now,
+    less 1 GiB for the rest of the job, over one project's peak (LANE_PROJECT_PEAK_MIB; 5,000 until
+    measured, the vsock session's 4,895 MiB with one project building)."""
+    cores = (os.cpu_count() or 2) // 2
+    free = []
+    try:
+        with open("/proc/meminfo") as handle:
+            free += [int(line.split()[1]) // 1024 for line in handle if line.startswith("MemAvailable:")]
+    except OSError:
+        pass
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            with open(path) as handle:
+                limit = handle.read().strip()
+            if limit.isdigit() and int(limit) < 1 << 50:
+                free.append(int(limit) // (1 << 20))
+        except OSError:
+            pass
+    peak = int(os.environ.get("LANE_PROJECT_PEAK_MIB") or 5000)
+    by_memory = (min(free) - 1024) // peak if free else cores
+    chosen = max(1, min(cores, by_memory))
+    print("projects at once: %d (cores allow %d, memory %s MiB allows %s at %d MiB each)"
+          % (chosen, cores, min(free) if free else "unknown", by_memory, peak), file=sys.stderr, flush=True)
+    return chosen
 
 
 def measured_bundles():
@@ -730,6 +785,9 @@ def tested(tree, out, size, limit, shard=0, of=1):
         mine = set(order)
         taken = [r for r in taken if r["folder"] in mine]
         by_folder = {folder: by_folder[folder] for folder in order}
+    if not order:
+        # A part handed nothing fails, so a fault upstream (no survey, no lift) never reads as a pass.
+        sys.exit("part %d of %d was handed no function to test: a fault of the run, not a result" % (shard, of))
     # Rows kept from earlier runs, by the address of the lifted model's text: a body whose model
     # already has a settled row is not run again. A kept row holds verdicts and counts, no text.
     kept_at = os.path.join(out, "rows")
@@ -761,7 +819,8 @@ def tested(tree, out, size, limit, shard=0, of=1):
     # A project at a time, its rows kept as soon as it is done: a run that is stopped loses only
     # the project in flight. No new project is started once the time allowed is nearly spent.
     # Several projects side by side (LANE_BUNDLES_AT_ONCE), each its own LexLean folder and lock.
-    at_once = max(1, int(os.environ.get("LANE_BUNDLES_AT_ONCE") or 1))
+    asked = os.environ.get("LANE_BUNDLES_AT_ONCE") or "1"
+    at_once = max(1, projects_at_once() if asked == "auto" else int(asked))
     project_size, size = size, size * at_once
     began, allowed, unreached = time.time(), float(os.environ.get("LIFT_SECONDS") or 0), 0
     for start in range(0, len(todo), size):
@@ -837,6 +896,9 @@ def tested(tree, out, size, limit, shard=0, of=1):
           f"{CERTIFIED_PUT['no files']} without their files (store {'on' if kstore.ON else 'off'}, tools {'set' if tools else 'unset'}); "
           f"LexLean projects: {lane.PROJECTS['built']} built, {lane.PROJECTS['restored']} taken from the store after verify-artifact, "
           f"{lane.PROJECTS['refused on restore']} refused on restore, {lane.PROJECTS['kept']} kept." + NL)
+    print(f"- LexLean's time by step, all projects of this part summed (verification width "
+          f"{os.environ.get('LEXLEAN_VERIFY_WIDTH') or '1'}): "
+          + ", ".join(f"{step} {seconds:.0f} s" for step, seconds in sorted(lane.SPENT.items())) + "." + NL)
 
     def ranked(title, values):
         counts = {}
