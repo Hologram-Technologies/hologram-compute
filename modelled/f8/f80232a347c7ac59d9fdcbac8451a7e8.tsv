@@ -1,0 +1,1 @@
+f80232a347c7ac59d9fdcbac8451a7e8	404fd8f7d3c2d426c42cdf58e15ebf66	fwnode_find_reference	11	agrees, defect not caught	4096	1	0	0	4095	0		calls=1 regions=2 kinds=argument0+stack width=0 stackless=1 width2=16	
