@@ -229,6 +229,46 @@ Limits:
 - One runner, one measurement each. Nothing here is a figure for another
   processor.
 
+## A changed unit in a running guest: not measured (runs 48106594643 to 48147206502, 2026-12-08)
+
+The job `live` and `vv/kernel/live/` are the real-time loop: a guest under KVM with a
+shell on its serial line, a driver on the host that edits the unit (the kernel's own
+source first, then the crc16 model), builds it, sends it in, loads it in place of the
+one loaded, and times each stage. It has not produced a time. What five runs showed:
+
+- The job's parts up to the guest work: `/dev/kvm` inside the job's container, the
+  kept build tree, LexLean and Lean installed in the job, the asking module built
+  against crc16's export, and the guest booting the oracle's `vmlinux` to its first
+  program (`LIVE-READY` on the console).
+- **The stage that fails is the first one after that: a line typed on the guest's
+  serial line is never read by the guest.** The guest's shell reads `ttyS0` through
+  `cat`; a copy of what `cat` receives is written back to the line, and nothing
+  appears. The driver waits 120 s and stops. It is the same with QEMU's serial line
+  on a socket and on QEMU's own input and output, and with the guest reading
+  `/dev/console` or `/dev/ttyS0`. The cause is not found. No other run in this
+  directory types anything into a guest, so this is the first time it was tried.
+- Nothing after that stage ran: no reload, no resume from a snapshot, no edit of the
+  model, so R1 to R4 have no result.
+- Live patching cannot be run on this configuration whatever the above: Alpine's virt
+  configuration has neither `CONFIG_LIVEPATCH` nor `CONFIG_DYNAMIC_FTRACE`. It has
+  `CONFIG_MODULE_UNLOAD` and `CONFIG_KEXEC`.
+
+**The 9p route (run 48147206502), as the code now stands, fails one stage earlier.**
+Files and commands go through a directory the host and the guest share over 9p, on
+QEMU's `microvm` machine, because the machine's units carry virtio over MMIO and not
+over PCI. The guest loads `virtio_mmio`, `netfs`, `9pnet`, `9pnet_virtio` and `9p` from
+the oracle's own units. On `microvm` the oracle's `vmlinux` prints nothing on the serial
+line in 120 s: not one line of the kernel's own, where on the `pc` machine the same
+`vmlinux` booted to its first program. So the share was never reached and is untested.
+
+Ruled out: KVM in the container, the tree, LexLean in the job, the asking module's build
+(all work); the serial line's carrier on the host (socket and QEMU's own input and
+output behave the same); the guest's device name for the line. Not ruled out: why the
+guest reads nothing from its serial line on `pc`; why `microvm` shows no console at all
+(the `-nodefaults` argument, or something this configuration lacks for that machine).
+Not tried: the `pc` machine with a share over virtio-pci, which needs `virtio_pci`, not
+one of the oracle's kept units.
+
 ## What was found (2026-12-07)
 
 **Same bytes, same trace.** The oracle (torvalds/linux v6.12, unpatched, built
