@@ -413,12 +413,18 @@ jobs:
             fi
             # Phase 1's comparison rows: the modelled survey drops every function that differs.
             if [ -d kernel-rows/modelled ]; then export MODELLED_ROWS="$PWD/kernel-rows/modelled"; fi
+            # The shared refused-models register (Kernel units' keep.py, results/kernel-rows/refused):
+            # models LexLean refused with this binary are not tried again.
+            if [ -d kernel-rows/refused ] && python3 repo/vv/kernel/lift/keep.py refused-load kernel-rows "$LEXLEAN_BIN_SHA256" work/refused.json; then
+              export LANE_REFUSED="$PWD/work/refused.json"
+            fi
           fi
           # Restored stores of the same layout, from GitHub's cache, when Kernel units save them there.
           if [ -d /tmp/kernel-certified/memo ]; then export CERTIFIED_STORES=/tmp/kernel-certified; fi
           # Checked LexLean projects by κ of every file in them, in this runner's κ store; each restore
           # is checked by LexLean's verify-artifact before use (lane.py, LANE_PROJECT_ROOTS).
           if [ -n "${KAPPA_ROOT:-}" ] && [ -d "$KAPPA_ROOT" ]; then export LANE_PROJECT_ROOTS="$KAPPA_ROOT"; fi
+          export LANE_REFUSED_OUT="$PWD/work/refused-out"
           df -h . | tail -1
           python3 repo/vv/kernel/kit/builtin.py batch repo/vv/kernel/builtin/queue.toml "${{ matrix.batch }}" linux work repo/vv/kernel/lift/register.tsv
           # Content addresses of what was linked: the kernel before, and each kernel made here.
@@ -461,6 +467,18 @@ jobs:
         with:
           name: described-${{ matrix.batch }}
           path: described
+      # New refusals for the register, written by Kernel units' job alone (one writer): only the
+      # entries' JSON (model CID, symbol, LexLean's verdict line, peak, seconds), kept a day.
+      - name: Whether there are new refused models
+        id: refused
+        if: always()
+        run: if ls work/refused-out/*.json > /dev/null 2>&1; then echo "any=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.refused.outputs.any == 'true' }}
+        with:
+          name: refused-entries
+          path: work/refused-out/*.json
+          retention-days: 1
       # What was built goes to the boots: on the local runner through a folder beside the job
       # folders (never published; each file's BLAKE3 checked on the other side); between GitHub's
       # runners through this workflow's cache. Neither publishes it.
