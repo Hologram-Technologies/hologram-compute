@@ -1,0 +1,1 @@
+54af75345f09ee0e00c29c6611d86038	e9517d546e163552a3ce027c7a6df05a	seq_buf_putc	11	the original trapped under the harness: segv	4096	2072	0	0	0	2072		calls=8 regions=1 kinds=argument0 width=16 stackless=1 width2=16	

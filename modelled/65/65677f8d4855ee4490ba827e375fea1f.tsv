@@ -1,0 +1,1 @@
+65677f8d4855ee4490ba827e375fea1f	4586cbb45e4a578674e3cec7005b96f1	irq_chip_get_parent_state	11	agrees, defect not caught	4096	1	0	0	4095	0		calls=1 regions=1 kinds=argument0 width=8 stackless=1 width2=8	
