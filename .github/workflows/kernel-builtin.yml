@@ -446,7 +446,7 @@ jobs:
           zstd -q -19 -T0 --rm work/unit-out/oracle/vmlinux
           if [ -e root/disk.img.zst ]; then cp root/disk.img.zst root/packages.txt work/unit-out/root/; fi
           ls -l work/unit-out || true
-          mkdir -p described && cp work/batch.json work/linked.addresses described/ && cp -r work/rows described/rows
+          mkdir -p described && cp work/batch.json work/linked.addresses described/ && python3 repo/vv/kernel/kit/builtin.py masked-rows work/rows described/rows
           # The proof of concept's record: hashes and counts only.
           if [ -e work/provenance.json ]; then cp work/provenance.json described/; fi
           if [ -e work/provenance.cbor ]; then cp work/provenance.cbor described/; fi

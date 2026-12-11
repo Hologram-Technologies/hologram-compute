@@ -170,7 +170,8 @@ def recheck(out, files, row, earlier):
     original, side by side, and the planted defect: this run's own check. True when it agrees."""
     code, said = lane.run(["clang", "-O2", "-c", "original.ll", "-o", "original.o", "-Wno-override-module"], cwd=out)
     if code != 0:
-        row["not_reused"] = "the original did not compile here: " + said.strip()[-200:]
+        errors = [line for line in said.splitlines() if "error" in line] or said.strip().splitlines()[-1:]
+        row["not_reused"] = "the original did not compile here: " + masked(errors[0] if errors else "-")[:200]
         return False
     log = []
     counted, problem = lane.side_by_side(out, files["projected"], "differ", log)
@@ -2100,6 +2101,31 @@ def verdict(work, runs):
     print(f"- Asserted: every recorded line read as a call; no function that was called differs; the planted defect is caught.")
 
 
+# The rows' free text (LexLean's, rustc's and clang's words) as it may leave the run: every
+# `backtick span` and any token over 40 characters taken out, as Kernel units' keep.masked does,
+# so no lifted or kernel text reaches an artifact. Identities (κ, symbols, addresses) are kept.
+FREE_TEXT = ("checked", "differential", "defect", "not_reused", "stopped", "translated_from", "cause", "lockstep")
+
+
+def masked(text):
+    return re.sub(r"\S{41,}", "...", re.sub(r"`[^`]*`", "`...`", str(text)))
+
+
+def masked_rows(source, target):
+    """Every row of SOURCE into TARGET with its free text masked."""
+    os.makedirs(target, exist_ok=True)
+    for name in sorted(os.listdir(source)):
+        with open(os.path.join(source, name), encoding="utf-8") as handle:
+            row = json.load(handle)
+        for field in FREE_TEXT:
+            if isinstance(row.get(field), str):
+                row[field] = masked(row[field])
+        if isinstance(row.get("causes"), dict):
+            row["causes"] = {masked(k): v for k, v in row["causes"].items()}
+        with open(os.path.join(target, name), "w", encoding="utf-8") as handle:
+            json.dump(row, handle, indent=1, sort_keys=True)
+
+
 def main(argv):
     if len(argv) == 3 and argv[1] == "names":
         print(json.dumps([b["name"] for b in queue_of(argv[2])]))
@@ -2111,6 +2137,8 @@ def main(argv):
         places(argv[2], argv[3], argv[4])
     elif len(argv) == 4 and argv[1] == "verdict":
         verdict(argv[2], argv[3])
+    elif len(argv) == 4 and argv[1] == "masked-rows":
+        masked_rows(argv[2], argv[3])
     elif len(argv) == 2 and argv[1] == "planted":
         planted()
     else:
