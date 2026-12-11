@@ -429,6 +429,7 @@ jobs:
           path: |
             root/disk.img.zst
             root/packages.txt
+            root/index
           key: ${{ inputs.root_key }}
           fail-on-cache-miss: true
       - uses: actions/download-artifact@v4

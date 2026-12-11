@@ -7,7 +7,10 @@
 #
 #   sh vv/kernel/alpine/root.sh <out-folder>
 #
-# writes <out-folder>/disk.img and <out-folder>/packages.txt (every package and its version).
+# writes <out-folder>/disk.img, <out-folder>/packages.txt (every package and its version) and
+# <out-folder>/index/ (Alpine's signed package indexes the packages were taken from). Every file
+# in the disk carries one fixed time, so the same packages give the same bytes: root-kappa.sh
+# names the whole by one κ, and the workflows check that κ, not the live repository.
 # Needs docker, curl, sudo and mke2fs. ALPINE_VERSION and ALPINE_MINIROOTFS_SHA256 name the input.
 set -eu
 out=${1:?usage: root.sh <out-folder>}
@@ -25,7 +28,10 @@ echo "$sum  $work/mini.tar.gz" | sha256sum -c -
 docker import "$work/mini.tar.gz" "alpine-root:$version" > /dev/null
 docker rm -f alpine-root > /dev/null 2>&1 || true
 docker run --name alpine-root "alpine-root:$version" /bin/sh -euc '
-  apk add --no-cache alpine-base e2fsprogs
+  apk update
+  apk add alpine-base e2fsprogs
+  # The indexes the packages came from, kept beside the root and out of it.
+  mkdir -p /index && mv /var/cache/apk/APKINDEX.*.tar.gz /index/ && rm -rf /var/cache/apk/*
   # What a machine with a serial console needs of OpenRC, and no more.
   rc-update add devfs sysinit
   rc-update add dmesg sysinit
@@ -48,12 +54,15 @@ mkdir "$work/root"
 sudo tar -xf "$work/root.tar" -C "$work/root"
 sudo rm -f "$work/root/.dockerenv"
 sudo mv "$work/root/packages.txt" "$out/packages.txt"
-sudo chown "$(id -u)" "$out/packages.txt"
+rm -rf "$out/index" && sudo mv "$work/root/index" "$out/index"
+sudo chown -R "$(id -u)" "$out/packages.txt" "$out/index"
 # The container's own name files are not Alpine's.
 printf 'localhost\n' | sudo tee "$work/root/etc/hostname" > /dev/null
 printf '127.0.0.1\tlocalhost\n' | sudo tee "$work/root/etc/hosts" > /dev/null
 sudo sh -c ": > '$work/root/etc/resolv.conf'"
 
+# One time on every file (the build's own edits would otherwise carry the hour they were made).
+sudo find "$work/root" -exec touch -h -d @1764806400 {} +
 rm -f "$out/disk.img"
 truncate -s 512M "$out/disk.img"
 sudo env E2FSPROGS_FAKE_TIME=1764806400 mke2fs -q -F -t ext4 -L root -U "$uuid" -E "hash_seed=$uuid" \
