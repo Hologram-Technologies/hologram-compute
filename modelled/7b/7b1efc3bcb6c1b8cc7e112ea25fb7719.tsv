@@ -1,0 +1,1 @@
+7b1efc3bcb6c1b8cc7e112ea25fb7719	21070578caae68a2d1251a148faaea6b	inet4_pton	18	agrees, defect not caught	4096	1163	0	0	2933	0		calls=8 regions=2 kinds=argument0+stack width=0 stackless=1 width2=2	

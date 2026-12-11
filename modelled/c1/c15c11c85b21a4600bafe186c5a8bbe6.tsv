@@ -1,0 +1,1 @@
+c15c11c85b21a4600bafe186c5a8bbe6	93a80dfe0bdce4375249cb511fb57510	acpi_ps_peek_opcode	24	agrees, defect not caught	4096	2041	0	0	2055	0		calls=8 regions=1 kinds=argument0 width=16 stackless=1 width2=16	
