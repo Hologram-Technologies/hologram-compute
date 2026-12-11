@@ -679,13 +679,20 @@ fn main() {
         distinct.insert((name.to_vec(), start, version));
     }
     println!(
-        "{path}: {agree} calls agree with the model ({} half-MD4, {} TEA), {differ} differ, {partial} not recorded whole, {other} of another hash version; {} distinct inputs",
+        "{path}: {} calls recorded, {} compared; {agree} calls agree with the model ({} half-MD4, {} TEA), {differ} differ, {partial} not recorded whole, {other} of another hash version; {} distinct inputs",
+        text.lines().count(),
+        agree + differ,
         by_version[1] + by_version[4],
         by_version[2] + by_version[5],
         distinct.len()
     );
     if differ != 0 {
         std::process::exit(1);
+    }
+    // Every recorded call must be compared. One passed over is not agreement, and it is not
+    // a defect seen either: its own exit code.
+    if partial != 0 || other != 0 {
+        std::process::exit(3);
     }
     // A file with no call that differs must have had calls of both transforms.
     if by_version[1] + by_version[4] == 0 || by_version[2] + by_version[5] == 0 {

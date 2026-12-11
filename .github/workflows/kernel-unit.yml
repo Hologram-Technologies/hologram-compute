@@ -212,12 +212,16 @@ jobs:
     name: Build the unit and its variants
     needs: projection
     runs-on: ubuntu-24.04
-    container: debian:trixie-slim
+    container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
     steps:
       - name: Debian's archive at one instant, and the toolchain
         run: |
           set -eu
           rm -f /etc/apt/sources.list.d/*
+          # Downloaded packages kept in the job folders' shared place: the snapshot never changes,
+          # and apt checks every kept package against the signed index before using it.
+          mkdir -p /__w/_apt/archives/partial && rm -f /etc/apt/apt.conf.d/docker-clean
+          echo 'Dir::Cache::Archives "/__w/_apt/archives/";' > /etc/apt/apt.conf.d/90hologram-archives
           echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
           apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
           DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
@@ -235,6 +239,8 @@ jobs:
           path: linux
           key: ${{ inputs.tree_key }}
           fail-on-cache-miss: true
+      - name: The kernel's source by commit, under what the build made
+        run: sh repo/vv/kernel/lift/tree.sh join linux
       - name: Rust, by version
         run: |
           set -eu
@@ -445,7 +451,7 @@ jobs:
       - name: The first program's shell, from Debian's snapshot
         run: |
           set -eu
-          docker run --rm -v "$PWD/busybox:/out" -e DEBIAN_SNAPSHOT debian:trixie-slim sh -euc '
+          docker run --rm -v "$PWD/busybox:/out" -e DEBIAN_SNAPSHOT debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 sh -euc '
             rm -f /etc/apt/sources.list.d/*
             echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
             apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update -q

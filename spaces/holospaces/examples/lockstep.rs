@@ -33,7 +33,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use holospaces::emulator::x64::{Cpu, Halt, UnitRecord};
+use holospaces::emulator::x64::{Cpu, Halt, UnitRecord, UnitWatch};
 
 struct Args {
     kernel: PathBuf,
@@ -47,6 +47,7 @@ struct Args {
     entries: Vec<u64>,
     memory: usize,
     record: Option<UnitRecord>,
+    watches: Vec<UnitWatch>,
     slice: u64,
     budget: u64,
     acpi: bool,
@@ -70,6 +71,7 @@ fn args() -> Args {
         entries: Vec::new(),
         memory: 0,
         record: None,
+        watches: Vec::new(),
         slice: 2_000_000,
         budget: 200_000_000_000,
         acpi: true,
@@ -109,6 +111,21 @@ fn args() -> Args {
                     size: n[1],
                     pointer: (n.len() == 4).then(|| (n[2], n[3])),
                     short_length: true,
+                });
+            }
+            // ENTRY:ARGUMENT:SIZE, as often as wanted: with each call of that entry (counted
+            // from 0), SIZE bytes at the pointer in that argument, before and after.
+            "--watch" => {
+                let v = value();
+                let n: Vec<usize> = v
+                    .split(':')
+                    .map(|w| w.parse().expect("--watch is numbers"))
+                    .collect();
+                assert!(n.len() == 3, "--watch is ENTRY:ARGUMENT:SIZE");
+                a.watches.push(UnitWatch {
+                    entry: n[0],
+                    argument: n[1],
+                    size: n[2],
                 });
             }
             "--slice" => a.slice = value().parse().expect("--slice is a number"),
@@ -153,6 +170,9 @@ fn main() {
         cpu.probe_memory(a.memory);
         if let Some(record) = a.record {
             cpu.probe_record(record);
+        }
+        for watch in &a.watches {
+            cpu.probe_watch(*watch);
         }
     }
 
@@ -265,6 +285,9 @@ fn main() {
                 if let Some(record) = a.record {
                     cpu.probe_record(record);
                 }
+                for watch in &a.watches {
+                    cpu.probe_watch(*watch);
+                }
                 cpu.hold_clock(false);
             }
             other => panic!("unknown script verb {other}"),
@@ -330,6 +353,21 @@ fn main() {
                 hexed(&c.pointed),
                 hexed(&c.record_after)
             );
+        }
+        if !a.watches.is_empty() {
+            // Which entry, the six argument registers, then each watched memory before and after.
+            let hexed = |bytes: &[u8]| {
+                if bytes.is_empty() {
+                    "-".to_string()
+                } else {
+                    bytes.iter().map(|b| format!("{b:02x}")).collect()
+                }
+            };
+            let registers: Vec<String> = c.registers.iter().map(|r| format!("{r:x}")).collect();
+            let _ = write!(calls, " e{} {}", c.index, registers.join(","));
+            for (_, before, after) in &c.watched {
+                let _ = write!(calls, " {}>{}", hexed(before), hexed(after));
+            }
         }
         calls.push('\n');
     }

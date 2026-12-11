@@ -1,0 +1,158 @@
+{
+ "source": "Hologram-Technologies/Hologram pull request 301 at commit 9c1b2fe6586654eef0541426c659ab5539271df9: the expected values are what its shell/kappa-cid.mjs and shell/kappa-blocks.mjs give (taken by running them on these inputs); the inputs follow its tests. Spec pinned: afflom/containers b859324443a6e43c3d3f19560a063127d60d33aa.",
+ "cid": [
+  {
+   "label": "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+   "codec": "raw",
+   "cid": "bafkr4ifpcne3t5pzugtkaqcn5i3nzskjtpfslsnnyejlpte2spfoihzsmi"
+  },
+  {
+   "label": "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+   "codec": "dag-cbor",
+   "cid": "bafyr4ifpcne3t5pzugtkaqcn5i3nzskjtpfslsnnyejlpte2spfoihzsmi"
+  }
+ ],
+ "kappa": [
+  {
+   "text": "",
+   "label": "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+  },
+  {
+   "text": "abc",
+   "label": "blake3:6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+  }
+ ],
+ "cbor": [
+  {
+   "name": "0",
+   "dag_json": 0,
+   "hex": "00"
+  },
+  {
+   "name": "23",
+   "dag_json": 23,
+   "hex": "17"
+  },
+  {
+   "name": "24",
+   "dag_json": 24,
+   "hex": "1818"
+  },
+  {
+   "name": "1000",
+   "dag_json": 1000,
+   "hex": "1903e8"
+  },
+  {
+   "name": "1000000",
+   "dag_json": 1000000,
+   "hex": "1a000f4240"
+  },
+  {
+   "name": "-1",
+   "dag_json": -1,
+   "hex": "20"
+  },
+  {
+   "name": "text a",
+   "dag_json": "a",
+   "hex": "6161"
+  },
+  {
+   "name": "bytes 0102",
+   "dag_json": {
+    "/": {
+     "bytes": "AQI"
+    }
+   },
+   "hex": "420102"
+  },
+  {
+   "name": "[1,[2,3]]",
+   "dag_json": [
+    1,
+    [
+     2,
+     3
+    ]
+   ],
+   "hex": "8201820203"
+  },
+  {
+   "name": "{b:1,a:2,aa:3}",
+   "dag_json": {
+    "b": 1,
+    "a": 2,
+    "aa": 3
+   },
+   "hex": "a361610261620162616103"
+  },
+  {
+   "name": "link raw",
+   "dag_json": {
+    "/": "bafkr4ifpcne3t5pzugtkaqcn5i3nzskjtpfslsnnyejlpte2spfoihzsmi"
+   },
+   "hex": "d82a58250001551e20af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+  },
+  {
+   "name": "block 9 next",
+   "dag_json": {
+    "data": {
+     "/": {
+      "bytes": "CQ"
+     }
+    },
+    "next": {
+     "/": "bafyr4iarceirceirceirceirceirceirceirceirceirceirceirceirce"
+    }
+   },
+   "hex": "a264646174614109646e657874d82a58250001711e201111111111111111111111111111111111111111111111111111111111111111"
+  }
+ ],
+ "chains": [
+  {
+   "length": 0,
+   "pattern": "(i*31)&0xff",
+   "root": "bafyr4ig432ypgxxl6lcikywcp7a27so3pv6vvtcv2ixza665sc6tz6ey7a",
+   "blocks": 1
+  },
+  {
+   "length": 5,
+   "pattern": "(i*31)&0xff",
+   "root": "bafyr4iehkpy6qbgloascpqmaan5mpccmf2s5tq5ynorxldzpptzjbi7bxq",
+   "blocks": 1
+  },
+  {
+   "length": 262144,
+   "pattern": "(i*31)&0xff",
+   "root": "bafyr4ihg46dcscvtp7vjtyrvlgylimrfhiq4oicbnuy7xmyhxg5ibdpzuu",
+   "blocks": 1
+  },
+  {
+   "length": 262145,
+   "pattern": "(i*31)&0xff",
+   "root": "bafyr4idpz7alumaquihacen4exbaekbmkhesd5vicsgdpr2mj6gjuxbdua",
+   "blocks": 2
+  },
+  {
+   "length": 524295,
+   "pattern": "(i*31)&0xff",
+   "root": "bafyr4iakdl3gn6b4ysu362m2ddavl7rrtb6lfdsrcmslf2mc6zcc6ubuvu",
+   "blocks": 3
+  }
+ ],
+ "refused": [
+  {
+   "name": "5 written long",
+   "hex": "1805"
+  },
+  {
+   "name": "keys out of order",
+   "hex": "a2616201616102"
+  },
+  {
+   "name": "a float",
+   "hex": "f93c00"
+  }
+ ]
+}

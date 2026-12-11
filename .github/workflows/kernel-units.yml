@@ -17,6 +17,26 @@ on:
       units:
         description: "Units to run, separated by spaces. Empty: every unit."
         default: ""
+  # The lane (Kernel lift) asks for the oracle, the root and the harness, and for no unit.
+  workflow_call:
+    inputs:
+      units:
+        description: "Units to run, separated by spaces; `none` for the oracle alone."
+        type: string
+        default: ""
+    outputs:
+      oracle_key:
+        value: ${{ jobs.oracle.outputs.oracle_key }}
+      tree_key:
+        value: ${{ jobs.oracle.outputs.tree_key }}
+      tree_kappa:
+        value: ${{ jobs.oracle.outputs.tree_kappa }}
+      root_key:
+        value: ${{ jobs.root.outputs.root_key }}
+      debian_snapshot:
+        value: ${{ jobs.oracle.outputs.debian_snapshot }}
+      linux_commit:
+        value: ${{ jobs.oracle.outputs.linux_commit }}
   push:
     branches: ["kit/**", "unit/**"]
     paths:
@@ -33,7 +53,9 @@ permissions:
   actions: read
 
 concurrency:
-  group: kernel-units-${{ github.ref }}
+  # Called with no units (another workflow wants only the cached oracle), a run is its own group:
+  # two such runs on one branch must not cancel each other.
+  group: kernel-units-${{ github.ref }}${{ inputs.units == 'none' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
@@ -44,12 +66,14 @@ env:
   APORTS_COMMIT: 7ba5de4f8939d233176ea71e74de166f78c13dcd
   ALPINE_CONFIG_SHA256: 76cbddcb8ea40f95f7f64971d855c4cc40c6e15441c146a68cbe63ef8485fdd4
   DEBIAN_SNAPSHOT: 20261201T000000Z
+  # The Rust that builds the κ store's kappa tool, as in kernel-lift.yml.
+  RUST_VERSION: "1.97.1"
   # The model that states the configuration and judges two runs, and the prism-code that reads it.
   MODEL_REPOSITORY: ${{ github.repository_owner }}/holo-linux
   MODEL_REF: phase1/crc16-parity
   PRISM_CODE: "0.11.14"
   # Raise when the build steps below change: what is built is kept under a name made of its inputs.
-  KIT_RECIPE: "1"
+  KIT_RECIPE: "2"
 
 jobs:
   discover:
@@ -85,7 +109,9 @@ jobs:
           set -eu
           all=$(python3 vv/kernel/kit/unit.py list vv/kernel/units)
           chosen="$all"
-          if [ -n "${ASKED:-}" ]; then
+          if [ "${ASKED:-}" = none ]; then
+            chosen=""
+          elif [ -n "${ASKED:-}" ]; then
             chosen="$ASKED"
           elif [ -n "${BEFORE:-}" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
                && git fetch -q --depth 1 origin "$BEFORE" 2>/dev/null; then
@@ -161,11 +187,15 @@ jobs:
   oracle:
     name: The oracle, built once
     needs: configuration
-    runs-on: ubuntu-24.04
-    container: debian:trixie-slim
+    # The owner's own machine when the repository names it (one job at a time, about 7 GB of
+    # memory, 26 GB of disk); GitHub's runner otherwise.
+    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    # The toolchain image by digest on the owner's runner (KERNEL_TOOLCHAIN_IMAGE), Debian's otherwise.
+    container: ${{ vars.KERNEL_LOCAL_RUNNER && vars.KERNEL_TOOLCHAIN_IMAGE || 'debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0' }}
     outputs:
       oracle_key: ${{ steps.keys.outputs.oracle }}
       tree_key: ${{ steps.keys.outputs.tree }}
+      tree_kappa: ${{ steps.kfirst.outputs.key }}
       debian_snapshot: ${{ steps.keys.outputs.snapshot }}
       linux_commit: ${{ steps.keys.outputs.linux_commit }}
       model_ref: ${{ steps.keys.outputs.model_ref }}
@@ -173,10 +203,16 @@ jobs:
       - name: Debian's archive at one instant
         run: |
           set -eu
+          # The toolchain image (vv/kernel/toolchain) has it all, from this same snapshot.
+          if [ "$(cat /etc/hologram-toolchain 2>/dev/null)" = "$DEBIAN_SNAPSHOT" ]; then echo "toolchain image: nothing to install"; exit 0; fi
           rm -f /etc/apt/sources.list.d/*
+          # Downloaded packages kept in the job folders' shared place: the snapshot never changes,
+          # and apt checks every kept package against the signed index before using it.
+          mkdir -p /__w/_apt/archives/partial && rm -f /etc/apt/apt.conf.d/docker-clean
+          echo 'Dir::Cache::Archives "/__w/_apt/archives/";' > /etc/apt/apt.conf.d/90hologram-archives
           echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
           apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
-          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends zstd tar ca-certificates
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends zstd tar ca-certificates curl
       - uses: actions/download-artifact@v4
         with:
           name: configuration
@@ -193,24 +229,63 @@ jobs:
           echo "the oracle's inputs: $inputs"
           echo "their content address: $(printf '%s' "$inputs" | sha256sum | cut -d' ' -f1)"
           echo "tree=kit-tree-$inputs" | tee -a "$GITHUB_OUTPUT"
+          echo "inputs=$inputs" >> "$GITHUB_OUTPUT"
           echo "snapshot=$DEBIAN_SNAPSHOT" >> "$GITHUB_OUTPUT"
           echo "linux_commit=$LINUX_COMMIT" >> "$GITHUB_OUTPUT"
           echo "model_ref=$MODEL_REF" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      # On a runner that keeps a κ store (the owner's machine), the oracle and its tree come from
+      # there first, every read checked against its κ; GitHub's cache only on a miss, and what it
+      # gives is put in the store after. The key is the step "oracle" over the same inputs that
+      # name GitHub's cache, so it is known before anything is read.
+      - name: The oracle from the κ store
+        id: kfirst
+        env:
+          INPUTS: ${{ steps.keys.outputs.inputs }}
+        run: |
+          set -eu
+          root=$(dirname "$(dirname "$GITHUB_WORKSPACE")")/_kappa
+          if [ ! -d "$root" ] || ! command -v clang >/dev/null; then
+            echo "no κ store here (or no compiler to build its tool)"; echo "store=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if ! command -v cargo >/dev/null && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+            curl -sSfL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+            sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain "$RUST_VERSION"
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          KAPPA_ROOT="$root" sh repo/vv/kernel/lift/kappa.sh setup repo
+          export KAPPA_BIN="$PWD/repo/target/release/examples/kappa" KAPPA_ROOT="$root"
+          printf '%s' "$INPUTS" > "$RUNNER_TEMP/oracle-inputs"
+          key=$(sh repo/vv/kernel/lift/kappa.sh step-key oracle "kit-recipe-$KIT_RECIPE" "inputs=$("$KAPPA_BIN" of "$RUNNER_TEMP/oracle-inputs")")
+          echo "store=true" >> "$GITHUB_OUTPUT"
+          echo "key=$key" | tee -a "$GITHUB_OUTPUT"
+          if sh repo/vv/kernel/lift/kappa.sh dirs-get "$key" tree=linux out=out; then
+            echo "hit=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            rm -rf linux out
+          fi
       - uses: actions/cache/restore@v4
         id: built
+        if: steps.kfirst.outputs.hit != 'true'
         with:
           path: out
           key: ${{ steps.keys.outputs.oracle }}
-      # The tree is looked up without being fetched: both must be there for the build to be skipped.
+      # Off the owner's machine the tree is looked up without being fetched: both must be there for
+      # the build to be skipped. With a κ store it is fetched, to be put in the store.
       - uses: actions/cache/restore@v4
         id: tree
+        if: steps.kfirst.outputs.hit != 'true'
         with:
           path: linux
           key: ${{ steps.keys.outputs.tree }}
-          lookup-only: true
+          lookup-only: ${{ steps.kfirst.outputs.store != 'true' }}
       - id: need
         run: |
-          if [ "${{ steps.built.outputs.cache-hit }}" = true ] && [ "${{ steps.tree.outputs.cache-hit }}" = true ]; then
+          if [ "${{ steps.kfirst.outputs.hit }}" = true ]; then
+            echo "build=false" | tee -a "$GITHUB_OUTPUT"
+          elif [ "${{ steps.built.outputs.cache-hit }}" = true ] && [ "${{ steps.tree.outputs.cache-hit }}" = true ]; then
             echo "build=false" | tee -a "$GITHUB_OUTPUT"
           else
             echo "build=true" | tee -a "$GITHUB_OUTPUT"; rm -rf out
@@ -219,9 +294,11 @@ jobs:
         if: steps.need.outputs.build == 'true'
         run: |
           set -eu
-          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
-            python3 perl xz-utils b3sum zstd tar
+          if [ "$(cat /etc/hologram-toolchain 2>/dev/null)" != "$DEBIAN_SNAPSHOT" ]; then
+            DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+              clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+              python3 perl xz-utils b3sum zstd tar
+          fi
           clang --version | head -1
           ld.lld --version
       - name: Fetch the kernel by commit
@@ -268,7 +345,14 @@ jobs:
           set -eu
           cd linux
           export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
-          make LLVM=1 LOCALVERSION= -j"$(nproc)" vmlinux modules
+          # As many compilers at once as the memory holds (about 1.5 GB each at worst), no more
+          # than the processors: a machine with little memory must not run out mid-build.
+          jobs=$(awk -v cpus="$(nproc)" '/^MemAvailable:/ { n = int($2 / 1500000); if (n < 1) n = 1; if (n > cpus) n = cpus; print n }' /proc/meminfo)
+          echo "building with $jobs at once; memory and disk now:"
+          grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
+          df -h . | tail -1
+          make LLVM=1 LOCALVERSION= -j"$jobs" vmlinux modules
+          df -h . | tail -1
           ls -l vmlinux
           find . -name '*.ko' | wc -l
       # What the lockstep runs load: the oracle's image and every unit it built, each under the
@@ -302,7 +386,6 @@ jobs:
         run: |
           set -eu
           cd linux
-          rm -rf .git
           find . \( -name '*.o' -o -name '*.ko' -o -name '*.mod.c' \) -not -path './scripts/*' -not -path './tools/*' -not -path './vmlinux.o' -delete
           # Alpine's configuration gives every exported symbol a version, and a unit built later
           # reads the kernel's from vmlinux.o and the command files beside it; so that one object
@@ -312,6 +395,12 @@ jobs:
           ls -l vmlinux.o vmlinux.a lib/lib.a arch/x86/lib/lib.a .vmlinux.objs Module.symvers
           rm -f vmlinux arch/x86/boot/bzImage arch/x86/boot/vmlinux.bin arch/x86/boot/compressed/vmlinux
           du -sh .
+      # Only what the build made goes to the cache: the source is fetched again by commit where
+      # the tree is read, so the cache is smaller and holds none of the kernel's own text. The
+      # same script the kernel lift workflow proves on a stand-in before any long build.
+      - name: The tree without its source
+        if: steps.need.outputs.build == 'true'
+        run: sh repo/vv/kernel/lift/tree.sh keep linux
       - uses: actions/cache/save@v4
         if: steps.need.outputs.build == 'true'
         with:
@@ -322,6 +411,11 @@ jobs:
         with:
           path: out
           key: ${{ steps.keys.outputs.oracle }}
+      # Built here or read from GitHub's cache: the tree (without its source) and out/ go into the
+      # κ store together, so the next job on this runner reads them from the disk.
+      - name: The oracle into the κ store
+        if: steps.kfirst.outputs.store == 'true' && steps.kfirst.outputs.hit != 'true'
+        run: sh repo/vv/kernel/lift/kappa.sh dirs-put "${{ steps.kfirst.outputs.key }}" tree=linux out=out
       # Read on every run, built or read back: which oracle this is, and what its configuration
       # makes of the library units that hold no state (a unit is swapped only where it is `m`).
       - name: The oracle's name, and its stateless library units
@@ -343,6 +437,11 @@ jobs:
         with:
           name: kappa
           path: out/kappa.txt
+      # A container job runs as root; on the owner's machine the job folder outlives the job, and
+      # files left owned by root stop the next job's checkout. Give them back to the folder's owner.
+      - name: The job folder back to its owner
+        if: always()
+        run: chown -R "$(stat -c %u:%g /__w)" /__w
 
   root:
     name: The distribution's root, unmodified
@@ -383,9 +482,12 @@ jobs:
         id: harness
         with:
           path: harness/lockstep
-          key: harness-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain*', 'crates/**', 'spaces/**') }}
-      - uses: dtolnay/rust-toolchain@stable
+          key: harness-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain*', 'crates/**', 'spaces/**') }}
+      # The code key's Rust, exactly; the action by commit (dtolnay/rust-toolchain master).
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         if: steps.harness.outputs.cache-hit != 'true'
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
       - name: Build
         if: steps.harness.outputs.cache-hit != 'true'
         run: |
@@ -439,8 +541,8 @@ jobs:
 
   table:
     name: Every unit, one table
-    needs: unit
-    if: ${{ !cancelled() }}
+    needs: [discover, unit]
+    if: ${{ !cancelled() && needs.discover.outputs.units != '[]' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
