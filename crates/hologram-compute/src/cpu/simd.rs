@@ -4840,6 +4840,235 @@ fn with_scale_scratch<R>(f: impl FnOnce(&mut Vec<f32>) -> R) -> R {
     f(&mut v)
 }
 
+/// Largest `k` for which [`gemv_i8_i32_omajor`] cannot overflow an i32 sum:
+/// a product of two i8 is at most `128² = 16384` in magnitude.
+const GEMV_I8_I32_K_MAX: usize = (i32::MAX as usize) / (128 * 128);
+
+/// Scalar columns `from..n` of [`gemv_i8_i32_omajor`]: one whole exact-i32 dot
+/// per output column. Also the tail of every SIMD inner.
+///
+/// # Safety
+/// `q` addresses `k` i8, `bq` addresses `n * k` i8, `out` addresses `n` i32.
+#[inline]
+unsafe fn gemv_i8_i32_scalar(
+    q: *const i8,
+    bq: *const i8,
+    out: *mut i32,
+    k: usize,
+    n: usize,
+    from: usize,
+) {
+    for j in from..n {
+        let row = bq.add(j * k);
+        let mut acc = 0i32;
+        for kk in 0..k {
+            acc += (*q.add(kk) as i32) * (*row.add(kk) as i32);
+        }
+        *out.add(j) = acc;
+    }
+}
+
+/// AVX2 inner of [`gemv_i8_i32_omajor`]: the accumulation of
+/// `gemv_i8_omajor_avx2` (i8→i16 widen, `_mm256_madd_epi16`, 4 outputs in
+/// flight) with the i32 sum written out unscaled.
+///
+/// # Safety
+/// AVX2 enabled; `q` len `k`, `bq` len `n*k`, `out` len `n`;
+/// `k ≤ GEMV_I8_I32_K_MAX`. Loads are unaligned.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn gemv_i8_i32_avx2(q: *const i8, bq: *const i8, out: *mut i32, k: usize, n: usize) {
+    use core::arch::x86_64::*;
+    let kv = k & !15;
+    let mut j = 0;
+    while j + 4 <= n {
+        let rows = [
+            bq.add(j * k),
+            bq.add((j + 1) * k),
+            bq.add((j + 2) * k),
+            bq.add((j + 3) * k),
+        ];
+        let mut c = [_mm256_setzero_si256(); 4];
+        let mut kk = 0;
+        while kk < kv {
+            let av = _mm256_cvtepi8_epi16(_mm_loadu_si128(q.add(kk) as *const __m128i));
+            for (cr, row) in c.iter_mut().zip(rows.iter()) {
+                let w = _mm256_cvtepi8_epi16(_mm_loadu_si128(row.add(kk) as *const __m128i));
+                *cr = _mm256_add_epi32(*cr, _mm256_madd_epi16(av, w));
+            }
+            kk += 16;
+        }
+        let mut sums = [0i32; 4];
+        for (sr, cr) in sums.iter_mut().zip(c.iter()) {
+            *sr = hsum256_i32(*cr);
+        }
+        while kk < k {
+            let qa = *q.add(kk) as i32;
+            for (sr, row) in sums.iter_mut().zip(rows.iter()) {
+                *sr += qa * (*row.add(kk) as i32);
+            }
+            kk += 1;
+        }
+        for (r, &sr) in sums.iter().enumerate() {
+            *out.add(j + r) = sr;
+        }
+        j += 4;
+    }
+    gemv_i8_i32_scalar(q, bq, out, k, n, j);
+}
+
+/// NEON inner of [`gemv_i8_i32_omajor`]: the accumulation of
+/// `gemv_i8_omajor_neon` (`vmull_s8` products pairwise-accumulated by
+/// `vpadalq_s16`) with the i32 sum written out unscaled.
+///
+/// # Safety
+/// NEON (baseline aarch64); `q` len `k`, `bq` len `n*k`, `out` len `n`;
+/// `k ≤ GEMV_I8_I32_K_MAX`.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn gemv_i8_i32_neon(q: *const i8, bq: *const i8, out: *mut i32, k: usize, n: usize) {
+    use core::arch::aarch64::*;
+    let kv = k & !15;
+    let mut j = 0;
+    while j + 4 <= n {
+        let rows = [
+            bq.add(j * k),
+            bq.add((j + 1) * k),
+            bq.add((j + 2) * k),
+            bq.add((j + 3) * k),
+        ];
+        let mut c = [vdupq_n_s32(0); 4];
+        let mut kk = 0;
+        while kk < kv {
+            let av = vld1q_s8(q.add(kk));
+            let alo = vget_low_s8(av);
+            let ahi = vget_high_s8(av);
+            for (cr, row) in c.iter_mut().zip(rows.iter()) {
+                let w = vld1q_s8(row.add(kk));
+                *cr = vpadalq_s16(*cr, vmull_s8(alo, vget_low_s8(w)));
+                *cr = vpadalq_s16(*cr, vmull_s8(ahi, vget_high_s8(w)));
+            }
+            kk += 16;
+        }
+        let mut sums = [0i32; 4];
+        for (sr, cr) in sums.iter_mut().zip(c.iter()) {
+            *sr = vaddvq_s32(*cr);
+        }
+        while kk < k {
+            let qa = *q.add(kk) as i32;
+            for (sr, row) in sums.iter_mut().zip(rows.iter()) {
+                *sr += qa * (*row.add(kk) as i32);
+            }
+            kk += 1;
+        }
+        for (r, &sr) in sums.iter().enumerate() {
+            *out.add(j + r) = sr;
+        }
+        j += 4;
+    }
+    gemv_i8_i32_scalar(q, bq, out, k, n, j);
+}
+
+/// wasm SIMD128 inner of [`gemv_i8_i32_omajor`]: the accumulation of
+/// `gemv_i8_omajor_wasm` (`i16x8_extend` + `i32x4_dot_i16x8`) with the i32 sum
+/// written out unscaled. Baseline SIMD128 only, so it is also what a
+/// relaxed-SIMD build runs.
+///
+/// # Safety
+/// simd128 enabled; `q` len `k`, `bq` len `n*k`, `out` len `n`;
+/// `k ≤ GEMV_I8_I32_K_MAX`. `v128_load` is an unaligned wasm load.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[target_feature(enable = "simd128")]
+unsafe fn gemv_i8_i32_wasm(q: *const i8, bq: *const i8, out: *mut i32, k: usize, n: usize) {
+    use core::arch::wasm32::*;
+    let kv = k & !15;
+    let mut j = 0;
+    while j + 4 <= n {
+        let rows = [
+            bq.add(j * k),
+            bq.add((j + 1) * k),
+            bq.add((j + 2) * k),
+            bq.add((j + 3) * k),
+        ];
+        let mut c = [i32x4_splat(0); 4];
+        let mut kk = 0;
+        while kk < kv {
+            let av = v128_load(q.add(kk) as *const v128);
+            let alo = i16x8_extend_low_i8x16(av);
+            let ahi = i16x8_extend_high_i8x16(av);
+            for (cr, row) in c.iter_mut().zip(rows.iter()) {
+                let w = v128_load(row.add(kk) as *const v128);
+                *cr = i32x4_add(*cr, i32x4_dot_i16x8(alo, i16x8_extend_low_i8x16(w)));
+                *cr = i32x4_add(*cr, i32x4_dot_i16x8(ahi, i16x8_extend_high_i8x16(w)));
+            }
+            kk += 16;
+        }
+        let mut sums = [0i32; 4];
+        for (sr, cr) in sums.iter_mut().zip(c.iter()) {
+            *sr = i32x4_extract_lane::<0>(*cr)
+                + i32x4_extract_lane::<1>(*cr)
+                + i32x4_extract_lane::<2>(*cr)
+                + i32x4_extract_lane::<3>(*cr);
+        }
+        while kk < k {
+            let qa = *q.add(kk) as i32;
+            for (sr, row) in sums.iter_mut().zip(rows.iter()) {
+                *sr += qa * (*row.add(kk) as i32);
+            }
+            kk += 1;
+        }
+        for (r, &sr) in sums.iter().enumerate() {
+            *out.add(j + r) = sr;
+        }
+        j += 4;
+    }
+    gemv_i8_i32_scalar(q, bq, out, k, n, j);
+}
+
+/// Integer-only output-major int8 GEMV: `out[j] = Σ q[i] · bq[j·k + i]` as an
+/// exact i32, for one activation row `q` (len `k`) against an `[n,k]` i8 weight
+/// whose output columns are contiguous.
+///
+/// This is the accumulation of [`matmul_i8_pc_omajor`] with nothing around it:
+/// no activation quantization, no scales, no float on the way in or out. A
+/// caller that keeps its own fixed-point scale gets the bare integer sums.
+///
+/// Every `i8` value is allowed, `-128` included. The result is bit-identical
+/// across scalar / x86 AVX2 / NEON / wasm SIMD128: each output is one whole
+/// integer dot, and integer addition is associative.
+///
+/// Serial. Panics if `k` exceeds `i32::MAX / 128²` (131 071), if `q.len() != k`,
+/// if `bq.len() != k * n`, or if `out` is shorter than `n`.
+pub fn gemv_i8_i32_omajor(q: &[i8], bq: &[i8], out: &mut [i32], k: usize, n: usize) {
+    assert!(
+        k <= GEMV_I8_I32_K_MAX,
+        "gemv_i8_i32_omajor: k {k} exceeds exact-i32 bound {GEMV_I8_I32_K_MAX}"
+    );
+    assert_eq!(q.len(), k, "gemv_i8_i32_omajor: q length");
+    assert_eq!(bq.len(), k * n, "gemv_i8_i32_omajor: bq length");
+    assert!(out.len() >= n, "gemv_i8_i32_omajor: out length");
+    let (qp, bp, op) = (q.as_ptr(), bq.as_ptr(), out.as_mut_ptr());
+    // SAFETY: the lengths the inners rely on are asserted above.
+    unsafe {
+        #[cfg(target_arch = "aarch64")]
+        gemv_i8_i32_neon(qp, bp, op, k, n);
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        gemv_i8_i32_wasm(qp, bp, op, k, n);
+        #[cfg(not(any(
+            target_arch = "aarch64",
+            all(target_arch = "wasm32", target_feature = "simd128")
+        )))]
+        {
+            #[cfg(target_arch = "x86_64")]
+            if x86_has_avx2() {
+                gemv_i8_i32_avx2(qp, bp, op, k, n);
+                return;
+            }
+            gemv_i8_i32_scalar(qp, bp, op, k, n, 0);
+        }
+    }
+}
+
 /// Output columns per block on the `m > 1` output-major GEMV path.
 ///
 /// A block's weight slab is `cols · k` bytes and is re-read by every one of the
@@ -7474,6 +7703,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn gemv_i8_i32_omajor_matches_integer_reference() {
+        // Integer in, integer out: every shape class of the SIMD body (16-wide
+        // steps, a k tail, the 4-column panel, an n tail) against one plain
+        // i32 dot per column. Inputs cover the whole i8 range, -128 included.
+        for &(k, n) in &[
+            (64usize, 48usize),
+            (2048, 64),
+            (129, 33),
+            (16, 3),
+            (7, 1),
+            (1, 9),
+            (31, 5),
+        ] {
+            let q: Vec<i8> = (0..k)
+                .map(|i| ((i as i64 * 37 + 11) % 256 - 128) as i8)
+                .collect();
+            let bq: Vec<i8> = (0..k * n)
+                .map(|i| ((i as i64 * 101 + 7) % 256 - 128) as i8)
+                .collect();
+            let mut got = vec![i32::MIN; n];
+            gemv_i8_i32_omajor(&q, &bq, &mut got, k, n);
+            for (j, &g) in got.iter().enumerate() {
+                let want: i32 = q
+                    .iter()
+                    .zip(&bq[j * k..(j + 1) * k])
+                    .map(|(&a, &b)| a as i32 * b as i32)
+                    .sum();
+                assert_eq!(g, want, "{k}x{n} column {j}");
+            }
+        }
+    }
+
+    #[test]
+    fn gemv_i8_i32_omajor_is_exact_at_its_bound() {
+        // The largest k, every operand -128: each product is 16384 and the sum
+        // is the largest the kernel can be asked for. It must not wrap.
+        let k = (i32::MAX as usize) / (128 * 128);
+        let n = 5;
+        let q = vec![-128i8; k];
+        let bq = vec![-128i8; k * n];
+        let mut got = vec![0i32; n];
+        gemv_i8_i32_omajor(&q, &bq, &mut got, k, n);
+        assert_eq!(got, vec![(k as i32) * 16384; n]);
+    }
+
+    #[test]
+    fn gemv_i8_i32_omajor_empty_row_is_zero() {
+        let mut got = vec![7i32; 3];
+        gemv_i8_i32_omajor(&[], &[], &mut got, 0, 3);
+        assert_eq!(got, vec![0i32; 3]);
     }
 
     #[test]
