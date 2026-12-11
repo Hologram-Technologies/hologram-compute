@@ -527,7 +527,8 @@ jobs:
         if: ${{ env.ON_LOCAL == 'true' }}
         run: |
           set -eu
-          hand=/__w/_handoff/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.batch }}
+          # Under _tools: the runner clears every other folder between jobs (attempt 2 of run 48783533171).
+          hand=/__w/_tools/_handoff/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.batch }}
           rm -rf "$hand" && mkdir -p "$hand/unit-out" "$hand/root"
           cp -a work/unit-out/. "$hand/unit-out/"
           cp -a root/disk.img.zst root/packages.txt "$hand/root/"
@@ -575,7 +576,7 @@ jobs:
         if: ${{ env.ON_LOCAL == 'true' }}
         run: |
           set -eu
-          hand="$(dirname "$(dirname "$GITHUB_WORKSPACE")")/_handoff/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.batch }}"
+          hand="$(dirname "$(dirname "$GITHUB_WORKSPACE")")/_tools/_handoff/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.batch }}"
           [ -f "$hand/files.b3" ] || { echo "nothing handed on at $hand"; exit 1; }
           command -v b3sum > /dev/null || sudo apt-get install -y -q b3sum > /dev/null
           ( cd "$hand" && b3sum --check --quiet files.b3 )
