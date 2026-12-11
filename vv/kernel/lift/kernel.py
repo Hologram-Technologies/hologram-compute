@@ -896,6 +896,10 @@ def tested(tree, out, size, limit, shard=0, of=1):
           f"{CERTIFIED_PUT['no files']} without their files (store {'on' if kstore.ON else 'off'}, tools {'set' if tools else 'unset'}); "
           f"LexLean projects: {lane.PROJECTS['built']} built, {lane.PROJECTS['restored']} taken from the store after verify-artifact, "
           f"{lane.PROJECTS['refused on restore']} refused on restore, {lane.PROJECTS['kept']} kept." + NL)
+    if lane.HEAVY:
+        # For the owner to judge a larger runner by evidence.
+        print(f"- **Projects over {lane.HEAVY_MB:,} MB in one process** (run alone from now on): "
+              + "; ".join(f"{name} {mb:,} MB ({', '.join(names)})" for name, mb, names in lane.HEAVY) + "." + NL)
     label = os.environ.get("LANE_COMPILER_LABEL")
     if label:
         # An unreleased compiler: its own column, never counted as certified.

@@ -651,6 +651,24 @@ class Peak:
         self.thread.join()
 
 
+# A project whose recorded peak passed this runs alone in its job, never beside another (two such
+# do not fit one 16 GB hosted runner). Peaks are remembered by the model's hash, in the project
+# store's folder, so a later run knows before it starts.
+HEAVY_MB = int(os.environ.get("LANE_HEAVY_MB") or 7000)
+HEAVY = []  # (project, peak MB, functions), for the report
+
+
+def peaks_file():
+    roots = [root for root in os.environ.get("LANE_PROJECT_ROOTS", "").split(":") if root and os.path.isdir(root)]
+    return os.path.join(roots[0], "peaks.json") if roots else None
+
+
+def model_hash(folder):
+    import hashlib
+    with open(os.path.join(folder, "parts.json"), "rb") as handle:
+        return hashlib.sha256(handle.read()).hexdigest()
+
+
 PROJECTS = {"restored": 0, "refused on restore": 0, "kept": 0, "built": 0}
 
 
@@ -664,8 +682,27 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
     out = os.path.abspath(out)
     libraries, changed, lock = {}, {}, threading.Lock()
 
+    import threading as _threading
+    known = {}
+    if peaks_file() and os.path.isfile(peaks_file()):
+        with open(peaks_file(), encoding="utf-8") as handle:
+            known = json.load(handle)
+    slots = _threading.Semaphore(max(1, at_once))
+
     def project(start):
         group = lifted[start:start + size]
+        # Heavy by record: takes every slot, so it runs alone.
+        heavy = any(known.get(model_hash(os.path.join(out, ident)), 0) > HEAVY_MB for ident in group)
+        taken = max(1, at_once) if heavy else 1
+        for _ in range(taken):
+            slots.acquire()
+        try:
+            run_project(start, group)
+        finally:
+            for _ in range(taken):
+                slots.release()
+
+    def run_project(start, group):
         members, log = [], []
         for ident in group:
             with open(os.path.join(out, ident, "parts.json"), encoding="utf-8") as handle:
@@ -729,12 +766,23 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
         # This project's own peak, with its functions' names, so the ones that need most are known.
         for ident in group:
             rows[ident]["project_peak_mb"] = peak.one
+        with lock:
+            if peak.one:
+                for ident in group:
+                    # A function's recorded peak: the largest of any project it was in.
+                    digest = model_hash(os.path.join(out, ident))
+                    known[digest] = max(known.get(digest, 0), peak.one)
+            if peak.one > HEAVY_MB:
+                HEAVY.append(("bundle-%d" % (start // size), peak.one, [rows[i].get("symbol", i) for i in group]))
         print("bundle %d: %d functions, %d projected, %s, %d s; memory: one process at most %d MB, all of the project's at once %d MB; %s"
               % (start // size, len(group), sum(1 for i in group if i in libraries), sorted({rows[i]["checked"] for i in group}),
                  time.time() - began, peak.one, peak.all, " ".join(rows[i].get("symbol", i) for i in group)), flush=True)
 
     with concurrent.futures.ThreadPoolExecutor(max(1, at_once)) as pool:
         list(pool.map(project, range(0, len(lifted), size)))
+    if peaks_file():
+        with open(peaks_file(), "w", encoding="utf-8") as handle:
+            json.dump(known, handle, sort_keys=True)
 
     def beside(ident):
         row, folder, log = rows[ident], os.path.join(out, ident), []
