@@ -1,0 +1,1 @@
+5dd9391d6e78fbe6e07400f8c472d85c	17db99b05aef10239b22828cd3a24711	acpi_handle_list_equal	6	agrees, defect not caught	4096	4063	0	0	33	0		calls=8 regions=2 kinds=argument0+argument1 width=0 stackless=2 width2=0	
