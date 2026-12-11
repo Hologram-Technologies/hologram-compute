@@ -2045,6 +2045,7 @@ dependencies = [
  "redb",
  "serde_ipld_dagcbor",
  "serde_ipld_dagjson",
+ "sha2 0.10.9",
  "spin",
  "wasm-bindgen",
  "wasm-bindgen-futures",

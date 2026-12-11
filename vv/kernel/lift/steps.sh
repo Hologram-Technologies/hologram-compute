@@ -46,6 +46,7 @@ fi
 if [ -n "${KAPPA_BIN:-}" ]; then
 # kappa against Hologram's own encoder, byte for byte (vectors from Hologram's pull request 301).
 python3 "$here/kappa_vectors.py" "$KAPPA_BIN"
+python3 "$here/bucket_vectors.py" "$KAPPA_BIN"
 # The store: a settled row is written once, read back, and a row of other tools is not read.
 mkdir rows store
 a=$("$KAPPA_BIN" cid "blake3:$(printf 'aa%.0s' $(seq 32))" dag-cbor)
