@@ -405,7 +405,10 @@ def lane_part(waiting, modules, work, known, take, full, rows):
     # Bundles run AT_ONCE at a time: LexLean's production build of one bundle uses one processor.
     # Each runs in a folder of its own (lane.through names its bundle bundle-0), whose entries
     # link to the functions' own folders, so every result lands where it does for one bundle.
-    at_once = max(1, int(os.environ.get("LANE_BUNDLES_AT_ONCE") or 1))
+    # "auto": one bundle per two processors (a production build uses one); memory then decides
+    # how many of those fit (the waves below), from each bundle's measured peak.
+    asked = os.environ.get("LANE_BUNDLES_AT_ONCE") or "1"
+    at_once = max(1, (os.cpu_count() or 2) // 2 if asked == "auto" else int(asked))
 
     def one_bundle(at, group):
         began = time.time()

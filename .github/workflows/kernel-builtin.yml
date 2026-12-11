@@ -385,11 +385,15 @@ jobs:
           LANE_STEP_SECONDS: "2400"
           LANE_RUN_SECONDS: "600"
           LANE_FUNCTION_SECONDS: "2400"
-          # Shards of 8 distinct models, 2 at once: a bundle's production build uses one processor
-          # (run 48648477993: 31 models in one bundle, 1,572 of its 1,587 s in that build). More at
-          # once only after one Lean process's peak memory is measured (procwatch, below).
+          # Shards of 8 distinct models. A bundle's production build uses one processor (run
+          # 48648477993: 1,572 of 1,587 s in that build), so at most one bundle per two processors;
+          # how many of those run together is decided by memory: the container's limit less 1 GiB,
+          # over each bundle's recorded peak (peaks.json), or LANE_PROJECT_PEAK_MIB where none is
+          # recorded. 1,700 MiB is measured: run 48673097936's procwatch, one Lean process at most
+          # 1,667 MiB (all at once 3,219 MiB with two bundles). A refused model is not tried.
           LANE_BUNDLE: "8"
-          LANE_BUNDLES_AT_ONCE: "2"
+          LANE_BUNDLES_AT_ONCE: auto
+          LANE_PROJECT_PEAK_MIB: "1700"
           # Each answering project's LexLean snapshot, kept beside it before its build is cleared:
           # the translated functions are translated from it (lane.py, LANE_SNAPSHOTS).
           LANE_SNAPSHOTS: "1"
