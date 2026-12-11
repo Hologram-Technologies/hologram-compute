@@ -1,0 +1,1 @@
+8a19b27fa8bfc48ce45da16ed04def60	02ccc8e4bf35fdad3db2997cf5a02a34	fwnode_graph_get_remote_port_parent	10	agrees, defect not caught	4096	1	0	0	4095	0		calls=1 regions=1 kinds=argument0 width=8 stackless=1 width2=8	
