@@ -1,0 +1,1 @@
+806197a8f19324146f722b732b595e0f	633f7dbc7f944803fe246f4ef7753460	jbd2_journal_init_jbd_inode	10	modelled	4096	4096	0	0	0	4096		calls=8 regions=1 kinds=argument0 width=64 stackless=1 width2=64	

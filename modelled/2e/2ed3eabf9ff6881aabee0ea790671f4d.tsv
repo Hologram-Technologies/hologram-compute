@@ -1,0 +1,1 @@
+2ed3eabf9ff6881aabee0ea790671f4d	74f883b48ca933463421c017d55d4989	pci_write_rom	14	agrees, defect not caught	4096	3866	0	0	230	0		calls=8 regions=2 kinds=argument3+stack width=0 stackless=1 width2=1	
