@@ -1774,6 +1774,20 @@ def batch(queue, name, tree, work, register):
                     shared_units[modelled_objects[symbol][0]] = (modelled_objects[symbol][2], modelled_objects[symbol][1])
                     shapes[symbol] = modelled_shapes[symbol]
                     good.append((source, symbol))
+                # One definition of each function in the kernel: an object holds every function of
+                # its chunk, and those left as C are still in the kernel's own code (run
+                # 48875028995: "duplicate symbol: noop_llseek"). They are made local to the object
+                # and take another name, as the hand object's are.
+                set_aside_modelled = 0
+                for object_ in sorted(shared_units):
+                    named = kernel.sh(["llvm-nm", "--defined-only", "--extern-only", object_])
+                    extra = sorted({line.split()[-1] for line in named.splitlines() if line.split()} - {s_ for s_, o_ in objects.items() if o_ == object_})
+                    for start in range(0, len(extra), 200):
+                        part = extra[start:start + 200]
+                        kernel.sh(["llvm-objcopy"] + ["--localize-symbol=" + s_ for s_ in part] + [object_])
+                        kernel.sh(["llvm-objcopy"] + [f"--redefine-sym={s_}={s_}__modelled_kept" for s_ in part] + [object_])
+                    set_aside_modelled += len(extra)
+                print("the modelled objects keep to themselves: %d functions left as C" % set_aside_modelled, flush=True)
                 print("the modelled functions linked: %d; left as C: %s" % (sum(1 for s in objects.values() if s in shared_units), json.dumps(left)), flush=True)
             for source, symbol in good:
                 rows[symbol]["body_lines"] = body_lines(pristine[source], symbol)
