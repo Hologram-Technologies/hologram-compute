@@ -1,0 +1,1 @@
+f47074a0cdb62ad23047bc91a3d4f8ac	8d32616ba358e46631c01d3e683757fe	get_dev_from_fwnode	3	agrees, defect not caught	4096	1	0	0	4095	0		calls=1 regions=1 kinds=argument0 width=8 stackless=1 width2=8	
