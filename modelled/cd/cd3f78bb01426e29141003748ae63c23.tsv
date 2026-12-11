@@ -1,0 +1,1 @@
+cd3f78bb01426e29141003748ae63c23	cf81b5bfbf79df01f2430a8c566e389a	bpf_skb_load_helper_32	1	agrees, defect not caught	4096	2941	0	0	1155	0		calls=8 regions=1 kinds=stack width=4 stackless=0 width2=0	
