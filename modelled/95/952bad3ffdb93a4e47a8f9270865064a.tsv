@@ -1,0 +1,1 @@
+952bad3ffdb93a4e47a8f9270865064a	e700a7e44c8bed7f278617b942642bab	match_strlcpy	10	agrees, defect not caught	4096	562	0	0	3534	0		calls=8 regions=2 kinds=argument0+argument1 width=16 stackless=2 width2=16	
