@@ -10,7 +10,7 @@ says = "CRC-CCITT calculations"
 
 [model]
 repository = "holo-linux"
-ref = "unit/crc-ccitt"
+ref = "f444306b33e3b7f393af0c72da11ee4db2e949a5"  # unit/crc-ccitt as last measured (run 48034060756)
 project = "units/crc-ccitt"
 root = "KernelUnit.CrcCcitt.byteStep"
 

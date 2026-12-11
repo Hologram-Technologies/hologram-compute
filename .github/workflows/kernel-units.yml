@@ -61,6 +61,21 @@ jobs:
       keys: ${{ steps.which.outputs.keys }}
     steps:
       - uses: actions/checkout@v6
+      # Every unit's model by exact commit: a branch name could move under a unit already judged.
+      - name: Every model by a 40-character commit
+        run: |
+          python3 - <<'PY'
+          import glob, re, sys, tomllib
+          bad = []
+          for path in sorted(glob.glob("vv/kernel/units/*/unit.toml") + glob.glob("vv/kernel/parts/*/unit.toml")):
+              with open(path, "rb") as handle:
+                  ref = tomllib.load(handle).get("model", {}).get("ref", "")
+              print(path, ref)
+              if not re.fullmatch(r"[0-9a-f]{40}", ref):
+                  bad.append(path)
+          if bad:
+              sys.exit("model ref is not a 40-character commit in: " + ", ".join(bad))
+          PY
       - id: which
         env:
           ASKED: ${{ inputs.units }}

@@ -10,7 +10,7 @@ says = "CRC ITU-T V.41 calculations"
 
 [model]
 repository = "holo-linux"
-ref = "unit/crc-itu-t"
+ref = "9e41d3a7b8d47f9d8e25c1b9a618ec3de3fb33bf"  # unit/crc-itu-t as last measured (run 48034066379)
 project = "units/crc-itu-t"
 root = "KernelUnit.CrcItuT.byteStep"
 

@@ -14,7 +14,7 @@ headers = ["linux/types.h", "linux/socket.h", "linux/stddef.h", "net/sock.h", "n
 
 [model]
 repository = "holo-linux"
-ref = "unit/vsock-addr"
+ref = "5434578eb710b25856ecafef60922eba8755a617"  # unit/vsock-addr as last measured (run 48276080707)
 project = "units/vsock-addr"
 
 # The record the entries are handed by address, as the public header linux/vm_sockets.h lays it
