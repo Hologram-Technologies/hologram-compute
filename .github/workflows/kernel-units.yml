@@ -457,9 +457,12 @@ jobs:
         id: harness
         with:
           path: harness/lockstep
-          key: harness-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain*', 'crates/**', 'spaces/**') }}
-      - uses: dtolnay/rust-toolchain@stable
+          key: harness-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain*', 'crates/**', 'spaces/**') }}
+      # The code key's Rust, exactly; the action by commit (dtolnay/rust-toolchain master).
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         if: steps.harness.outputs.cache-hit != 'true'
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
       - name: Build
         if: steps.harness.outputs.cache-hit != 'true'
         run: |
