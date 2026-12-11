@@ -1,0 +1,1 @@
+c308b4f69d0030d2f2a2b9f02f1d9722	fbdf9b64152cd5a38821ba28e3a1edb9	fwnode_property_read_u8_array	4	agrees, defect not caught	4096	1	0	0	4095	0		calls=1 regions=1 kinds=argument0 width=8 stackless=1 width2=8	
