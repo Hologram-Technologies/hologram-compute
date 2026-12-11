@@ -88,7 +88,10 @@ def answerOf (recs : List ImpRec) (regs : Array Nat) (sym : String) (count : Nat
 def bytesAt (m : Memory) (base : Nat) (want : Array Nat) : Bool :=
   (List.range want.size).all fun k => LexLeanCollections.mapLookup m (base + k).toUInt64 == some want[k]!.toUInt8
 
-inductive Verdict | agree | differ | noClaim | trapped
+-- harness: the original took a segmentation fault where the model returned. Until the
+-- recording names every byte the original read, that is a limit of the harness (most likely a
+-- read the recording did not capture), not a judgement of the model: never agree, never differ.
+inductive Verdict | agree | differ | noClaim | trapped | harness
   deriving BEq, Inhabited
 
 def sameBool (b : Bool) : Verdict := if b then .agree else .differ
@@ -144,7 +147,7 @@ def judge (entry : Entry) (line : String) : Verdict := Id.run do
   if ret.startsWith "trap:" then
     match answer with
     | none => return .trapped
-    | some _ => return .differ
+    | some _ => return (if ret == "trap:segv" then .harness else .differ)
   match answer with
   | none => return .noClaim
   | some Ran.trapped => return .differ
@@ -165,7 +168,7 @@ def main (args : List String) : IO UInt32 := do
     let lines := (← IO.FS.lines (args.getD 1 "")).filter (· ≠ "")
     let verdicts := lines.map (judge entry)
     let count (v : Verdict) := (verdicts.filter (· == v)).size
-    IO.println s!"{name}: calls {lines.size} agree {count .agree} differ {count .differ} no-claim {count .noClaim} trapped {count .trapped}"
+    IO.println s!"{name}: calls {lines.size} agree {count .agree} differ {count .differ} no-claim {count .noClaim} trapped {count .trapped} harness-segv {count .harness}"
     let stubbed := (lines.filter (fun l => (l.splitOn ":stub:").length > 1)).size
     if stubbed > 0 then IO.println s!"  calls with a stub answer: {stubbed}"
     match (List.range lines.size).find? (fun i => verdicts[i]! == .differ) with

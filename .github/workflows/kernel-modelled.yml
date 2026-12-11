@@ -283,6 +283,14 @@ jobs:
           python3 -W ignore kinds.py "$RUNNER_TEMP/kinds" > "$RUNNER_TEMP/kinds.md" || status=$?
           cat "$RUNNER_TEMP/kinds.md" | tee -a "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      - name: The prelude in compiled Lean beside the evaluator, on the same inputs
+        run: |
+          set -eu
+          cd repo/vv/kernel/modelled-lift
+          status=0
+          python3 -W ignore prelude_check.py "$RUNNER_TEMP/prelude" > "$RUNNER_TEMP/prelude.md" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/prelude.md" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - uses: actions/checkout@v6
         with:
           path: translator

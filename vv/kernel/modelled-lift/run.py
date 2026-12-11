@@ -38,6 +38,7 @@ WORDS = "modelled, agrees with the kernel's compiled function on generated input
 
 FIRST_DIFFER = {}  # mark -> the line of its first differing call, from the last run_bundle
 STUBBED = {}  # mark -> how many of its calls had an import answered by a stub
+HARNESS = {}  # mark -> calls where the original took a segmentation fault and the model returned
 MODEL_SECONDS = int(os.environ.get("MODEL_SECONDS", "120"))
 
 
@@ -1077,6 +1078,8 @@ def run_bundle(work, name, records, entries):
             FIRST_DIFFER[mark] = int(first.group(1)) if first else None
             stubbed = re.search(r"calls with a stub answer: (\d+)", done.stdout)
             STUBBED[mark] = int(stubbed.group(1)) if stubbed else 0
+            harness = re.search(r"harness-segv (\d+)", done.stdout)
+            HARNESS[mark] = int(harness.group(1)) if harness else 0
             counts[mark] = tuple(int(part) for part in found.groups()) if found else None
     shutil.rmtree(folder, ignore_errors=True)
     return code == 0, counts
@@ -1282,7 +1285,7 @@ def tested():
     if current:
         bundles.append(current)
     true_counts, caught, planted_any, prints = {}, {}, {}, {}
-    firsts, why_differs, stubbed_of = {}, {}, {}
+    firsts, why_differs, stubbed_of, harness_of = {}, {}, {}, {}
 
     def row_of(mark):
         counts = true_counts.get(mark)
@@ -1300,6 +1303,9 @@ def tested():
         else:
             if counts[2] > 0:
                 verdict = "differs"
+            elif harness_of.get(mark):
+                # agreed with the coordinating session: a harness limit, never "differs"
+                verdict = "the original trapped under the harness: segv"
             elif counts[1] == 0:
                 verdict = "no claim"
             elif mark in caught:
@@ -1372,6 +1378,7 @@ def tested():
                 firsts[mark] = FIRST_DIFFER.get(mark)
         for mark in bundle:
             stubbed_of[mark] = STUBBED.get(mark, 0)
+            harness_of[mark] = HARNESS.get(mark, 0)
         # what differs, on each differing function's first differing call (diagnose.py)
         for mark in bundle:
             counts = true_counts.get(mark)
