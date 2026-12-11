@@ -1,0 +1,1 @@
+7e2a3e90c276e2e71c6d8d1e8b77fe0f	b211ce0c396e3f5296d4ed802625f021	tty_driver_name	6	differs	4096	0	1	1	4094	0			return value: an address of constant data (the model's own address, not the kernel's)

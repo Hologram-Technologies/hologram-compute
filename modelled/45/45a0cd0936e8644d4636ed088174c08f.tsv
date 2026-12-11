@@ -1,0 +1,1 @@
+45a0cd0936e8644d4636ed088174c08f	38d7846d038d20f7a74d326dc6fa1aab	set_task_stack_end_magic	7	differs	4096	0	4095	0	1	0			trap: the kernel trapped (segv), the model returned
