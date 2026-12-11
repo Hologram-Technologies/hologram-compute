@@ -1,0 +1,1 @@
+7738374a09ac7aa64930cc1e0e3231c7	ba153d7e357461de0c38ba26c7fcf164	sock_filter_is_valid_access	10	agrees, defect not caught	4096	4055	0	0	41	0		calls=8 regions=2 kinds=argument0+argument1 width=4 stackless=2 width2=4	
