@@ -1,0 +1,1 @@
+5cbd8ab862835b161d89f7842c7fd48c	39cc052f046ff227c11695acfdce738e	i8042_set_reset	17	the original trapped under the harness: segv	4096	3869	0	0	0	0		calls=8 regions=3 kinds=argument0+argument1+stack width=0 stackless=2 width2=0	
