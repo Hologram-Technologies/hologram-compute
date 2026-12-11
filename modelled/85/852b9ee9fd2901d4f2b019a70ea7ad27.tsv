@@ -1,0 +1,1 @@
+852b9ee9fd2901d4f2b019a70ea7ad27	b8719b822a6c55508214b32b5ee41a47	fwnode_property_get_reference_args	21	agrees, defect not caught	4096	1	0	0	4095	0		calls=1 regions=1 kinds=argument0 width=16 stackless=1 width2=16	
