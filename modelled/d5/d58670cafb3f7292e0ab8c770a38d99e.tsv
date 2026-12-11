@@ -1,0 +1,1 @@
+d58670cafb3f7292e0ab8c770a38d99e	9f898461607c8940ff560dd3d488d78c	fwnode_irq_get	11	agrees, defect not caught	4096	1	0	0	4095	0		calls=1 regions=1 kinds=argument0 width=8 stackless=1 width2=8	
