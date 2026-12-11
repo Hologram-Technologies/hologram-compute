@@ -48,7 +48,7 @@ env:
 jobs:
   queue:
     name: Which batches
-    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     outputs:
       batches: ${{ steps.which.outputs.batches }}
     steps:
@@ -103,16 +103,21 @@ jobs:
     name: Lift and link · ${{ matrix.batch }}
     needs: [base, queue]
     if: ${{ needs.queue.outputs.batches != '[]' }}
-    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     container:
       # By digest, the same image as the kit's jobs, so the kept packages are one set.
       # On the owner's machine, the kit's toolchain image from its local registry when set.
-      image: ${{ vars.KERNEL_LOCAL_RUNNER && vars.KERNEL_TOOLCHAIN_IMAGE || 'debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0' }}
-      # On the owner's machine (about 7 GB for Linux) a memory limit makes an
-      # overrun fail this job instead of stopping the whole Linux layer.
-      options: ${{ vars.KERNEL_LOCAL_RUNNER && '--memory=6g --memory-swap=7g' || '' }}
+      image: ${{ vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER && vars.KERNEL_TOOLCHAIN_IMAGE || 'debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0' }}
+      # On the owner's machine a memory limit makes an overrun fail this job instead of stopping
+      # the whole Linux layer. Its size is a variable (KERNEL_LOCAL_MEMORY, KERNEL_LOCAL_SWAP),
+      # so a larger WSL cap needs no change here; the lane reads the limit it finds, never a number.
+      options: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && format('--memory={0} --memory-swap={1}', vars.KERNEL_LOCAL_MEMORY || '6g', vars.KERNEL_LOCAL_SWAP || '7g') || '' }}
     env:
-      KERNEL_JOBS: ${{ vars.KERNEL_LOCAL_RUNNER && '4' || '' }}
+      KERNEL_JOBS: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && '4' || '' }}
+      # The job's own limit, read by the lane, which ends its work 15 minutes before it so the
+      # rows already made are kept: the local runner's day, or GitHub's 350 minutes (of its 360).
+      JOB_MINUTES: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && '1440' || '350' }}
+      ON_LOCAL: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 'true' || 'false' }}
       # The owner's machine fetches GitHub's cache at well under 1 MB/s; the default 10 minutes
       # per segment gave up on the 200 MB tree at 17% (run 48564490984).
       SEGMENT_DOWNLOAD_TIMEOUT_MINS: 90
@@ -122,7 +127,7 @@ jobs:
       ON_B: ${{ matrix.batch == 'core-b' }}
       LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
       CONFIGURATION_COMMIT: f68f0578c718219e5c9c0343522971813859368a
-    timeout-minutes: 240
+    timeout-minutes: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 1440 || 350 }}
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -132,6 +137,7 @@ jobs:
       - name: Debian's archive at one instant, and the toolchain
         run: |
           set -eu
+          echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
           # The toolchain image already holds every package from this snapshot.
           if [ "$(cat /etc/hologram-toolchain 2>/dev/null)" = "$DEBIAN_SNAPSHOT" ]; then exit 0; fi
           rm -f /etc/apt/sources.list.d/*
@@ -147,34 +153,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           path: repo
-      # The shipped kernel: which functions it has, where, and how long each is.
-      # On the owner's slow line a download can stall and time out (run 48598653671, 41 MB at
-      # 0.1 MB/s): one more try before the job gives up.
-      - id: oracle-cache
-        uses: actions/cache/restore@v4
-        continue-on-error: true
-        if: ${{ env.ON_B != 'true' }}
-        with:
-          path: out
-          key: ${{ needs.base.outputs.oracle_key }}
-          fail-on-cache-miss: true
-      - uses: actions/cache/restore@v4
-        if: ${{ env.ON_B != 'true' && steps.oracle-cache.outcome == 'failure' }}
-        with:
-          path: out
-          key: ${{ needs.base.outputs.oracle_key }}
-          fail-on-cache-miss: true
-      # The distribution's root, to hand on to the boots with what is linked here.
-      - uses: actions/cache/restore@v4
-        with:
-          path: |
-            root/disk.img.zst
-            root/packages.txt
-          key: ${{ needs.base.outputs.root_key }}
       - name: LexLean by name, Lean and Rust by version
         env:
           GH_TOKEN: ${{ github.token }}
-          KEEP_TOOLS: ${{ vars.KERNEL_LOCAL_RUNNER }}
+          KEEP_TOOLS: ${{ env.ON_LOCAL == 'true' && vars.KERNEL_LOCAL_RUNNER || '' }}
         run: |
           set -eu
           # On the owner's runner the three are kept in one folder between jobs (the line is slow:
@@ -219,6 +201,62 @@ jobs:
         # The store only saves time: if it cannot be set up, every step runs.
         continue-on-error: true
         run: sh repo/vv/kernel/lift/kappa.sh setup repo
+      # The oracle's files and the distribution's root: on the local runner from its κ store
+      # (each read checks the bytes' κ), GitHub's cache only on a miss, then into the store, so a
+      # cache entry crosses the owner's slow line once. On GitHub's runners, the cache as before.
+      - name: The oracle's files and the root from the κ store
+        id: kept
+        continue-on-error: true
+        env:
+          ORACLE_KEY: ${{ needs.base.outputs.oracle_key }}
+          ROOT_KEY: ${{ needs.base.outputs.root_key }}
+        run: |
+          [ "$ON_LOCAL" = true ] && [ -n "${KAPPA_BIN:-}" ] || { echo "no κ store here: GitHub's cache follows"; exit 0; }
+          if [ "$ON_B" != true ] && key=$(sh repo/vv/kernel/lift/kappa.sh step-key cache-copy "$ORACLE_KEY") && [ -n "$key" ] \
+             && sh repo/vv/kernel/lift/kappa.sh dirs-get "$key" out=out; then echo "oracle=true" >> "$GITHUB_OUTPUT"; fi
+          if key=$(sh repo/vv/kernel/lift/kappa.sh step-key cache-copy "$ROOT_KEY") && [ -n "$key" ] \
+             && sh repo/vv/kernel/lift/kappa.sh dirs-get "$key" root=root; then echo "root=true" >> "$GITHUB_OUTPUT"; fi
+      # The shipped kernel: which functions it has, where, and how long each is.
+      # On the owner's slow line a download can stall and time out (run 48598653671, 41 MB at
+      # 0.1 MB/s): one more try before the job gives up.
+      - id: oracle-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        if: ${{ env.ON_B != 'true' && steps.kept.outputs.oracle != 'true' }}
+        with:
+          path: out
+          key: ${{ needs.base.outputs.oracle_key }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        if: ${{ env.ON_B != 'true' && steps.kept.outputs.oracle != 'true' && steps.oracle-cache.outcome == 'failure' }}
+        with:
+          path: out
+          key: ${{ needs.base.outputs.oracle_key }}
+          fail-on-cache-miss: true
+      # The distribution's root, to hand on to the boots with what is linked here.
+      - uses: actions/cache/restore@v4
+        if: ${{ steps.kept.outputs.root != 'true' }}
+        with:
+          path: |
+            root/disk.img.zst
+            root/packages.txt
+          key: ${{ needs.base.outputs.root_key }}
+      - name: The oracle's files and the root into the κ store
+        if: ${{ env.ON_LOCAL == 'true' && (steps.kept.outputs.oracle != 'true' || steps.kept.outputs.root != 'true') }}
+        continue-on-error: true
+        env:
+          ORACLE_KEY: ${{ needs.base.outputs.oracle_key }}
+          ROOT_KEY: ${{ needs.base.outputs.root_key }}
+          HAD_ORACLE: ${{ steps.kept.outputs.oracle }}
+          HAD_ROOT: ${{ steps.kept.outputs.root }}
+        run: |
+          [ -n "${KAPPA_BIN:-}" ] || exit 0
+          if [ "$ON_B" != true ] && [ "$HAD_ORACLE" != true ] && [ -d out ]; then
+            sh repo/vv/kernel/lift/kappa.sh dirs-put "$(sh repo/vv/kernel/lift/kappa.sh step-key cache-copy "$ORACLE_KEY")" out=out || true
+          fi
+          if [ "$HAD_ROOT" != true ] && [ -f root/disk.img.zst ]; then
+            sh repo/vv/kernel/lift/kappa.sh dirs-put "$(sh repo/vv/kernel/lift/kappa.sh step-key cache-copy "$ROOT_KEY")" root=root || true
+          fi
       # The built tree: from the store on this machine when the oracle put it there (every read
       # checks the bytes' κ), else from GitHub's cache.
       - name: The built tree from the κ store
@@ -423,8 +461,23 @@ jobs:
         with:
           name: described-${{ matrix.batch }}
           path: described
-      # What was built stays in this workflow's cache: it is not published.
+      # What was built goes to the boots: on the local runner through a folder beside the job
+      # folders (never published; each file's BLAKE3 checked on the other side); between GitHub's
+      # runners through this workflow's cache. Neither publishes it.
+      - name: What was built, handed to the boots on this runner
+        if: ${{ env.ON_LOCAL == 'true' }}
+        run: |
+          set -eu
+          hand=/__w/_handoff/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.batch }}
+          rm -rf "$hand" && mkdir -p "$hand/unit-out" "$hand/root"
+          cp -a work/unit-out/. "$hand/unit-out/"
+          cp -a root/disk.img.zst root/packages.txt "$hand/root/"
+          list=$(mktemp)
+          ( cd "$hand" && find unit-out root -type f -print0 | sort -z | xargs -0 b3sum > "$list" )
+          mv "$list" "$hand/files.b3" && chmod -R a+rX "$hand"
+          echo "handed on: $(du -sh "$hand" | cut -f1)"
       - uses: actions/cache/save@v4
+        if: ${{ env.ON_LOCAL != 'true' }}
         with:
           path: work/unit-out
           key: builtin-${{ matrix.batch }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -433,8 +486,8 @@ jobs:
     name: Lockstep · ${{ matrix.batch }}
     needs: [base, queue, link]
     if: ${{ needs.queue.outputs.batches != '[]' }}
-    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 300
+    runs-on: ${{ vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 1440 || 350 }}
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -442,13 +495,31 @@ jobs:
         batch: ${{ fromJSON(needs.queue.outputs.batches) }}
     env:
       SEGMENT_DOWNLOAD_TIMEOUT_MINS: 90
+      ON_LOCAL: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
         with:
           name: described-${{ matrix.batch }}
           path: work
+      # On the local runner: what the link job handed on, every file's BLAKE3 checked, then removed.
+      - name: What was built, from the link job on this runner
+        id: handed
+        if: ${{ env.ON_LOCAL == 'true' }}
+        run: |
+          set -eu
+          hand="$(dirname "$(dirname "$GITHUB_WORKSPACE")")/_handoff/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.batch }}"
+          [ -f "$hand/files.b3" ] || { echo "nothing handed on at $hand"; exit 1; }
+          command -v b3sum > /dev/null || sudo apt-get install -y -q b3sum > /dev/null
+          ( cd "$hand" && b3sum --check --quiet files.b3 )
+          mkdir -p work/unit-out root
+          cp -a "$hand/unit-out/." work/unit-out/
+          cp -a "$hand/root/." root/
+          # Written by the link job's container as root: removed by a container too.
+          docker run --rm -v "$(dirname "$hand"):/h" debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 rm -rf "/h/$(basename "$hand")" || true
+          echo "hit=true" >> "$GITHUB_OUTPUT"
       - id: linked-cache
+        if: ${{ steps.handed.outputs.hit != 'true' }}
         uses: actions/cache/restore@v4
         continue-on-error: true
         with:
@@ -457,13 +528,14 @@ jobs:
           restore-keys: builtin-${{ matrix.batch }}-${{ github.run_id }}-
           fail-on-cache-miss: true
       - uses: actions/cache/restore@v4
-        if: ${{ steps.linked-cache.outcome == 'failure' }}
+        if: ${{ steps.handed.outputs.hit != 'true' && steps.linked-cache.outcome == 'failure' }}
         with:
           path: work/unit-out
           key: builtin-${{ matrix.batch }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: builtin-${{ matrix.batch }}-${{ github.run_id }}-
           fail-on-cache-miss: true
       - uses: actions/cache/restore@v4
+        if: ${{ steps.handed.outputs.hit != 'true' }}
         with:
           path: |
             root/disk.img.zst

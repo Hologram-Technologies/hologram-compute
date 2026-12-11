@@ -21,6 +21,7 @@ The lane (vv/kernel/lift) is read as a library; nothing of it is copied or chang
 
 Everything written under WORK except rows/ and batch.json is derived from kernel source and
 stays in the job."""
+import hashlib
 import json
 import os
 import re
@@ -414,8 +415,9 @@ def lane_part(waiting, modules, work, known, take, full, rows):
         for number, symbol in enumerate(lifted):
             BUNDLE_OF[symbol] = ("f%dx_root" % number, place)  # where lane.through roots it
         spent_before = dict(lane.SPENT)
-        # The bundle, its halves and its side-by-side tests under one 40-minute limit.
-        _deadline.until = time.time() + FUNCTION_SECONDS
+        # The bundle, its halves and its side-by-side tests under one 40-minute limit, and never
+        # past the job's own end less 15 minutes.
+        _deadline.until = time.time() + min(FUNCTION_SECONDS, max(60, job_time_left()))
         try:
             lane.through({s: lane_rows[s] for s in lifted}, lifted, place, size, width)
         except Exception as problem:  # a bundle that breaks sends its functions one by one
@@ -430,29 +432,116 @@ def lane_part(waiting, modules, work, known, take, full, rows):
               f"{(time.time() - began) / max(1, len(group)):.0f} s a model; LexLean seconds by step: {spent}{alone}", flush=True)
 
     groups = [(at, distinct[at:at + size]) for at in range(0, len(distinct), size)]
-    for wave in range(0, len(groups), at_once):
-        if full >= take:
-            for source, symbol, _ in distinct[groups[wave][0]:]:
-                for name in [symbol] + copies.get(symbol, []):
-                    # The batch has as many functions as it asked for: the rest are not put through.
-                    rows[name] = {"symbol": name, "key": None, "lift": "not tried", "causes": {"the-batch-is-full": 1},
-                                  "source": by_symbol[name][0], "module": "vmlinux", "form": FORM}
+    # Waves by memory as well as by count: at most AT_ONCE bundles, and together within what this
+    # job may use. A bundle's need is its members' largest recorded peak; one over LANE_HEAVY_MB,
+    # or over the whole budget, runs alone (Kernel units' rule, here across this job's threads).
+    budget, heavy_mb = memory_budget_mib(), int(os.environ.get("LANE_HEAVY_MB") or 7000)
+    peaks = known_peaks()
+    unknown = int(os.environ.get("LANE_PROJECT_PEAK_MIB") or 2500)
+
+    def need(group):
+        return max([peaks.get(model_of(os.path.join(work, w[1])), unknown) for w in group] or [unknown])
+
+    waves, current, used = [], [], 0
+    for at, group in groups:
+        want = need(group)
+        alone_ = want > heavy_mb or want > budget
+        if current and (alone_ or len(current) >= at_once or used + want > budget):
+            waves.append(current)
+            current, used = [], 0
+        current.append((at, group))
+        used += want
+        if alone_:
+            print(f"bundle at {at}: needs {want} MiB ({'recorded' if want != unknown else 'no peak recorded'}), "
+                  f"over {'the heavy line' if want > heavy_mb else 'what this job may use'}: it runs alone", flush=True)
+            waves.append(current)
+            current, used = [], 0
+    if current:
+        waves.append(current)
+    print(f"bundles: {len(groups)} in {len(waves)} waves; memory for them {budget} MiB, "
+          f"at most {at_once} at once, a bundle with no recorded peak counted as {unknown} MiB", flush=True)
+    for wave in waves:
+        late = job_time_left() <= 0
+        if full >= take or late:
+            for _, group in [g for w in waves[waves.index(wave):] for g in w]:
+                for source, symbol, _ in group:
+                    for name in [symbol] + copies.get(symbol, []):
+                        # The batch has as many functions as it asked for, or the job's time is up:
+                        # the rest are not put through, and their rows say which.
+                        rows[name] = {"symbol": name, "key": None, "lift": "not tried",
+                                      "causes": {"the-jobs-time-ran-out" if late else "the-batch-is-full": 1},
+                                      "source": by_symbol[name][0], "module": "vmlinux", "form": FORM}
+            if late:
+                print("the job's time is nearly up: the bundles left are not started, and the rows made are kept", flush=True)
             break
         began = time.time()
-        with ThreadPoolExecutor(max_workers=at_once) as pool:
-            list(pool.map(lambda pair: one_bundle(*pair), groups[wave:wave + at_once]))
-        if at_once > 1:
-            n = sum(len(g) for _, g in groups[wave:wave + at_once])
-            print(f"bundles {wave + 1} to {min(len(groups), wave + at_once)} at once: {n} distinct models, "
+        with ThreadPoolExecutor(max_workers=len(wave)) as pool:
+            list(pool.map(lambda pair: one_bundle(*pair), wave))
+        if len(wave) > 1:
+            n = sum(len(g) for _, g in wave)
+            print(f"bundles at {', '.join(str(a) for a, _ in wave)} at once: {n} distinct models, "
                   f"{time.time() - began:.0f} s, {(time.time() - began) / max(1, n):.0f} s a model", flush=True)
-        for at, group in groups[wave:wave + at_once]:
+        for at, group in wave:
             after_bundle(at, group)  # settle_row counts what passed into full
     return full
 
 
+def memory_budget_mib():
+    """What this job's LexLean projects may use: the smaller of the container's limit and the
+    memory the machine has free, less 1 GiB for the rest of the job. Read, never assumed."""
+    found = []
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            with open(path) as handle:
+                text = handle.read().strip()
+            if text.isdigit() and int(text) < 1 << 60:
+                found.append(int(text) // 1048576)
+        except OSError:
+            pass
+    try:
+        with open("/proc/meminfo") as handle:
+            for line in handle:
+                if line.startswith("MemAvailable:"):
+                    found.append(int(line.split()[1]) // 1024)
+    except OSError:
+        pass
+    return max(1024, (min(found) if found else 6144) - 1024)
+
+
+def model_of(folder):
+    """A lifted function's model, as Kernel units' lane keys its recorded peak (parts.json's sha256)."""
+    try:
+        with open(os.path.join(folder, "parts.json"), "rb") as handle:
+            return hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def known_peaks():
+    """The projects' recorded peaks, MiB by model, from the project store (lane.peaks_file)."""
+    path = lane.peaks_file() if hasattr(lane, "peaks_file") else None
+    if not path:
+        roots = [r for r in os.environ.get("LANE_PROJECT_ROOTS", "").split(":") if r and os.path.isdir(r)]
+        path = os.path.join(roots[0], "peaks.json") if roots else None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return {k: int(v) for k, v in json.load(handle).items() if isinstance(v, (int, float))}
+    except (OSError, TypeError, ValueError):
+        return {}
+
+
+def job_time_left():
+    """Seconds until 15 minutes before the job's limit (JOB_STARTED, JOB_MINUTES); unbounded unset."""
+    if not os.environ.get("JOB_STARTED") or not os.environ.get("JOB_MINUTES"):
+        return float("inf")
+    return int(os.environ["JOB_STARTED"]) + (int(os.environ["JOB_MINUTES"]) - 15) * 60 - time.time()
+
+
 def lane_one_within(module, symbol, out, known):
     """lane.one under the function's deadline; a function that ran out says so in its causes."""
-    _deadline.until = time.time() + FUNCTION_SECONDS
+    if job_time_left() <= 0:
+        return {"symbol": symbol, "key": None, "lift": "not tried", "causes": {"the-jobs-time-ran-out": 1}}
+    _deadline.until = time.time() + min(FUNCTION_SECONDS, max(60, job_time_left()))
     started = time.time()
     try:
         try:
