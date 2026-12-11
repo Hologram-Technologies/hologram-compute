@@ -5069,6 +5069,225 @@ pub fn gemv_i8_i32_omajor(q: &[i8], bq: &[i8], out: &mut [i32], k: usize, n: usi
     }
 }
 
+/// Largest magnitude in `v`, for the overflow bound of [`gemv_i32_i64_omajor`].
+/// A weight's bound is found once when it is loaded; an activation row's per call.
+pub fn gemv_i32_abs_max(v: &[i32]) -> u64 {
+    v.iter().map(|x| x.unsigned_abs() as u64).max().unwrap_or(0)
+}
+
+/// Whether a `k`-term sum of products of an operand no larger than `q_abs_max`
+/// with one no larger than `w_abs_max` can leave an i64. When this holds no
+/// partial sum can wrap in any order, so the vector inners of
+/// [`gemv_i32_i64_omajor`] are exact.
+pub fn gemv_i32_i64_fits(q_abs_max: u64, w_abs_max: u64, k: usize) -> bool {
+    (q_abs_max as u128) * (w_abs_max as u128) * (k as u128) <= i64::MAX as u128
+}
+
+/// Scalar columns `from..n` of [`gemv_i32_i64_omajor`] when the bound holds: one
+/// whole exact-i64 dot per output column. Also the tail of every SIMD inner.
+///
+/// # Safety
+/// `q` addresses `k` i32, `w` addresses `n * k` i32, `out` addresses `n` i64;
+/// the caller has established [`gemv_i32_i64_fits`].
+#[inline]
+unsafe fn gemv_i32_i64_scalar(
+    q: *const i32,
+    w: *const i32,
+    out: *mut i64,
+    k: usize,
+    n: usize,
+    from: usize,
+) {
+    for j in from..n {
+        let row = w.add(j * k);
+        let mut acc = 0i64;
+        for kk in 0..k {
+            acc += (*q.add(kk) as i64) * (*row.add(kk) as i64);
+        }
+        *out.add(j) = acc;
+    }
+}
+
+/// AVX2 inner of [`gemv_i32_i64_omajor`]: eight i32 pairs a step as two signed
+/// 32x32->64 multiplies (`_mm256_mul_epi32` on the even lanes, and on the odd
+/// lanes shifted down), summed in i64 lanes.
+///
+/// # Safety
+/// AVX2 enabled; `q` len `k`, `w` len `n*k`, `out` len `n`; the caller has
+/// established [`gemv_i32_i64_fits`]. Loads are unaligned.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn gemv_i32_i64_avx2(q: *const i32, w: *const i32, out: *mut i64, k: usize, n: usize) {
+    use core::arch::x86_64::*;
+    let kv = k & !7;
+    for j in 0..n {
+        let row = w.add(j * k);
+        let mut even = _mm256_setzero_si256();
+        let mut odd = _mm256_setzero_si256();
+        let mut kk = 0;
+        while kk < kv {
+            let qv = _mm256_loadu_si256(q.add(kk) as *const __m256i);
+            let wv = _mm256_loadu_si256(row.add(kk) as *const __m256i);
+            even = _mm256_add_epi64(even, _mm256_mul_epi32(qv, wv));
+            odd = _mm256_add_epi64(
+                odd,
+                _mm256_mul_epi32(_mm256_srli_epi64::<32>(qv), _mm256_srli_epi64::<32>(wv)),
+            );
+            kk += 8;
+        }
+        let mut lanes = [0i64; 4];
+        _mm256_storeu_si256(
+            lanes.as_mut_ptr() as *mut __m256i,
+            _mm256_add_epi64(even, odd),
+        );
+        let mut acc = lanes[0] + lanes[1] + lanes[2] + lanes[3];
+        while kk < k {
+            acc += (*q.add(kk) as i64) * (*row.add(kk) as i64);
+            kk += 1;
+        }
+        *out.add(j) = acc;
+    }
+}
+
+/// NEON inner of [`gemv_i32_i64_omajor`]: `vmlal_s32` widening
+/// multiply-accumulate, four i32 pairs a step.
+///
+/// # Safety
+/// NEON (baseline aarch64); `q` len `k`, `w` len `n*k`, `out` len `n`; the
+/// caller has established [`gemv_i32_i64_fits`].
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn gemv_i32_i64_neon(q: *const i32, w: *const i32, out: *mut i64, k: usize, n: usize) {
+    use core::arch::aarch64::*;
+    let kv = k & !3;
+    for j in 0..n {
+        let row = w.add(j * k);
+        let mut lo = vdupq_n_s64(0);
+        let mut hi = vdupq_n_s64(0);
+        let mut kk = 0;
+        while kk < kv {
+            let qv = vld1q_s32(q.add(kk));
+            let wv = vld1q_s32(row.add(kk));
+            lo = vmlal_s32(lo, vget_low_s32(qv), vget_low_s32(wv));
+            hi = vmlal_high_s32(hi, qv, wv);
+            kk += 4;
+        }
+        let mut acc = vaddvq_s64(vaddq_s64(lo, hi));
+        while kk < k {
+            acc += (*q.add(kk) as i64) * (*row.add(kk) as i64);
+            kk += 1;
+        }
+        *out.add(j) = acc;
+    }
+}
+
+/// wasm SIMD128 inner of [`gemv_i32_i64_omajor`]: `i64x2_extmul` on the low and
+/// high halves, four i32 pairs a step. Baseline SIMD128 only.
+///
+/// # Safety
+/// simd128 enabled; `q` len `k`, `w` len `n*k`, `out` len `n`; the caller has
+/// established [`gemv_i32_i64_fits`]. `v128_load` is an unaligned wasm load.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[target_feature(enable = "simd128")]
+unsafe fn gemv_i32_i64_wasm(q: *const i32, w: *const i32, out: *mut i64, k: usize, n: usize) {
+    use core::arch::wasm32::*;
+    let kv = k & !3;
+    for j in 0..n {
+        let row = w.add(j * k);
+        let mut lo = i64x2_splat(0);
+        let mut hi = i64x2_splat(0);
+        let mut kk = 0;
+        while kk < kv {
+            let qv = v128_load(q.add(kk) as *const v128);
+            let wv = v128_load(row.add(kk) as *const v128);
+            lo = i64x2_add(lo, i64x2_extmul_low_i32x4(qv, wv));
+            hi = i64x2_add(hi, i64x2_extmul_high_i32x4(qv, wv));
+            kk += 4;
+        }
+        let both = i64x2_add(lo, hi);
+        let mut acc = i64x2_extract_lane::<0>(both) + i64x2_extract_lane::<1>(both);
+        while kk < k {
+            acc += (*q.add(kk) as i64) * (*row.add(kk) as i64);
+            kk += 1;
+        }
+        *out.add(j) = acc;
+    }
+}
+
+/// Integer-only output-major wide GEMV: `out[j] = Σ q[i] · w[j·k + i]` as an
+/// exact i64, for one activation row `q` (len `k`) against an `[n,k]` i32 weight
+/// whose output columns are contiguous.
+///
+/// This is the product of a fixed-point model that keeps more than eight bits a
+/// weight: nothing is quantized, scaled or rounded on the way in or out, so a
+/// caller that carries its own scales gets the bare integer sums and divides
+/// them itself.
+///
+/// `w_abs_max` must be no smaller than the largest magnitude in `w`
+/// ([`gemv_i32_abs_max`], found once when the weight is loaded). When
+/// [`gemv_i32_i64_fits`] holds for it and this `q`, no sum can leave an i64 and
+/// the vector inners run; the result is then bit-identical across scalar / x86
+/// AVX2 / NEON / wasm SIMD128, because each output is one whole integer dot and
+/// integer addition is associative. Otherwise every product and every partial
+/// sum is checked in index order, as a checked scalar loop would.
+///
+/// Returns `true` with the `n` sums written, or `false` if a checked product or
+/// partial sum left an i64 (`out` is then unspecified). A `w_abs_max` smaller
+/// than the truth is a caller error: sums may wrap, never anything worse.
+///
+/// Serial. Panics if `q.len() != k`, if `w.len() != k * n`, or if `out` is
+/// shorter than `n`.
+pub fn gemv_i32_i64_omajor(
+    q: &[i32],
+    w: &[i32],
+    w_abs_max: u64,
+    out: &mut [i64],
+    k: usize,
+    n: usize,
+) -> bool {
+    assert_eq!(q.len(), k, "gemv_i32_i64_omajor: q length");
+    assert_eq!(w.len(), k * n, "gemv_i32_i64_omajor: w length");
+    assert!(out.len() >= n, "gemv_i32_i64_omajor: out length");
+    if !gemv_i32_i64_fits(gemv_i32_abs_max(q), w_abs_max, k) {
+        for (j, o) in out[..n].iter_mut().enumerate() {
+            let mut acc = 0i64;
+            for (&a, &b) in q.iter().zip(&w[j * k..(j + 1) * k]) {
+                acc = match (a as i64)
+                    .checked_mul(b as i64)
+                    .and_then(|p| acc.checked_add(p))
+                {
+                    Some(v) => v,
+                    None => return false,
+                };
+            }
+            *o = acc;
+        }
+        return true;
+    }
+    let (qp, wp, op) = (q.as_ptr(), w.as_ptr(), out.as_mut_ptr());
+    // SAFETY: the lengths the inners rely on are asserted above, and the bound
+    // that rules out overflow was just established.
+    unsafe {
+        #[cfg(target_arch = "aarch64")]
+        gemv_i32_i64_neon(qp, wp, op, k, n);
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        gemv_i32_i64_wasm(qp, wp, op, k, n);
+        #[cfg(not(any(
+            target_arch = "aarch64",
+            all(target_arch = "wasm32", target_feature = "simd128")
+        )))]
+        {
+            #[cfg(target_arch = "x86_64")]
+            if x86_has_avx2() {
+                gemv_i32_i64_avx2(qp, wp, op, k, n);
+                return true;
+            }
+            gemv_i32_i64_scalar(qp, wp, op, k, n, 0);
+        }
+    }
+    true
+}
+
 /// Output columns per block on the `m > 1` output-major GEMV path.
 ///
 /// A block's weight slab is `cols · k` bytes and is re-read by every one of the
@@ -7756,6 +7975,103 @@ mod tests {
         let mut got = vec![7i32; 3];
         gemv_i8_i32_omajor(&[], &[], &mut got, 0, 3);
         assert_eq!(got, vec![0i32; 3]);
+    }
+
+    #[test]
+    fn gemv_i32_i64_omajor_matches_integer_reference() {
+        // Every shape class of the vector bodies (8- and 4-wide steps, a k
+        // tail, k below one step) against one i128 dot per column. Operands
+        // span 22 bits either side of zero, as fixed-point weights at 2^20 and
+        // activations at 2^16 do.
+        for &(k, n) in &[
+            (1024usize, 9usize),
+            (3072, 5),
+            (129, 33),
+            (8, 3),
+            (7, 2),
+            (4, 1),
+            (3, 4),
+            (1, 9),
+        ] {
+            let q: Vec<i32> = (0..k)
+                .map(|i| ((i as i64 * 2_654_435_761 + 11) % (1 << 23) - (1 << 22)) as i32)
+                .collect();
+            let w: Vec<i32> = (0..k * n)
+                .map(|i| ((i as i64 * 40_503 + 7) % (1 << 23) - (1 << 22)) as i32)
+                .collect();
+            let mut got = vec![i64::MIN; n];
+            assert!(gemv_i32_i64_omajor(
+                &q,
+                &w,
+                gemv_i32_abs_max(&w),
+                &mut got,
+                k,
+                n
+            ));
+            for (j, &g) in got.iter().enumerate() {
+                let want: i128 = q
+                    .iter()
+                    .zip(&w[j * k..(j + 1) * k])
+                    .map(|(&a, &b)| a as i128 * b as i128)
+                    .sum();
+                assert_eq!(g as i128, want, "{k}x{n} column {j}");
+            }
+        }
+    }
+
+    #[test]
+    fn gemv_i32_i64_omajor_is_exact_at_its_bound_and_checked_past_it() {
+        // Two terms of (2^31 - 1)^2 are the most the bound admits: the vector
+        // path must give them exactly.
+        let m = i32::MAX;
+        let mut got = vec![0i64; 2];
+        assert!(gemv_i32_i64_fits(m as u64, m as u64, 2));
+        assert!(gemv_i32_i64_omajor(
+            &[m, m],
+            &[m, m, -m, -m],
+            m as u64,
+            &mut got,
+            2,
+            2
+        ));
+        assert_eq!(
+            got,
+            vec![2 * (m as i64) * (m as i64), -2 * (m as i64) * (m as i64)]
+        );
+        // Sixteen terms are past the bound: the checked path runs, and a sum
+        // that fits is still returned exactly while one that does not is refused.
+        assert!(!gemv_i32_i64_fits(m as u64, m as u64, 16));
+        let q = vec![m; 16];
+        let cancel: Vec<i32> = (0..16).map(|i| if i % 2 == 0 { m } else { -m }).collect();
+        let mut one = vec![7i64; 1];
+        assert!(gemv_i32_i64_omajor(&q, &cancel, m as u64, &mut one, 16, 1));
+        assert_eq!(one, vec![0]);
+        assert!(!gemv_i32_i64_omajor(
+            &q,
+            &vec![m; 16],
+            m as u64,
+            &mut one,
+            16,
+            1
+        ));
+        // i32::MIN is allowed on both sides.
+        let mut edge = vec![0i64; 1];
+        assert!(gemv_i32_i64_omajor(
+            &[i32::MIN],
+            &[i32::MIN],
+            1 << 31,
+            &mut edge,
+            1,
+            1
+        ));
+        assert_eq!(edge, vec![1i64 << 62]);
+    }
+
+    #[test]
+    fn gemv_i32_i64_omajor_empty_row_is_zero() {
+        let mut got = vec![7i64; 3];
+        assert!(gemv_i32_i64_omajor(&[], &[], 0, &mut got, 0, 3));
+        assert_eq!(got, vec![0i64; 3]);
     }
 
     #[test]

@@ -48,6 +48,9 @@ pub const hologram_compute::cpu::simd::EXP_F32_LO: f32
 pub const hologram_compute::cpu::simd::I4_VALUES: [i8; 16]
 pub const hologram_compute::cpu::simd::I8_DOT_K_MAX: usize
 pub fn hologram_compute::cpu::simd::exp_f32_det(f32) -> f32
+pub fn hologram_compute::cpu::simd::gemv_i32_abs_max(&[i32]) -> u64
+pub fn hologram_compute::cpu::simd::gemv_i32_i64_fits(u64, u64, usize) -> bool
+pub fn hologram_compute::cpu::simd::gemv_i32_i64_omajor(&[i32], &[i32], u64, &mut [i64], usize, usize) -> bool
 pub fn hologram_compute::cpu::simd::gemv_i8_i32_omajor(&[i8], &[i8], &mut [i32], usize, usize)
 pub fn hologram_compute::cpu::simd::matmul_e8cb_omajor(&[f32], &[u8], &[i8], &[f32], &mut [f32], usize, usize, usize)
 pub fn hologram_compute::cpu::simd::matmul_f32_blocked(&[f32], &[f32], &mut [f32], usize, usize, usize, &mut alloc::vec::Vec<f32>)
