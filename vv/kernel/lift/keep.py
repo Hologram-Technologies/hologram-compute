@@ -58,6 +58,14 @@ def kappa(*words, check=True):
     return done
 
 
+def masked(text):
+    """LexLean's words with anything that could quote a model taken out: every `backtick span`,
+    and any token over 40 characters. Only codes and plain words reach a branch or artifact."""
+    import re
+    text = re.sub(r"`[^`]*`", "`...`", str(text))
+    return re.sub(r"\S{41,}", "...", text)
+
+
 def link(cid):
     return {"/": cid}
 
@@ -171,6 +179,9 @@ def main(argv):
             # Whole numbers stay numbers; everything else is text (no floats in these blocks).
             value = {k: (row[k] if isinstance(row[k], int) and not isinstance(row[k], bool) else str(row[k]))
                      for k in FIELDS if row.get(k, "") not in ("", None)}
+            for k in ("checked", "differential", "defect"):
+                if k in value:
+                    value[k] = masked(value[k])
             value.update({"address": link(address), "code": link(code_key), "reuse": inputs, "lexlean": tag, "run": run})
             with tempfile.TemporaryDirectory() as work:
                 staged = os.path.join(work, "row.cbor")
@@ -211,6 +222,8 @@ def main(argv):
             value = {k: (found[k] if isinstance(found[k], int) and not isinstance(found[k], bool) else str(found[k]))
                      for k in ("symbol", "verdict", "why", "peak_mb", "seconds", "lexlean", "lexlean_bin_sha256")
                      if found.get(k, "") not in ("", None)}
+            if "verdict" in value:
+                value["verdict"] = masked(value["verdict"])
             value.update({"spec": REFUSED_SPEC, "model": link(found["model"]), "run": run})
             with tempfile.TemporaryDirectory() as work:
                 staged = os.path.join(work, "entry.cbor")

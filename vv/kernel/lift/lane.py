@@ -758,7 +758,7 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
                 if why and model_cid.get(ident) and os.environ.get("LANE_REFUSED_OUT"):
                     os.makedirs(os.environ["LANE_REFUSED_OUT"], exist_ok=True)
                     with open(os.path.join(os.environ["LANE_REFUSED_OUT"], model_cid[ident] + ".json"), "w", encoding="utf-8") as handle:
-                        json.dump({"model": model_cid[ident], "symbol": rows[ident].get("symbol", ident), "verdict": status[:300],
+                        json.dump({"model": model_cid[ident], "symbol": rows[ident].get("symbol", ident), "verdict": keep.masked(status)[:300],
                                    "why": why, "peak_mb": peak.one, "seconds": int(time.time() - began),
                                    "lexlean": os.environ.get("LEXLEAN_TAG", ""), "lexlean_bin_sha256": binary}, handle)
                 # What LexLean projected is kept beside the function; the project's own build is not.
