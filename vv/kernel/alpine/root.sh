@@ -83,7 +83,7 @@ docker run --rm -v "$out:/o" -e SNAP="${DEBIAN_SNAPSHOT:?DEBIAN_SNAPSHOT names t
   rm -f /etc/apt/sources.list.d/*
   echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$SNAP trixie main" > /etc/apt/sources.list
   apt-get -qq -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
-  DEBIAN_FRONTEND=noninteractive apt-get -qq -o Acquire::Retries=5 install -y --no-install-recommends e2fsprogs > /dev/null
+  DEBIAN_FRONTEND=noninteractive apt-get -qq -o Acquire::Retries=5 install -y --no-install-recommends e2fsprogs libarchive13t64 > /dev/null
   mke2fs -V 2>&1 | head -1
   SOURCE_DATE_EPOCH=1764806400 E2FSPROGS_FAKE_TIME=1764806400 mke2fs -q -F -t ext4 -L root -U "$UUID" \
     -E "hash_seed=$UUID" -d /o/tree.tar /o/disk.img'
