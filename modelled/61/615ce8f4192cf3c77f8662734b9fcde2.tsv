@@ -1,0 +1,1 @@
+615ce8f4192cf3c77f8662734b9fcde2	f7edbf8cb044b1256078104234d4faa5	acpi_fwnode_get_name_prefix	19	differs	4096	0	1	0	4095	0			return value: an address of constant data (the model's own address, not the kernel's)
