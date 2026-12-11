@@ -1,0 +1,1 @@
+a748a32786d40361a600dd635c92cdae	f17ca75bb79a5b101a5d5117b6cb7996	quirk_chelsio_extend_vpd	22	the original trapped under the harness: segv	4096	2315	0	0	0	0		calls=8 regions=1 kinds=argument0 width=2 stackless=1 width2=2	
