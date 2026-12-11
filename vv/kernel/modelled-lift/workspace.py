@@ -40,12 +40,16 @@ open KernelModelled.Lifted
 abbrev Memory := List (Prod UInt64 UInt8)
 abbrev Callee := UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → UInt64
 abbrev Callbacks := List (Prod UInt64 Callee)
+abbrev Import := Memory → UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → Option Ran
+abbrev Imports := List (Prod UInt64 Import)
 
 structure Entry where
   name : String
   pointers : List Nat
   returns : Nat
-  run : Memory → Callbacks → Nat → Array UInt64 → Option Ran
+  -- with call boundaries: each callee by symbol, its import id and its argument count
+  imports : List (String × UInt64 × Nat)
+  run : Memory → Callbacks → Imports → Nat → Array UInt64 → Option Ran
 
 """
 
@@ -77,8 +81,12 @@ def main():
         seen.add(record["symbol"])
         registers = "".join(f" (a[{at}]!)" for at in range(record["arguments"]))
         pointers = ", ".join(str(at) for at in record["pointers"])
+        import lift
+        boundaries = record.get("boundaries", [])
+        listed = ", ".join(f'("{symbol}", {lift.import_id(symbol)}, {count})' for symbol, count, _ in boundaries)
+        handing = "c i" if record.get("imports") else "c"
         rows.append(f'  {{ name := "{record["symbol"]}", pointers := [{pointers}], returns := {record["returns"]}, '
-                    f'run := fun m c f a => {record["name"]} m c f{registers} }}')
+                    f'imports := [{listed}], run := fun m c i f a => {record["name"]} m {handing} f{registers} }}')
     with open(os.path.join(out, "Table.lean"), "w", encoding="utf-8", newline=NL) as handle:
         handle.write(HEAD + "def entries : List Entry := [" + NL + ("," + NL).join(rows) + NL + "]" + NL)
     shutil.copyfile(os.path.join(HERE, "Driver.lean"), os.path.join(out, "Driver.lean"))

@@ -42,6 +42,52 @@ def windowsMatch (m : Memory) (windows : List (Nat × Array Nat)) : Bool :=
     (List.range after.size).all fun i =>
       LexLeanCollections.mapLookup m (base + i).toUInt64 == some after[i]!.toUInt8
 
+/-- One call the function made across a call boundary, as the direct step recorded it:
+`imp:S:kind:a0,..,a5:writes:ret`. kind is `real` (the original in the unit answered) or `stub`
+(a generated answer); writes are `w+offset=hex` (w the tested function's argument register
+whose window the bytes land in, offset in hex), comma-separated, empty, or `outside` (a write
+outside every window: the line makes no claim). -/
+structure ImpRec where
+  sym : String
+  args : Array Nat
+  writes : List (Nat × Nat × Array Nat)
+  ret : Nat
+  outside : Bool
+  stub : Bool
+
+def parseWrite (part : String) : Option (Nat × Nat × Array Nat) :=
+  match part.splitOn "=" with
+  | [place, hex] =>
+    match place.splitOn "+" with
+    | [w, o] => some (w.toNat!, hexNat o, bytesFrom hex)
+    | _ => none
+  | _ => none
+
+def parseImp (word : String) : Option ImpRec :=
+  match (String.mk (word.toList.drop 4)).splitOn ":" with
+  | [sym, kind, args, writes, ret] =>
+    let outside := writes == "outside"
+    let ws := if outside || writes == "" then [] else (writes.splitOn ",").filterMap parseWrite
+    some { sym := sym, args := ((args.splitOn ",").map hexNat).toArray, writes := ws,
+           ret := hexNat ret, outside := outside, stub := kind == "stub" }
+  | _ => none
+
+/-- The answer to an import: the recorded call of the same function with the same arguments
+(the first `count` registers), its writes laid on the memory, its value returned. A call the
+recording does not have is answered `trapped`, so the line is judged differ: the model made a
+call the kernel did not. Pure: two identical calls get one answer. -/
+def answerOf (recs : List ImpRec) (regs : Array Nat) (sym : String) (count : Nat) : Import :=
+  fun m a b c d e f =>
+    let args := #[a.toNat, b.toNat, c.toNat, d.toNat, e.toNat, f.toNat]
+    match recs.find? (fun r => r.sym == sym && (List.range count).all (fun k => r.args.getD k 0 == args[k]!)) with
+    | none => some Ran.trapped
+    | some r =>
+      let after := r.writes.foldl (fun acc (w, o, bs) => insertAll acc (regs.getD w 0 + o) bs) m
+      some (Ran.returned after r.ret.toUInt64)
+
+def bytesAt (m : Memory) (base : Nat) (want : Array Nat) : Bool :=
+  (List.range want.size).all fun k => LexLeanCollections.mapLookup m (base + k).toUInt64 == some want[k]!.toUInt8
+
 inductive Verdict | agree | differ | noClaim | trapped
   deriving BEq, Inhabited
 
@@ -55,7 +101,10 @@ def judge (entry : Entry) (line : String) : Verdict := Id.run do
   let ret := w[4]!
   let regs := ((w[6]!.splitOn ",").map hexNat).toArray
   let rest := w.toList.drop 7
-  let windowWords := rest.filter (fun s => !s.startsWith "call:")
+  let windowWords := rest.filter (fun s => !s.startsWith "call:" && !s.startsWith "imp:" && !s.startsWith "ret-bytes:")
+  let recs := (rest.filter (·.startsWith "imp:")).filterMap parseImp
+  if recs.any (·.outside) then return .noClaim
+  let retBytes := (rest.find? (·.startsWith "ret-bytes:")).map (fun s => bytesFrom (String.mk (s.toList.drop 10)))
   let callWord := rest.find? (·.startsWith "call:")
   if windowWords.length != entry.pointers.length then return .differ
   let mut before : Memory := []
@@ -85,7 +134,8 @@ def judge (entry : Entry) (line : String) : Verdict := Id.run do
   let keys := (targets.qsort (· < ·)).toList.eraseDups
   let callbacks : Callbacks := keys.map (fun v => (v.toUInt64, standIn))
   let args : Array UInt64 := (Array.range 6).map (fun i => (regs.getD i 0).toUInt64)
-  let answer := entry.run before callbacks fuel args
+  let imports : Imports := entry.imports.map (fun (sym, key, count) => (key, answerOf recs regs sym count))
+  let answer := entry.run before callbacks imports fuel args
   if ret == "trap:ill" then
     match answer with
     | none => return .noClaim
@@ -99,7 +149,10 @@ def judge (entry : Entry) (line : String) : Verdict := Id.run do
   | none => return .noClaim
   | some Ran.trapped => return .differ
   | some (Ran.returned m v) =>
-    let value := if entry.returns == 0 then true else v.toNat % 2 ^ entry.returns == hexNat ret % 2 ^ entry.returns
+    -- a returned pointer into the unit's constant data is compared by the bytes it points to
+    let value := match retBytes with
+      | some want => bytesAt m v.toNat want
+      | none => if entry.returns == 0 then true else v.toNat % 2 ^ entry.returns == hexNat ret % 2 ^ entry.returns
     return sameBool (value && windowsMatch m afterWindows)
 
 def main (args : List String) : IO UInt32 := do
@@ -113,6 +166,8 @@ def main (args : List String) : IO UInt32 := do
     let verdicts := lines.map (judge entry)
     let count (v : Verdict) := (verdicts.filter (· == v)).size
     IO.println s!"{name}: calls {lines.size} agree {count .agree} differ {count .differ} no-claim {count .noClaim} trapped {count .trapped}"
+    let stubbed := (lines.filter (fun l => (l.splitOn ":stub:").length > 1)).length
+    if stubbed > 0 then IO.println s!"  calls with a stub answer: {stubbed}"
     match (List.range lines.size).find? (fun i => verdicts[i]! == .differ) with
     | some i => IO.println s!"  first differing call: line {i + 1}"
     | none => pure ()

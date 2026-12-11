@@ -37,6 +37,7 @@ WORDS = "modelled, agrees with the kernel's compiled function on generated input
 
 
 FIRST_DIFFER = {}  # mark -> the line of its first differing call, from the last run_bundle
+STUBBED = {}  # mark -> how many of its calls had an import answered by a stub
 MODEL_SECONDS = int(os.environ.get("MODEL_SECONDS", "120"))
 
 
@@ -1074,6 +1075,8 @@ def run_bundle(work, name, records, entries):
             found = re.search(r"calls (\d+) agree (\d+) differ (\d+) no-claim (\d+) trapped (\d+)", done.stdout)
             first = re.search(r"first differing call: line (\d+)", done.stdout)
             FIRST_DIFFER[mark] = int(first.group(1)) if first else None
+            stubbed = re.search(r"calls with a stub answer: (\d+)", done.stdout)
+            STUBBED[mark] = int(stubbed.group(1)) if stubbed else 0
             counts[mark] = tuple(int(part) for part in found.groups()) if found else None
     shutil.rmtree(folder, ignore_errors=True)
     return code == 0, counts
@@ -1279,7 +1282,7 @@ def tested():
     if current:
         bundles.append(current)
     true_counts, caught, planted_any, prints = {}, {}, {}, {}
-    firsts, why_differs = {}, {}
+    firsts, why_differs, stubbed_of = {}, {}, {}
 
     def row_of(mark):
         counts = true_counts.get(mark)
@@ -1305,6 +1308,9 @@ def tested():
                 verdict = "modelled, no constant to plant"
             else:
                 verdict = "agrees, defect not caught"
+            if by_mark[mark].get("boundaries") and verdict.startswith("modelled"):
+                # across call boundaries the claim is never more than this (agreed with Kernel units)
+                verdict += ", with calls answered as recorded" if stubbed_of.get(mark) else ", with calls to the original kernel"
             cells = [str(part_) for part_ in counts] + [str(caught.get(mark, 0)), ""]
         # the twelfth cell is why it was not run; the thirteenth, where its accesses land (footprint.py)
         # the fourteenth, for a function that differs, what differs on its first differing call
@@ -1364,6 +1370,8 @@ def tested():
         if ok or len(bundle) == 1:
             for mark in bundle:
                 firsts[mark] = FIRST_DIFFER.get(mark)
+        for mark in bundle:
+            stubbed_of[mark] = STUBBED.get(mark, 0)
         # what differs, on each differing function's first differing call (diagnose.py)
         for mark in bundle:
             counts = true_counts.get(mark)

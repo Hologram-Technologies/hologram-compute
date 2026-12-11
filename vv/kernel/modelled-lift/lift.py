@@ -1851,6 +1851,7 @@ class Function:
             "calls": sorted(set(self.calls)),
             # with call boundaries: each callee reached by an import, [symbol, arguments, variadic]
             "boundaries": sorted([symbol, count, variadic] for symbol, count, variadic in self.boundaries),
+            "imports": BOUNDARY,
             "defect": self.planted,
             "text": NL.join(definitions),
         }
