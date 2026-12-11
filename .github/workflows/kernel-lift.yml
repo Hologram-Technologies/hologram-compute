@@ -22,6 +22,12 @@ on:
       bundle:
         description: "tested: functions a LexLean project."
         default: "8"
+      lexlean_rev:
+        description: "tested: an unreleased LexLean by exact commit SHA (40 hex), built once and cached; empty is the release. Test only: no rows, no certified files."
+        default: ""
+      project_cache:
+        description: "tested: keep and reuse LexLean projects by κ (on), or build every project (off, for timing LexLean itself)."
+        default: "on"
       verify_width:
         description: "tested: LEXLEAN_VERIFY_WIDTH, LexLean's module verification width (its default is 1)."
         default: "1"
@@ -93,9 +99,12 @@ jobs:
     # On the plain host of the runner the oracle's build goes to: it needs only sh, git and
     # python3, so it costs seconds and installs nothing from Debian. The κ store's part runs where
     # the host has a C compiler; Rust is installed once into the host user's home.
-    # Where this run's long jobs go: GitHub's runners for the parts' matrices (and for the input
-    # word steps-github), the owner's machine otherwise.
-    runs-on: ${{ (inputs.batches == 'steps-github' || contains(inputs.batches, 'files') || contains(inputs.batches, 'tested')) && 'ubuntu-24.04' || vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    # Where it runs: GitHub's runners for the parts' matrices (and for the input word
+    # steps-github); otherwise the owner's runner (KERNEL_LOCAL_RUNNER) unless KERNEL_PLACE says hosted; unset keeps
+    # today's placement, so no variable has to be set first.
+    # The certifying parts, and the build of B they read through GitHub's cache, stay on GitHub's
+    # runners whatever KERNEL_PLACE says: forty at once, and projects up to 14.5 GB.
+    runs-on: ${{ (inputs.batches == 'steps-github' || contains(inputs.batches, 'files') || contains(inputs.batches, 'tested')) && 'ubuntu-24.04' || (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -338,7 +347,7 @@ jobs:
     if: ${{ needs.queue.outputs.batches != '[]' }}
     runs-on: ubuntu-24.04
     container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
-    timeout-minutes: 240
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -418,7 +427,7 @@ jobs:
     needs: [base, queue, lift]
     if: ${{ needs.queue.outputs.batches != '[]' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
@@ -672,9 +681,13 @@ jobs:
           python3 repo/vv/kernel/lift/keep.py reuse repo/vv/kernel/lift > tested/rows/reuse.json
           if git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" store; then
             python3 repo/vv/kernel/lift/keep.py load store "$code" "$LEXLEAN_TAG" tested/rows
+            # Models refused on this exact LexLean binary, or past a ceiling: not built again.
+            python3 repo/vv/kernel/lift/keep.py refused-load store "$LEXLEAN_BIN_SHA256" tested/refused-known.json
+            echo "LANE_REFUSED=$PWD/tested/refused-known.json" >> "$GITHUB_ENV"
           else
             echo "no results branch yet"
           fi
+          echo "LANE_REFUSED_OUT=$PWD/tested/rows/refused" >> "$GITHUB_ENV"
       - name: Lift, LexLean in bundles, side by side
         env:
           BUNDLE: ${{ inputs.bundle }}
@@ -750,7 +763,9 @@ jobs:
           git fetch -q --depth 1 origin results/kernel-rows
           git checkout -q -B kernel-rows FETCH_HEAD
           python3 /tmp/keep.py save . "$code" "$LEXLEAN_TAG" ../rows "${{ github.run_id }}"
+          python3 /tmp/keep.py refused-save . ../rows/refused "${{ github.run_id }}"
           git add lane
+          [ -d refused ] && git add refused
           if git diff --cached --quiet; then echo "nothing new"; exit 0; fi
           git commit -q -m "lane: rows of run ${{ github.run_id }}"
           # One file a row: another job's rows never touch these, so a rebase always applies.
@@ -931,7 +946,7 @@ jobs:
         shard: ${{ fromJSON(needs.queue.outputs.shards) }}
     runs-on: ubuntu-24.04
     container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
-    timeout-minutes: 240
+    timeout-minutes: 350
     env:
       LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
       CONFIGURATION_COMMIT: f68f0578c718219e5c9c0343522971813859368a
@@ -979,6 +994,56 @@ jobs:
           sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # An unreleased LexLean, asked for by exact commit SHA (never a branch name), built once per
+      # SHA and kept in GitHub's cache by it: the method of UOR-Foundation/compression's
+      # scripts/lexlean-pin.mjs (cargo install --locked --git ... --rev SHA). Its results are a test
+      # only: they carry the SHA, write no rows and keep no certified files.
+      - uses: actions/cache/restore@v4
+        if: inputs.lexlean_rev != ''
+        id: pin
+        with:
+          path: /tmp/lexlean-pin
+          key: lexlean-pin-${{ inputs.lexlean_rev }}-${{ env.RUST_VERSION }}
+      - name: The pinned LexLean, by SHA
+        if: inputs.lexlean_rev != ''
+        env:
+          REV: ${{ inputs.lexlean_rev }}
+        run: |
+          set -eu
+          case "$REV" in *[!0-9a-f]*|"") echo "lexlean_rev must be a 40-hex commit SHA"; exit 1 ;; esac
+          [ ${#REV} -eq 40 ] || { echo "lexlean_rev must be a 40-hex commit SHA"; exit 1; }
+          if [ ! -x /tmp/lexlean-pin/bin/lexlean ]; then
+            start=$(date +%s)
+            CC=clang CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang "$HOME/.cargo/bin/cargo" install -q --locked --git https://github.com/UOR-Foundation/LexLean --rev "$REV" --root /tmp/lexlean-pin --target-dir /tmp/lexlean-pin-build lexlean
+            rm -rf /tmp/lexlean-pin-build
+            echo "built LexLean $REV in $(( $(date +%s) - start )) s"
+          fi
+          install -m 755 /tmp/lexlean-pin/bin/lexlean /usr/local/bin/lexlean
+          echo "LEXLEAN_TAG=rev-$REV" >> "$GITHUB_ENV"
+          echo "LEXLEAN_BIN_SHA256=$(sha256sum /tmp/lexlean-pin/bin/lexlean | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "LANE_COMPILER_LABEL=verified by LexLean at $REV, unreleased" >> "$GITHUB_ENV"
+          lexlean --version || true
+      - uses: actions/cache/save@v4
+        if: inputs.lexlean_rev != '' && steps.pin.outputs.cache-hit != 'true'
+        with:
+          path: /tmp/lexlean-pin
+          key: lexlean-pin-${{ inputs.lexlean_rev }}-${{ env.RUST_VERSION }}
+      # LexLean's own process store (LEXLEAN_VERIFY_STORE), for a compiler that has one: on a
+      # hosted runner GitHub's cache, by the compiler's SHA and the part. LexLean checks every
+      # restored file's digest itself; a miss means the process runs.
+      - uses: actions/cache/restore@v4
+        if: inputs.lexlean_rev != ''
+        with:
+          path: /tmp/lexlean-verify-store
+          key: lexlean-verify-store-${{ inputs.lexlean_rev }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            lexlean-verify-store-${{ inputs.lexlean_rev }}-${{ matrix.shard }}-
+      - name: LexLean's process store
+        if: inputs.lexlean_rev != ''
+        run: |
+          mkdir -p /tmp/lexlean-verify-store
+          echo "LEXLEAN_VERIFY_STORE=/tmp/lexlean-verify-store" >> "$GITHUB_ENV"
+          echo "LexLean's process store: $(du -sh /tmp/lexlean-verify-store | cut -f1) restored"
       # A κ store in this job only, for the certified files; it goes to GitHub's cache at the end.
       - name: The κ store of this job
         run: |
@@ -1029,7 +1094,7 @@ jobs:
             kernel-lexlean-projects-w${{ inputs.verify_width }}-${{ matrix.shard }}-
       - name: The listed files, lifted, checked and run beside their originals
         env:
-          LANE_PROJECT_ROOTS: /tmp/kernel-lexlean-projects
+          LANE_PROJECT_ROOTS: ${{ inputs.project_cache == 'off' && 'none' || '/tmp/kernel-lexlean-projects' }}
           # Kept apart by width in the cache's name, so a measurement never takes another width's project.
           LEXLEAN_VERIFY_WIDTH: ${{ inputs.verify_width }}
           LANE_BUNDLES_AT_ONCE: ${{ inputs.at_once }}
@@ -1037,11 +1102,13 @@ jobs:
           ASKED: ${{ inputs.batches }}
           LIMIT: ${{ inputs.limit }}
           LANE_ONLY: ${{ inputs.only }}
-          LIFT_SECONDS: "9900"
+          LIFT_SECONDS: "18000"
         run: |
           set -eu
-          mkdir -p "$LANE_PROJECT_ROOTS"
-          echo "LexLean projects kept: $(du -sh "$LANE_PROJECT_ROOTS" | cut -f1), $(ls "$LANE_PROJECT_ROOTS/memo" 2>/dev/null | wc -l) memos"
+          if [ "$LANE_PROJECT_ROOTS" = none ]; then echo "LexLean projects: not kept or reused in this run"; else
+            mkdir -p "$LANE_PROJECT_ROOTS"
+            echo "LexLean projects kept: $(du -sh "$LANE_PROJECT_ROOTS" | cut -f1), $(ls "$LANE_PROJECT_ROOTS/memo" 2>/dev/null | wc -l) memos"
+          fi
           cat repo/vv/kernel/lift/files-b.txt repo/vv/kernel/lift/files-b2.txt > lift-files.txt
           export LIFT_FILES="$PWD/lift-files.txt"
           # Units' intermediate code stays out of this job's store: only certified files leave it.
@@ -1055,7 +1122,10 @@ jobs:
           # Rows settled by any earlier run of this code and release: those bodies are not run again.
           if git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" store; then
             python3 repo/vv/kernel/lift/keep.py load store "$LANE_CODE" "$LEXLEAN_TAG" tested/rows
+            python3 repo/vv/kernel/lift/keep.py refused-load store "$LEXLEAN_BIN_SHA256" tested/refused-known.json
+            export LANE_REFUSED="$PWD/tested/refused-known.json"
           fi
+          export LANE_REFUSED_OUT="$PWD/tested/rows/refused"
           case " $ASKED " in *" outline "*)
             # The build in outline (what its functions call; which files the lifter takes whole),
             # and the next batch chosen from it: about 2,000 functions, the first batch left out.
@@ -1071,16 +1141,22 @@ jobs:
           cut -f2,3,5,6,7,8,17 tested/tested.tsv | head -3000
           grep -v "lifted" tested/survey.tsv | cut -f2,3,5,6 | head -1500
           date +%s > /tmp/t-save
-          echo "LexLean projects kept now: $(du -sh "$LANE_PROJECT_ROOTS" | cut -f1)"
+          [ "$LANE_PROJECT_ROOTS" = none ] || echo "LexLean projects kept now: $(du -sh "$LANE_PROJECT_ROOTS" | cut -f1)"
+          [ -z "${LEXLEAN_VERIFY_STORE:-}" ] || echo "LexLean's process store now: $(du -sh "$LEXLEAN_VERIFY_STORE" | cut -f1)"
           exit "$status"
       - uses: actions/cache/save@v4
-        if: always()
+        if: always() && inputs.lexlean_rev != ''
+        with:
+          path: /tmp/lexlean-verify-store
+          key: lexlean-verify-store-${{ inputs.lexlean_rev }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/cache/save@v4
+        if: always() && inputs.project_cache != 'off'
         with:
           path: /tmp/kernel-lexlean-projects
           key: kernel-lexlean-projects-w${{ inputs.verify_width }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
       # Verdicts for the results branch: names, addresses and verdicts only (one day).
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && inputs.lexlean_rev == ''
         with:
           name: rows-files-${{ matrix.shard }}
           path: tested/rows
@@ -1090,7 +1166,8 @@ jobs:
       # memo/, as the kappa example writes them) at the fixed path /tmp/kernel-certified; the job
       # "certified" merges the parts into one. The cache stays inside GitHub.
       - name: This part's certified files, in the store's layout
-        if: always()
+        # An unreleased compiler's results keep no certified files: nothing built with it ships.
+        if: always() && inputs.lexlean_rev == ''
         run: |
           mkdir -p /tmp/kernel-certified
           for sub in blobs memo; do
@@ -1098,7 +1175,7 @@ jobs:
           done
           echo "files: $(find /tmp/kernel-certified -type f | wc -l)"
       - uses: actions/cache/save@v4
-        if: always()
+        if: always() && inputs.lexlean_rev == ''
         with:
           path: /tmp/kernel-certified
           key: kernel-certified-part-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
@@ -1238,7 +1315,7 @@ jobs:
     needs: [base, queue]
     if: ${{ needs.queue.outputs.record == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 340
+    timeout-minutes: 350
     env:
       LIMIT: ${{ inputs.limit }}
     steps:
@@ -1362,7 +1439,7 @@ jobs:
     needs: queue
     if: ${{ needs.queue.outputs.measure == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v6
       - name: The released LexLean, by name

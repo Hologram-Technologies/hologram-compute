@@ -19,6 +19,15 @@ commits that wrote them; this form never reads them (their code keys can never m
     keep.py load STORE CODE TAG ROWSDIR        rows of this code and release into ROWSDIR/<address>.json
     keep.py save STORE CODE TAG ROWSDIR RUN    settled rows in ROWSDIR written to the store; a row there stays
                                                (ROWSDIR/reuse.json must be the code key's inputs)
+    keep.py refused-load STORE BINSHA OUT      the refused-models register for this LexLean binary, as
+                                               {model CID: entry} in OUT
+    keep.py refused-save STORE DIR RUN         new register entries in DIR (one JSON each) written to the store
+
+The refused-models register, beside the rows at `refused/<cid[7:9]>/<cid>.cbor`, shared by both
+lanes: one block a model that LexLean refused, or that passed a time or memory ceiling, on one
+exact LexLean binary (spec hologram/kernel-refused/1: the model's raw CID, the binary's sha256,
+the verdict, why, its peak and seconds, the run). Such a model is not built again on that
+binary; a new binary retries it. Hashes, verdicts and run ids only.
 """
 import json
 import os
@@ -28,6 +37,8 @@ import sys
 import tempfile
 
 LANE = "lane"
+REFUSED = "refused"
+REFUSED_SPEC = "hologram/kernel-refused/1"
 FIELDS = ["symbol", "source", "checked", "differential", "defect", "projected_lines", "unsafe_projected",
           "entry_lines", "unsafe_entry", "raw_pointers", "seconds", "inputs", "defect_in", "defect_kind"]
 COUNTS = ("projected_lines", "unsafe_projected", "entry_lines", "unsafe_entry", "raw_pointers")
@@ -45,6 +56,14 @@ def kappa(*words, check=True):
     if check and done.returncode != 0:
         sys.exit("keep.py: kappa %s: %s" % (words[0], done.stderr.strip()))
     return done
+
+
+def masked(text):
+    """LexLean's words with anything that could quote a model taken out: every `backtick span`,
+    and any token over 40 characters. Only codes and plain words reach a branch or artifact."""
+    import re
+    text = re.sub(r"`[^`]*`", "`...`", str(text))
+    return re.sub(r"\S{41,}", "...", text)
 
 
 def link(cid):
@@ -160,6 +179,9 @@ def main(argv):
             # Whole numbers stay numbers; everything else is text (no floats in these blocks).
             value = {k: (row[k] if isinstance(row[k], int) and not isinstance(row[k], bool) else str(row[k]))
                      for k in FIELDS if row.get(k, "") not in ("", None)}
+            for k in ("checked", "differential", "defect"):
+                if k in value:
+                    value[k] = masked(value[k])
             value.update({"address": link(address), "code": link(code_key), "reuse": inputs, "lexlean": tag, "run": run})
             with tempfile.TemporaryDirectory() as work:
                 staged = os.path.join(work, "row.cbor")
@@ -170,6 +192,49 @@ def main(argv):
             have.add((code_key, address))
             written += 1
         print("rows written: %d" % written)
+        return 0
+    if what == "refused-load":
+        store, binary, out = argv[2:5]
+        known = {}
+        for where, _, names in os.walk(os.path.join(store, REFUSED)):
+            for name in sorted(names):
+                if not name.endswith(".cbor"):
+                    continue
+                done = kappa("to-json", os.path.join(where, name), name[:-5], check=False)
+                if done.returncode != 0:
+                    print("refused: %s: %s" % (name, done.stderr.strip()), file=sys.stderr)
+                    continue
+                entry = json.loads(done.stdout)
+                if entry.get("spec") == REFUSED_SPEC and entry.get("lexlean_bin_sha256") == binary:
+                    known[entry["model"]["/"]] = entry
+        with open(out, "w", encoding="utf-8") as handle:
+            json.dump(known, handle, sort_keys=True)
+        print("refused-models register: %d for LexLean binary %s" % (len(known), binary[:12]))
+        return 0
+    if what == "refused-save":
+        store, entries, run = argv[2:5]
+        written = 0
+        for entry in sorted(os.listdir(entries)) if os.path.isdir(entries) else []:
+            if not entry.endswith(".json"):
+                continue
+            with open(os.path.join(entries, entry), encoding="utf-8") as handle:
+                found = json.load(handle)
+            value = {k: (found[k] if isinstance(found[k], int) and not isinstance(found[k], bool) else str(found[k]))
+                     for k in ("symbol", "verdict", "why", "peak_mb", "seconds", "lexlean", "lexlean_bin_sha256")
+                     if found.get(k, "") not in ("", None)}
+            if "verdict" in value:
+                value["verdict"] = masked(value["verdict"])
+            value.update({"spec": REFUSED_SPEC, "model": link(found["model"]), "run": run})
+            with tempfile.TemporaryDirectory() as work:
+                staged = os.path.join(work, "entry.cbor")
+                cid = block(value, staged)
+                path = os.path.join(store, REFUSED, cid[7:9], cid + ".cbor")
+                if os.path.exists(path):
+                    continue
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                shutil.move(staged, path)
+            written += 1
+        print("refused-models register: %d written" % written)
         return 0
     print(__doc__)
     return 2

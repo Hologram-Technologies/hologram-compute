@@ -651,6 +651,24 @@ class Peak:
         self.thread.join()
 
 
+# A project whose recorded peak passed this runs alone in its job, never beside another (two such
+# do not fit one 16 GB hosted runner). Peaks are remembered by the model's hash, in the project
+# store's folder, so a later run knows before it starts.
+HEAVY_MB = int(os.environ.get("LANE_HEAVY_MB") or 7000)
+HEAVY = []  # (project, peak MB, functions), for the report
+
+
+def peaks_file():
+    roots = [root for root in os.environ.get("LANE_PROJECT_ROOTS", "").split(":") if root and os.path.isdir(root)]
+    return os.path.join(roots[0], "peaks.json") if roots else None
+
+
+def model_hash(folder):
+    import hashlib
+    with open(os.path.join(folder, "parts.json"), "rb") as handle:
+        return hashlib.sha256(handle.read()).hexdigest()
+
+
 PROJECTS = {"restored": 0, "refused on restore": 0, "kept": 0, "built": 0}
 
 
@@ -664,8 +682,53 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
     out = os.path.abspath(out)
     libraries, changed, lock = {}, {}, threading.Lock()
 
+    # The refused-models register (keep.py; LANE_REFUSED, this binary's entries): a model LexLean
+    # refused, or that passed a ceiling, on this exact binary is not built again.
+    register, binary = {}, os.environ.get("LEXLEAN_BIN_SHA256", "")
+    if os.environ.get("LANE_REFUSED") and os.path.isfile(os.environ["LANE_REFUSED"]) and os.environ.get("KAPPA_BIN"):
+        import keep
+        with open(os.environ["LANE_REFUSED"], encoding="utf-8") as handle:
+            register = json.load(handle)
+        model_cid = {ident: keep.kappa("of", os.path.join(out, ident, "parts.json")).stdout.strip() for ident in lifted}
+        skipped = [ident for ident in lifted if model_cid[ident] in register]
+        for ident in skipped:
+            entry = register[model_cid[ident]]
+            rows[ident]["checked"] = "%s LexLean %s in run %s, not retried (%s%s)" % (
+                "stopped at a ceiling on" if entry.get("why") == "ceiling" else "refused by",
+                binary[:12], entry.get("run", "-"), entry.get("verdict", "")[:80],
+                ", peak %s MB" % entry["peak_mb"] if entry.get("peak_mb") else "")
+            print("not built: %s: %s" % (rows[ident].get("symbol", ident), rows[ident]["checked"]), flush=True)
+        lifted = [ident for ident in lifted if ident not in skipped]
+    else:
+        model_cid = {}
+
+    import threading as _threading
+    known = {}
+    if peaks_file() and os.path.isfile(peaks_file()):
+        with open(peaks_file(), encoding="utf-8") as handle:
+            known = json.load(handle)
+    # Free slots, taken all at once under one condition: a heavy project waits until every slot is
+    # free and takes them together, so two heavy projects never each hold one and wait forever.
+    width = max(1, at_once)
+    free = [width]
+    turn = _threading.Condition()
+
     def project(start):
         group = lifted[start:start + size]
+        # Heavy by record: takes every slot, so it runs alone.
+        heavy = any(known.get(model_hash(os.path.join(out, ident)), 0) > HEAVY_MB for ident in group)
+        taken = width if heavy else 1
+        with turn:
+            turn.wait_for(lambda: free[0] >= taken)
+            free[0] -= taken
+        try:
+            run_project(start, group)
+        finally:
+            with turn:
+                free[0] += taken
+                turn.notify_all()
+
+    def run_project(start, group):
         members, log = [], []
         for ident in group:
             with open(os.path.join(out, ident, "parts.json"), encoding="utf-8") as handle:
@@ -689,6 +752,15 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
                 at = lifted.index(ident)
                 status, library = got.get("lifted_f%d" % at, ("no answer", None))
                 rows[ident]["checked"] = status
+                # Into the register: LexLean's own refusal, or a step stopped at a ceiling.
+                why = "refused" if re.match(r"LL\w+:", status) else \
+                    "ceiling" if ("timed out after" in status or "Killed" in status) else None
+                if why and model_cid.get(ident) and os.environ.get("LANE_REFUSED_OUT"):
+                    os.makedirs(os.environ["LANE_REFUSED_OUT"], exist_ok=True)
+                    with open(os.path.join(os.environ["LANE_REFUSED_OUT"], model_cid[ident] + ".json"), "w", encoding="utf-8") as handle:
+                        json.dump({"model": model_cid[ident], "symbol": rows[ident].get("symbol", ident), "verdict": keep.masked(status)[:300],
+                                   "why": why, "peak_mb": peak.one, "seconds": int(time.time() - began),
+                                   "lexlean": os.environ.get("LEXLEAN_TAG", ""), "lexlean_bin_sha256": binary}, handle)
                 # What LexLean projected is kept beside the function; the project's own build is not.
                 if library:
                     libraries[ident] = shutil.copy(library, os.path.join(out, ident, "projected.rs"))
@@ -729,12 +801,23 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
         # This project's own peak, with its functions' names, so the ones that need most are known.
         for ident in group:
             rows[ident]["project_peak_mb"] = peak.one
+        with lock:
+            if peak.one:
+                for ident in group:
+                    # A function's recorded peak: the largest of any project it was in.
+                    digest = model_hash(os.path.join(out, ident))
+                    known[digest] = max(known.get(digest, 0), peak.one)
+            if peak.one > HEAVY_MB:
+                HEAVY.append(("bundle-%d" % (start // size), peak.one, [rows[i].get("symbol", i) for i in group]))
         print("bundle %d: %d functions, %d projected, %s, %d s; memory: one process at most %d MB, all of the project's at once %d MB; %s"
               % (start // size, len(group), sum(1 for i in group if i in libraries), sorted({rows[i]["checked"] for i in group}),
                  time.time() - began, peak.one, peak.all, " ".join(rows[i].get("symbol", i) for i in group)), flush=True)
 
     with concurrent.futures.ThreadPoolExecutor(max(1, at_once)) as pool:
         list(pool.map(project, range(0, len(lifted), size)))
+    if peaks_file():
+        with open(peaks_file(), "w", encoding="utf-8") as handle:
+            json.dump(known, handle, sort_keys=True)
 
     def beside(ident):
         row, folder, log = rows[ident], os.path.join(out, ident), []
@@ -744,6 +827,10 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
             with open(library, encoding="utf-8") as handle:
                 rust = handle.read()
             row["projected_lines"] = len(rust.splitlines())
+            # The projected Rust's bytes by hash only (never the text), to compare two compilers.
+            import hashlib
+            with open(library, "rb") as handle:
+                print("projected Rust: %s sha256 %s" % (row.get("symbol", ident), hashlib.sha256(handle.read()).hexdigest()), flush=True)
             row["unsafe_projected"] = rust.count("unsafe") - rust.count("unsafe_code")
             with open(os.path.join(folder, "boundary.rs"), encoding="utf-8") as handle:
                 entry = [line for line in handle.read().splitlines() if not line.lstrip().startswith("//")]
