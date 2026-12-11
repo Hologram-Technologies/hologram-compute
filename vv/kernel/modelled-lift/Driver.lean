@@ -8,6 +8,8 @@ One driver for every lifted function: `Table.lean`, written beside the lifted mo
 each function which arguments are pointers, how wide the value it returns is, and how to call
 its definition on six registers.
 
+A `read:PAGE` word is a page the original read outside every window, made by `pageBytes` from
+the page and the line's number (from 0) and laid at the page's own address before the call.
 `trap:unread` and `trap:unwritten` (with a `fault:r:ADDRESS` or `fault:w:ADDRESS` word) mean the
 original faulted outside every window: no claim.
 
@@ -101,7 +103,24 @@ def sameBool (b : Bool) : Verdict := if b then .agree else .differ
 
 def fuel : Nat := 1000000
 
-def judge (entry : Entry) (line : String) : Verdict := Id.run do
+/-- Kernel units' page generator (direct.py, lane/lift 47b5feac): a page the original read
+outside every window, mapped read-only at its address P for call number C of the file. -/
+def splitmix (x : UInt64) : UInt64 :=
+  let z := x + 0x9E3779B97F4A7C15
+  let z := (z ^^^ (z >>> 30)) * 0xBF58476D1CE4E5B9
+  let z := (z ^^^ (z >>> 27)) * 0x94D049BB133111EB
+  z ^^^ (z >>> 31)
+
+def pageBytes (page case : UInt64) : Array Nat := Id.run do
+  let salt := splitmix case
+  let mut out : Array Nat := #[]
+  for i in [0:512] do
+    let word := splitmix (page + 8 * i.toUInt64) ^^^ salt
+    for k in [0:8] do
+      out := out.push ((word >>> (8 * k).toUInt64) &&& 0xFF).toNat
+  return out
+
+def judge (entry : Entry) (case : Nat) (line : String) : Verdict := Id.run do
   let w := ((line.splitOn " ").filter (· ≠ "")).toArray
   if w.size < 7 then return .differ
   let ret := w[4]!
@@ -114,6 +133,10 @@ def judge (entry : Entry) (line : String) : Verdict := Id.run do
   let callWord := rest.find? (·.startsWith "call:")
   if windowWords.length != entry.pointers.length then return .differ
   let mut before : Memory := []
+  -- pages the original read outside its windows (read:PAGE), laid first; windows go on top
+  for word in rest.filter (·.startsWith "read:") do
+    let page := hexNat (String.mk (word.toList.drop 5))
+    before := insertAll before page (pageBytes page.toUInt64 case.toUInt64)
   let mut afterWindows : List (Nat × Array Nat) := []
   let mut targets : Array Nat := #[]
   for (p, word) in entry.pointers.zip windowWords do
@@ -172,7 +195,7 @@ def main (args : List String) : IO UInt32 := do
     return 2
   | some entry =>
     let lines := (← IO.FS.lines (args.getD 1 "")).filter (· ≠ "")
-    let verdicts := lines.map (judge entry)
+    let verdicts := (Array.range lines.size).map (fun i => judge entry i lines[i]!)
     let count (v : Verdict) := (verdicts.filter (· == v)).size
     IO.println s!"{name}: calls {lines.size} agree {count .agree} differ {count .differ} no-claim {count .noClaim} trapped {count .trapped} harness-segv {count .harness}"
     let stubbed := (lines.filter (fun l => (l.splitOn ":stub:").length > 1)).size

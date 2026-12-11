@@ -38,7 +38,23 @@ NL = chr(10)
 FUEL = 1000000
 
 
-def classify(texts, record, line):
+MASK = (1 << 64) - 1
+
+
+def splitmix(x):
+    z = (x + 0x9E3779B97F4A7C15) & MASK
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & MASK
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & MASK
+    return z ^ (z >> 31)
+
+
+def page_bytes(page, case):
+    """Kernel units' generator (direct.py, lane/lift 47b5feac), as Driver.lean has it."""
+    salt = splitmix(case)
+    return b"".join(((splitmix((page + 8 * i) & MASK) ^ salt)).to_bytes(8, "little") for i in range(512))
+
+
+def classify(texts, record, line, case=0):
     words = [word for word in line.split(" ") if word]
     if len(words) < 7:
         return "the recording"
@@ -50,6 +66,11 @@ def classify(texts, record, line):
     if len(windows) != len(record["pointers"]):
         return "the recording"
     memory, after = {}, []
+    for word in rest:
+        if word.startswith("read:"):
+            page = int(word[5:], 16)
+            for at, byte in enumerate(page_bytes(page, case)):
+                memory[page + at] = byte
     for spot, word in zip(record["pointers"], windows):
         parts = word.split(">")
         if len(parts) != 2:
@@ -125,7 +146,7 @@ def diagnose(texts, record, calls_path, number):
     if not 1 <= number <= len(lines):
         return "not diagnosed: no such call"
     try:
-        return classify(texts, record, lines[number - 1])
+        return classify(texts, record, lines[number - 1], number - 1)
     except RecursionError:
         return "not diagnosed: too deep for the evaluator"
     except Exception as problem:  # said, never hidden
