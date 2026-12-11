@@ -63,6 +63,10 @@ printf 'localhost\n' | sudo tee "$work/root/etc/hostname" > /dev/null
 printf '127.0.0.1\tlocalhost\n' | sudo tee "$work/root/etc/hosts" > /dev/null
 sudo sh -c ": > '$work/root/etc/resolv.conf'"
 
+# apk's log holds the hour of the install: kept, empty, so two builds of one package set agree.
+sudo sh -c ": > '$work/root/var/log/apk.log'"
+# The top folder is the root's, not the runner's user.
+sudo chown 0:0 "$work/root"
 # One time on every file (the build's own edits would otherwise carry the hour they were made).
 sudo find "$work/root" -exec touch -h -d @1764806400 {} +
 sudo tar --sort=name --mtime=@1764806400 --numeric-owner --format=gnu -C "$work/root" -cf "$work/tree.tar" .
