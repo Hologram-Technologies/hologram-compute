@@ -1773,7 +1773,7 @@ def batch(queue, name, tree, work, register):
                     # A body whose brace is on its head's own line is one the reader of sources
                     # does not see, so it would stay beside the model (run 48881188513: four
                     # duplicate symbols, each still defined by its unit).
-                    if re.search(r"(?m)^[^\s#/*].*\b%s\s*\([^;]*\{" % re.escape(symbol), pristine[source]):
+                    if re.search(r"(?m)^[^\s#/*].*\b%s\s*\([^;\n]*\{" % re.escape(symbol), pristine[source]):
                         left["written out on one line in its unit"] = left.get("written out on one line in its unit", 0) + 1
                         continue
                     # The kernel's one definition must be this unit's: a weak one that another
