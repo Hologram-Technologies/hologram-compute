@@ -400,6 +400,7 @@ jobs:
       tree_key: ${{ needs.oracle.outputs.tree_key }}
       root_key: ${{ needs.root.outputs.root_key }}
       debian_snapshot: ${{ needs.oracle.outputs.debian_snapshot }}
+      linux_commit: ${{ needs.oracle.outputs.linux_commit }}
       judge_ref: ${{ needs.oracle.outputs.model_ref }}
 
   # One row a unit that is part of a kernel module (vv/kernel/parts/<name>). It reads the same
@@ -419,7 +420,6 @@ jobs:
       tree_key: ${{ needs.oracle.outputs.tree_key }}
       root_key: ${{ needs.root.outputs.root_key }}
       debian_snapshot: ${{ needs.oracle.outputs.debian_snapshot }}
-      linux_commit: ${{ needs.oracle.outputs.linux_commit }}
       judge_ref: ${{ needs.oracle.outputs.model_ref }}
 
   table:
