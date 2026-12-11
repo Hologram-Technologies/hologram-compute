@@ -42,7 +42,9 @@ def vocabulary():
 KNOWN = None
 
 
-def normal(text):
+def normal(text, template=0):
+    """template 0: names by position. 1: also every number but an import id (constants as
+    parameters, callees kept). 2: every number, import ids too (callees as parameters)."""
     global KNOWN
     if KNOWN is None:
         KNOWN = vocabulary()
@@ -50,13 +52,17 @@ def normal(text):
     for token in TOKEN.findall(text):
         if re.fullmatch(r"[A-Za-z_][\w.]*", token) and not after_prim and "." not in token and token not in KNOWN:
             token = names.setdefault(token, f"_{len(names)}")
+        elif template and re.fullmatch(r"-?\d+", token):
+            is_import = len(out) >= 2 and out[-2] == "imports" and out[-1] == "("
+            if template == 2 or not is_import:
+                token = "#"
         after_prim = token == "prim"
         out.append(token)
     return " ".join(out)
 
 
-def kappa_of(text):
-    return kstore.kappa(normal(text).encode())
+def kappa_of(text, template=0):
+    return kstore.kappa(normal(text, template).encode())
 
 
 def planted():
@@ -90,6 +96,16 @@ def main():
     print("|---|---|---|---|")
     for members in sorted(shared, key=len, reverse=True)[:15]:
         print(f"| {kstore.kappa(normal(members[0]['text']).encode())[:19]} | {len(members):,} | {members[0]['text'].count(chr(10)) + 1} | `{members[0]['symbol']}` |")
+    print()
+    # measured only: constants as parameters (one template certified for many constant sets)
+    print("| Constants taken out (measured only) | Distinct templates | Functions in a class of two or more | Classes of two or more |")
+    print("|---|---|---|---|")
+    for mode, label in ((1, "every number but the callee"), (2, "every number, the callee too")):
+        groups = {}
+        for record in lifted:
+            groups.setdefault(kappa_of(record["text"], mode), []).append(record)
+        many = [g for g in groups.values() if len(g) > 1]
+        print(f"| {label} | {len(groups):,} | {sum(len(g) for g in many):,} | {len(many):,} |")
     print()
     # exhaustive comparison: arguments totalling at most 16 bits, and no memory read or write
     small = [r for r in lifted if sum(r.get("widths", [64])) <= 16 and not r.get("accesses") and not r.get("pointers")]
