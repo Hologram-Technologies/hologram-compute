@@ -166,7 +166,7 @@ def main (args : List String) : IO UInt32 := do
     let verdicts := lines.map (judge entry)
     let count (v : Verdict) := (verdicts.filter (· == v)).size
     IO.println s!"{name}: calls {lines.size} agree {count .agree} differ {count .differ} no-claim {count .noClaim} trapped {count .trapped}"
-    let stubbed := (lines.filter (fun l => (l.splitOn ":stub:").length > 1)).length
+    let stubbed := (lines.filter (fun l => (l.splitOn ":stub:").length > 1)).size
     if stubbed > 0 then IO.println s!"  calls with a stub answer: {stubbed}"
     match (List.range lines.size).find? (fun i => verdicts[i]! == .differ) with
     | some i => IO.println s!"  first differing call: line {i + 1}"
