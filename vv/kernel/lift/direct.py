@@ -56,7 +56,14 @@ bytes before`>`after the call. A call that did not return has `trap:ill` (the BU
 (division by zero), `trap:unread` (a read of memory outside every window: past a window's end, or through a pointer
 the call found in memory) or `trap:unwritten` (a write there) in place of the value; such a call adds the word
 `fault:r|w:ADDRESS`, the address the call touched (hex), and is no claim either way: the original read or wrote what
-no window recorded. `trap:segv` is left for a fault inside a window, which should not occur. A call made through a
+no window recorded. A read outside every window is first answered where it can be: the page holding the address is
+mapped, read-only, filled by the page generator below, and the call is run again from the same start (its windows
+as they were); each page so given adds the word `read:PAGE` (hex), and a call that then returns is a claim like any
+other. A page that cannot be mapped (address 0's page, the kernel's half, a window's guard page, memory in use)
+leaves the call trap:unread. At most 8 pages a call. The page generator: byte k (0 to 4095) of the page at PAGE in
+case C (the line's number in the file, from 0) is byte k%8 (lowest first) of splitmix64(PAGE + 8*(k/8)) XOR
+splitmix64(C), where splitmix64(x) is: z = x + 0x9E3779B97F4A7C15; z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9;
+z = (z ^ (z >> 27)) * 0x94D049BB133111EB; z ^ (z >> 31), all modulo 2^64. `trap:segv` is left for a fault inside a window, which should not occur. A call made through a
 pointer to the driver's stand-in adds one word: `call:` the callee's rdi,rsi,rdx `>` what it returned."""
 
 
@@ -250,6 +257,19 @@ static const int BW[] = {@WIDTHS@ 1};
 #define NB @NB@
 static u64 edge(void) { u64 b = B[rnd() % (NB ? NB : 1)]; return b + rnd() % 3 - 1; }
 static int close_to(u64 v) { for (int i = 0; i < NB; i++) if (v - B[i] + 1 <= 2) return 1; return 0; }
+/* Pages given to a call that read outside its windows: see the format's page generator. */
+static u64 smx(u64 x) { u64 z = x + 0x9E3779B97F4A7C15ull; z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull; z = (z ^ (z >> 27)) * 0x94D049BB133111EBull; return z ^ (z >> 31); }
+static u64 given[8]; static int gave;
+static int give(u64 page, u64 c) {
+  if (gave == 8) return 0;
+  void *at = mmap((void *)(uintptr_t)page, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+  if (at == MAP_FAILED) return 0;
+  if ((u64)(uintptr_t)at != page) { munmap(at, 4096); return 0; }
+  u64 *w = at, k = smx(c);
+  for (int i = 0; i < 512; i++) w[i] = smx(page + 8 * (u64)i) ^ k;
+  mprotect(at, 4096, PROT_READ);
+  given[gave++] = page; return 1;
+}
 static void hexed(FILE *f, const unsigned char *m, int n) { for (int i = 0; i < n; i++) fprintf(f, "%02x", m[i]); }
 int main(int argc, char **argv) {
   FILE *f = fopen(argv[1], "w");
@@ -273,7 +293,14 @@ int main(int argc, char **argv) {
       near += is; }
 @BEFORE@
     why = 0;
-    if (!sigsetjmp(out, 1)) ret = fn(a[0], a[1], a[2], a[3], a[4], a[5]);
+    gave = 0;
+    for (;;) {
+      if (!sigsetjmp(out, 1)) { ret = fn(a[0], a[1], a[2], a[3], a[4], a[5]); break; }
+      /* A read outside every window: give the page and run the call again from the same start. */
+      if (!((why == SIGSEGV || why == SIGBUS) && !fault_write && !in_window(fault_at) && give(fault_at & ~4095ull, c))) break;
+@RESTORE@
+      why = 0; cb_calls = 0;
+    }
     fprintf(f, "%llx %llx %llx %llx  ", (unsigned long long)(uintptr_t)direct_target, (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2]);
     int outside = (why == SIGSEGV || why == SIGBUS) && !in_window(fault_at);
     if (why) { fprintf(f, "trap:%s", why == SIGILL ? "ill" : why == SIGFPE ? "fpe" : why == SIGTRAP ? "trap" : !outside ? "segv" : fault_write ? "unwritten" : "unread"); traps++; unread += outside; }
@@ -281,6 +308,7 @@ int main(int argc, char **argv) {
     fprintf(f, " e0 %llx,%llx,%llx,%llx,%llx,%llx", (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3], (unsigned long long)a[4], (unsigned long long)a[5]);
 @AFTER@
     if (outside) fprintf(f, " fault:%c:%llx", fault_write ? 'w' : 'r', (unsigned long long)fault_at);
+    for (int g = 0; g < gave; g++) { fprintf(f, " read:%llx", (unsigned long long)given[g]); munmap((void *)(uintptr_t)given[g], 4096); }
     if (cb_calls) { fprintf(f, " call:%llx,%llx,%llx>%llx", (unsigned long long)cb_args[0], (unsigned long long)cb_args[1], (unsigned long long)cb_args[2], (unsigned long long)cb_ret); through++; }
     fprintf(f, "\n"); written++;
   }
@@ -292,7 +320,7 @@ int main(int argc, char **argv) {
 
 
 def driver(spec, bounds=()):
-    windows, setup, before, after, bound, near = [], [], [], [], [], []
+    windows, setup, before, after, bound, near, restore = [], [], [], [], [], [], []
     numbers = []
     for at, kind in enumerate(spec["arguments"]):
         if kind.startswith("mem:"):
@@ -300,6 +328,7 @@ def driver(spec, bounds=()):
             windows.append("  unsigned char *m%d = track(window(%d), %d); unsigned char b%d[%d];" % (at, size, size, at, size))
             setup.append("    fill(m%d, %d, c); a[%d] = (u64)(uintptr_t)m%d;" % (at, size, at, at))
             before.append("    memcpy(b%d, m%d, %d);" % (at, at, size))
+            restore.append("      memcpy(m%d, b%d, %d);" % (at, at, size))
             after.append("    fprintf(f, \" \"); hexed(f, b%d, %d); fprintf(f, \">\"); hexed(f, m%d, %d);" % (at, size, at, size))
             # A boundary value written somewhere in the window, at the width the code meets it.
             bound.append("      if (rnd() %% 2) { int k = rnd() %% (NB ? NB : 1); int w = BW[k] > %d ? %d : BW[k]; u64 v = B[k] + rnd() %% 3 - 1; memcpy(m%d + rnd() %% (%d - w + 1), &v, w); }" % (size, size, at, size))
@@ -319,7 +348,7 @@ def driver(spec, bounds=()):
             .replace("@BOUND@", NL.join(bound)).replace("@NEAR@", NL.join(near))
             .replace("@BOUNDS@", "".join("%dull," % value for value, _ in bounds)).replace("@WIDTHS@", "".join("%d," % width for _, width in bounds))
             .replace("@NB@", str(len(bounds)))
-            .replace("@BEFORE@", NL.join(before)).replace("@AFTER@", NL.join(after)).replace("@MASK@", mask).replace("@CASES@", str(CASES)))
+            .replace("@BEFORE@", NL.join(before)).replace("@RESTORE@", NL.join(restore)).replace("@AFTER@", NL.join(after)).replace("@MASK@", mask).replace("@CASES@", str(CASES)))
 
 
 def one(spec, sources, tree, work, out):
