@@ -1,0 +1,1 @@
+2e8322b0ef8c8bcee20ee3cbf641b7c6	e6be4c740102cf10af36e9f4cba319c4	quirk_no_bus_reset	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

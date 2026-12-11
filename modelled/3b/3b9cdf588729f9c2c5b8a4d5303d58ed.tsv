@@ -1,0 +1,1 @@
+3b9cdf588729f9c2c5b8a4d5303d58ed	5e8de4ea4c41f61019e0fef9f6c69830	collect_event	19	not run							direct: calls or reads outside itself: perf_is_hybrid, x86_pmu		

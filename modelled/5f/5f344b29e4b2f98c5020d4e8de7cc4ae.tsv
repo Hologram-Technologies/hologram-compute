@@ -1,0 +1,1 @@
+5f344b29e4b2f98c5020d4e8de7cc4ae	f51b42e61b0ed974d3fdb1dbcf483729	acpi_irq_penalty_init	34	not run							direct: calls or reads outside itself: acpi_isa_irq_penalty, acpi_link_list		

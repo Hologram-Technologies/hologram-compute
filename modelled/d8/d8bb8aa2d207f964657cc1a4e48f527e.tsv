@@ -1,0 +1,1 @@
+d8bb8aa2d207f964657cc1a4e48f527e	79b0208f17fcd9cf3575f3bbd52617ea	x86_pmu_hw_config	87	not run							direct: calls or reads outside itself: hw_cache_event_ids, hw_cache_extra_regs, perf_is_hybrid, x86_pmu		

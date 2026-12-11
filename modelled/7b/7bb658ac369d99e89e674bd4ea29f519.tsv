@@ -1,0 +1,1 @@
+7bb658ac369d99e89e674bd4ea29f519	4429167a826dfdc64cfa0b6202bb05a1	mp_find_ioapic_pin	13	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:50:51: error: constant expression type mismatch: got t		

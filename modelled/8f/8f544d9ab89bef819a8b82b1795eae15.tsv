@@ -1,0 +1,1 @@
+8f544d9ab89bef819a8b82b1795eae15	b9585fa6b64804cacf50a1a43b939c03	acpi_pnp_init	4	not run							direct: calls or reads outside itself: acpi_pnp_handler, acpi_scan_handlers_list		

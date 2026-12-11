@@ -1,0 +1,1 @@
+9950da25578c76d6e501de013281301f	95bfa7fb5d710045f394b31bfb4bb791	acpi_ps_get_opcode_name	11	not run							direct: calls or reads outside itself: acpi_gbl_aml_op_info		

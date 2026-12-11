@@ -1,0 +1,1 @@
+a24bcd8b887f14d524aca31fd2cab603	5da60707b065b68a86ce78328e2db812	kmsg_dump_rewind	5	not run							direct: calls or reads outside itself: clear_seq, debug_non_panic_cpus, legacy_allow_panic_sync, panic_on_this_cpu, prb		

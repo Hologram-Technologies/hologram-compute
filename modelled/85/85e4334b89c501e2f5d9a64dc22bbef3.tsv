@@ -1,0 +1,1 @@
+85e4334b89c501e2f5d9a64dc22bbef3	d1d28972bd5fcd1f787fd80cfe3bc490	early_parse_cmdline	27	not run							direct: calls or reads outside itself: boot_command_line, dis_ucode_ldr, force_minrev		

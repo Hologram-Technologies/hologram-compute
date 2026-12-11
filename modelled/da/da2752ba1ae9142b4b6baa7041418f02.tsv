@@ -1,0 +1,1 @@
+da2752ba1ae9142b4b6baa7041418f02	f14dbc870fbf4fd01480fc4d6e611acb	quirk_transparent_bridge	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

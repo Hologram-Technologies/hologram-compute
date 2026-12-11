@@ -1,0 +1,1 @@
+5371185ceec9b0ff64e25f7b9e907e1d	643e51b568123013654775c28fbb3bda	quirk_bridge_cavm_thrx2_pcie_root	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

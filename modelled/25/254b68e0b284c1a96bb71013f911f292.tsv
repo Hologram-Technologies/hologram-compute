@@ -1,0 +1,1 @@
+254b68e0b284c1a96bb71013f911f292	88930fd82aae701f68826314d6672baa	asus_hides_smbus_lpc_ich6_resume_early	13	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

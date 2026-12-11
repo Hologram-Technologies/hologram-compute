@@ -1,0 +1,1 @@
+b8101e41f7a5a91f5370fbad36171fd7	29844d70147bea921923c47c92874a2c	pci_msi_init	17	not run							direct: calls or reads outside itself: pci_bus_read_config_byte, pci_bus_read_config_word		

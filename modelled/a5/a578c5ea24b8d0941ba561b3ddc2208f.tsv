@@ -1,0 +1,1 @@
+a578c5ea24b8d0941ba561b3ddc2208f	c550fd36df6032c693065ed259ca1a38	bpf_get_socket_uid	1	not run							direct: calls or reads outside itself: overflowuid		

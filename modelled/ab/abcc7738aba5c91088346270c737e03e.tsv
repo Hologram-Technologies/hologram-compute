@@ -1,0 +1,1 @@
+abcc7738aba5c91088346270c737e03e	9b13e213565cd59da3186407837c4375	intel_pmu_update_rdpmc_user_disable	20	not run							direct: calls or reads outside itself: perf_is_hybrid, x86_pmu		

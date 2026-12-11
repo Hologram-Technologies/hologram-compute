@@ -1,0 +1,1 @@
+7694c59ddb63dbd04cc3622c5e875ef9	134441f42bce52aabc46e466243328b7	pci_ea_fixed_busnrs	25	not run							direct: calls or reads outside itself: pci_bus_read_config_byte, pci_bus_read_config_word		

@@ -1,0 +1,1 @@
+0febb44372324918b526d76af2bfafa4	75d04cafacd6a23e13c4d6d9b475e1e1	cstate_pmu_event_init	43	not run							direct: calls or reads outside itself: core_msr, core_msr_mask, cstate_core_pmu, cstate_module_pmu, cstate_pkg_pmu, module_msr		

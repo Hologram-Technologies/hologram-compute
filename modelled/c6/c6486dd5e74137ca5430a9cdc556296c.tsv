@@ -1,0 +1,1 @@
+c6486dd5e74137ca5430a9cdc556296c	e303d12448195a3a305d8f1ec4868efd	init_special_inode	25	not run							direct: calls or reads outside itself: def_blk_fops, def_chr_fops, pipefifo_fops		

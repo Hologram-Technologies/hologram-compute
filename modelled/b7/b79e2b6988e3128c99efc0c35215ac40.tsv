@@ -1,0 +1,1 @@
+b79e2b6988e3128c99efc0c35215ac40	12cf6795cbb7732d58d4078d47ff07fb	acpi_ns_validate_handle	19	not run							direct: calls or reads outside itself: acpi_gbl_deepest_nesting, acpi_gbl_lowest_stack_pointer, acpi_gbl_nesting_level, acpi_gbl		

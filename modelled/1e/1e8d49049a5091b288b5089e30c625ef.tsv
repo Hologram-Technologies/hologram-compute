@@ -1,0 +1,1 @@
+1e8d49049a5091b288b5089e30c625ef	703989d27f9f48604733319e1712c262	acpi_ps_get_opcode_info	78	not run							direct: calls or reads outside itself: acpi_gbl_aml_op_info		

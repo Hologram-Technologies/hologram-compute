@@ -1,0 +1,1 @@
+1982c797681e69bedc55600a03cbd3f4	ea1d503464a5d8ea0f75e4cca48a47b1	quirk_citrine	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

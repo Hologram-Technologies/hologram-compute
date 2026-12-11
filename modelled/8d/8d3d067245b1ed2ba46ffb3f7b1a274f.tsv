@@ -1,0 +1,1 @@
+8d3d067245b1ed2ba46ffb3f7b1a274f	5f10566e5c143ac2fe135ef1d4389db1	quirk_dunord	7	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

@@ -1,0 +1,1 @@
+4c5dc0f30a49e7ba6aa71e2b2c58c123	887ef22b5a7fdad01c8fe75c8216591b	bpf_xdp_pointer	31	not run							direct: calls or reads outside itself: page_offset_base, vmemmap_base		

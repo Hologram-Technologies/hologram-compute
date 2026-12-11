@@ -1,0 +1,1 @@
+c95c8734a90f22bb04da43d165e79f0c	9ceb4b16dee33810e1e2a10e8695dd72	acpi_ut_get_region_name	15	not run							direct: calls or reads outside itself: acpi_gbl_region_types		

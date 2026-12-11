@@ -1,0 +1,1 @@
+970f8fdd0ab29016f9b29730de3f8f9d	813dec7fd8d60434dd297d55ed0e1bab	acpi_memory_hotplug_init	4	not run							direct: calls or reads outside itself: acpi_scan_handlers_list, memory_device_handler		

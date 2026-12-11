@@ -1,0 +1,1 @@
+4489733a62da6306de323f8cd10f42f8	4b2350ec8c970dc067dd9557e236cbe0	pci_dev_attrs_are_visible	14	not run							direct: calls or reads outside itself: dev_attr_boot_vga, dev_attr_serial_number, pci_bus_read_config_dword, pci_read_config_dwo		

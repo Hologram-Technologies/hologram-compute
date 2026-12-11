@@ -1,0 +1,1 @@
+3a7188258b389898284e1457241e90fd	20d3c1df9193c0e79fa37825642a68b1	pci_vpd_init	8	not run							direct: calls or reads outside itself: pci_bus_read_config_byte, pci_bus_read_config_word		

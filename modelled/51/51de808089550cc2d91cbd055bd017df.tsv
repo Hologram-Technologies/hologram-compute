@@ -1,0 +1,1 @@
+51de808089550cc2d91cbd055bd017df	c8ca4137a7493d3d362ac38498a64c7d	quirk_broken_intx_masking	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		
