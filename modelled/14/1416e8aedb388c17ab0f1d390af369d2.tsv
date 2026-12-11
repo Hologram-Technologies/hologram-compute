@@ -1,0 +1,1 @@
+1416e8aedb388c17ab0f1d390af369d2	89ebd65944a2fedc7631a3d7bb5211e4	bpf_sock_ops_enable_tx_tstamp	18	agrees, defect not caught	4096	4094	0	0	2	0		calls=8 regions=1 kinds=argument0 width=1 stackless=1 width2=1	
