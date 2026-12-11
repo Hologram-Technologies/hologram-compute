@@ -596,6 +596,36 @@ def planted(rust, seed):
     return out
 
 
+def structure(parts):
+    """A model's structure: its words with every name it chose itself replaced by position. The
+    names of its own definitions (block stages and the root) become d0, d1, ... and the values it
+    names (v...) become v0, v1, ..., each in order of first appearance; the inputs (a0.., loads by
+    argument and offset), the helpers and every number stay as they are. Two functions with one
+    structure are one model up to names, so LexLean's check of one is the check of both; each still
+    gets its own differential and defect test against its own original. Lifted models make no
+    calls (a call is refused at lift), so there are no callees to put by signature."""
+    own = chr(10).join(parts["own"])
+    names = re.findall(r"^  name: (\w+),$", own, re.M)
+    values = []
+    for listed in re.findall(r"^  parameters: \[(.*)\],$", own, re.M):
+        for word in listed.split(","):
+            name = word.split(":")[0].strip()
+            if name.startswith("v") and name not in values:
+                values.append(name)
+    order = {}
+    for found in re.finditer(r"(?<![\w.])\w+(?!\w)", own):
+        word = found.group(0)
+        if word in order:
+            continue
+        if word in names:
+            order[word] = "d%d" % sum(1 for v in order.values() if v[0] == "d")
+        elif word in values:
+            order[word] = "v%d" % sum(1 for v in order.values() if v[0] == "v")
+    text = re.sub(r"(?<![\w.])\w+(?!\w)", lambda m: order.get(m.group(0), m.group(0)), own)
+    return json.dumps({"kind": "hologram/kernel-structure/1", "shared": parts["shared"], "own": text},
+                      sort_keys=True, separators=(",", ":"))
+
+
 def project_key(folder):
     """The κ of one project's exact inputs (every file in it: model, manifest, lake files, lock,
     glossary, toolchain) and the tools that
@@ -702,6 +732,28 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
     else:
         model_cid = {}
 
+    # Structural classes (structure()): one function of each goes through LexLean; the rest take its
+    # check and its projected Rust. Its κ is a raw CID of the structure's bytes, kept beside the
+    # model's own κ (parts.json), never equated with it.
+    import hashlib as _hashlib
+    classes, first_of = {}, {}
+    for ident in lifted:
+        with open(os.path.join(out, ident, "parts.json"), encoding="utf-8") as handle:
+            shape = structure(json.load(handle)).encode()
+        with open(os.path.join(out, ident, "structure.json"), "wb") as handle:
+            handle.write(shape)
+        if os.environ.get("KAPPA_BIN"):
+            import keep
+            kind = keep.kappa("of", os.path.join(out, ident, "structure.json")).stdout.strip()
+        else:
+            kind = "sha256-" + _hashlib.sha256(shape).hexdigest()
+        rows[ident]["structure"] = kind
+        classes.setdefault(kind, []).append(ident)
+        first_of[ident] = classes[kind][0]
+    build = [ident for ident in lifted if first_of[ident] == ident]
+    print("structures: %d functions, %d distinct structures, %d checked through another of theirs"
+          % (len(lifted), len(build), len(lifted) - len(build)), flush=True)
+
     import threading as _threading
     known = {}
     if peaks_file() and os.path.isfile(peaks_file()):
@@ -714,7 +766,7 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
     turn = _threading.Condition()
 
     def project(start):
-        group = lifted[start:start + size]
+        group = build[start:start + size]
         # Heavy by record: takes every slot, so it runs alone.
         heavy = any(known.get(model_hash(os.path.join(out, ident)), 0) > HEAVY_MB for ident in group)
         taken = width if heavy else 1
@@ -763,21 +815,34 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
                                    "lexlean": os.environ.get("LEXLEAN_TAG", ""), "lexlean_bin_sha256": binary}, handle)
                 # What LexLean projected is kept beside the function; the project's own build is not.
                 if library:
-                    libraries[ident] = shutil.copy(library, os.path.join(out, ident, "projected.rs"))
-                    with open(libraries[ident], encoding="utf-8") as handle:
-                        rust = handle.read()
-                    with open(os.path.join(out, ident, "parts.json"), "rb") as handle:
-                        seed = int(hashlib.sha256(handle.read()).hexdigest()[:12], 16)
-                    changed[ident] = []
-                    for which, (kind, text) in enumerate(planted(rust, seed)):
-                        path = os.path.join(out, ident, "projected-defect-%d.rs" % which)
-                        with open(path, "w", encoding="utf-8", newline=chr(10)) as handle:
-                            handle.write(text)
-                        changed[ident].append((kind, path))
-                    if not changed[ident]:
-                        rows[ident]["defect"] = "no defect could be planted in the translated Rust"
+                    take(ident, library)
+                # The functions of the same structure: its check, and its Rust as their own.
+                for other in classes[rows[ident]["structure"]][1:]:
+                    rows[other]["checked"] = status
+                    rows[other]["checked_as"] = rows[ident].get("symbol", ident)
+                    rows[other]["seconds"] = 0
+                    if library:
+                        take(other, library)
         with open(os.path.join(out, "bundle-%d.log" % (start // size)), "w", encoding="utf-8") as handle:
             handle.write((chr(10) + "=" * 80 + chr(10)).join(log))
+        tidy(start, group, began, peak)
+
+    def take(ident, library):
+        libraries[ident] = shutil.copy(library, os.path.join(out, ident, "projected.rs"))
+        with open(libraries[ident], encoding="utf-8") as handle:
+            rust = handle.read()
+        with open(os.path.join(out, ident, "parts.json"), "rb") as handle:
+            seed = int(hashlib.sha256(handle.read()).hexdigest()[:12], 16)
+        changed[ident] = []
+        for which, (kind, text) in enumerate(planted(rust, seed)):
+            path = os.path.join(out, ident, "projected-defect-%d.rs" % which)
+            with open(path, "w", encoding="utf-8", newline=chr(10)) as handle:
+                handle.write(text)
+            changed[ident].append((kind, path))
+        if not changed[ident]:
+            rows[ident]["defect"] = "no defect could be planted in the translated Rust"
+
+    def tidy(start, group, began, peak):
         # This project's folders alone: bundle-N and its halves (bundle-Na, bundle-Nab, ...), never
         # bundle-N0 and the like, which may be another project still running beside it.
         base = "bundle-%d" % (start // size)
@@ -814,7 +879,7 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
                  time.time() - began, peak.one, peak.all, " ".join(rows[i].get("symbol", i) for i in group)), flush=True)
 
     with concurrent.futures.ThreadPoolExecutor(max(1, at_once)) as pool:
-        list(pool.map(project, range(0, len(lifted), size)))
+        list(pool.map(project, range(0, len(build), size)))
     if peaks_file():
         with open(peaks_file(), "w", encoding="utf-8") as handle:
             json.dump(known, handle, sort_keys=True)
