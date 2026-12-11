@@ -1,0 +1,184 @@
+name: Unikraft census
+
+# A trial: the modelled lifter (as on main) over Unikraft's default build, the allocator libraries
+# named apart. Unikraft is BSD-3-Clause and public; nothing here is the Linux kernel's. It
+# measures how many functions lift and what stops the rest. Counts and causes leave the job; no
+# artifact.
+run-name: "Unikraft census · ${{ github.ref_name }} · ${{ github.sha }}"
+
+on:
+  push:
+    branches: ["lane/core-b"]
+    paths:
+      - ".github/workflows/unikraft-census.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unikraft-census-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEBIAN_SNAPSHOT: 20261201T000000Z
+  UNIKRAFT_COMMIT: 7351f8b563c9e6773da9fdd5bacde6ac91e32112  # RELEASE-0.21.0
+  LIFTER_COMMIT: f6470306c0b00c135a251489877db65bc2243072   # hologram-compute main
+  LEXLEAN_REPOSITORY: UOR-Foundation/LexLean
+  LEXLEAN_TAG: v0.4.6
+  LEXLEAN_BINARIES: lexlean-0.4.6-binaries.tar.gz
+  LEXLEAN_BINARIES_SHA256: 1d95d6c135ff3a992e036cb4fa9919bd556113c52f3c9e2fb1014fa6f1d18c16
+  LEXLEAN_BIN_SHA256: f3792df5f7c302742c4ee5ebb4104d40316afca645eb66da5a14859b9360c862
+
+jobs:
+  trial:
+    name: Lift Unikraft's default build
+    runs-on: ubuntu-24.04
+    container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
+    timeout-minutes: 60
+    steps:
+      - name: Debian's archive at one instant, and the toolchain
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm gcc make flex bison bc gawk git ca-certificates python3 perl xz-utils tar curl \
+            libc6-dev libncurses-dev unzip patch socat uuid-runtime gh
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.LIFTER_COMMIT }}
+          path: lifter
+      - uses: actions/checkout@v6
+        with:
+          repository: unikraft/unikraft
+          ref: ${{ env.UNIKRAFT_COMMIT }}
+          path: uk
+      - name: Unikraft's default configuration, compiled by clang
+        run: |
+          set -eu
+          test "$(git -C uk rev-parse HEAD)" = "$UNIKRAFT_COMMIT"
+          test "$(git -C lifter rev-parse HEAD)" = "$LIFTER_COMMIT"
+          cd uk
+          make CC=clang defconfig > ../defconfig.log 2>&1 || { echo "defconfig: exit $?"; tail -20 ../defconfig.log; }
+          echo "libraries chosen: $(grep -c '^CONFIG_LIB[A-Z0-9_]*=y' .config || true)"
+          grep -E '^CONFIG_(PLAT_[A-Z0-9]+|ARCH_[A-Z0-9_]+|LIBUKALLOC[A-Z]*|LIBUKBOOT|LIBUKSCHED[A-Z]*)=y' .config | tr '\n' ' ' || true
+          echo
+          make CC=clang -k -j4 V=1 > ../build.log 2>&1 || echo "build: exit $? (units compiled before it stopped are still read)"
+          echo "build log: $(wc -l < ../build.log) lines; errors: $(grep -c ' error: ' ../build.log || true)"
+          grep ' error: ' ../build.log | sed -E 's#[^ ]*/##g' | sort | uniq -c | sort -rn | head -8 || true
+          echo "objects: $(find build -name '*.o' | wc -l); saved commands: $(find build -name '*.cmd' | wc -l)"
+          find build -name '*.cmd' | head -3
+          f=$(find build -name '*.cmd' | head -1); [ -z "$f" ] || head -c 600 "$f"
+      - name: LexLean, pinned
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p /tmp/lexlean && cd /tmp/lexlean
+          gh release download --clobber "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          mkdir x && tar -xzf "$LEXLEAN_BINARIES" -C x
+          bin=$(find x -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          install -m 755 "$bin" /usr/local/bin/lexlean
+      - name: Each unit to intermediate code, lifted, counted by library
+        env:
+          MODELLED_BOUNDARY: "1"
+        run: |
+          set -eu
+          python3 - <<'EOF'
+          import glob, json, os, re, shutil, subprocess, sys
+          HERE = os.path.abspath("lifter/vv/kernel/modelled-lift")
+          sys.path.insert(0, HERE)
+          import lift, module
+
+          root = os.path.abspath("uk")
+          units = []
+          for path in sorted(glob.glob(root + "/build/**/*.cmd", recursive=True) + glob.glob(root + "/build/**/.*.cmd", recursive=True)):
+              text = open(path, encoding="utf-8", errors="replace").read()
+              for line in text.replace("\\\n", " ").splitlines():
+                  found = re.search(r"(\S*clang\S*\s.*\s-c\s.*)$", line)
+                  if found and re.search(r"\s\S+\.c(\s|$)", found.group(1)):
+                      units.append((path, found.group(1)))
+                      break
+          print("units of C with a saved command: %d" % len(units))
+
+          def as_text(command):
+              command = re.sub(r"\s-Wp,\S+", "", command)
+              command = re.sub(r"\s-M[DP]+\b|\s-MMD\b|\s-M[FTQ]\s+\S+", "", command)
+              command = re.sub(r"\s-o\s+\S+", "", command)
+              command = re.sub(r"\s-c(\s)", r" -S -emit-llvm -o -\1", command, count=1)
+              return command + " -gline-tables-only -Xclang -discard-value-names -Wno-unused-command-line-argument"
+
+          def library(path):
+              inside = os.path.relpath(path, root + "/build").split(os.sep)
+              return inside[0] if len(inside) > 1 else "(top)"
+
+          records, by_library, why, unread = [], {}, {}, {}
+          where = {}
+          for index, (path, command) in enumerate(units):
+              done = None
+              for cwd in (root, os.path.dirname(path), root + "/build"):
+                  done = subprocess.run(as_text(command), shell=True, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                  if done.returncode == 0:
+                      break
+              name = library(path)
+              have = by_library.setdefault(name, {"units": 0, "unread": 0, "functions": 0, "lifted": 0})
+              have["units"] += 1
+              if done.returncode != 0:
+                  have["unread"] += 1
+                  first = (done.stderr.decode(errors="replace").strip().splitlines() or ["?"])[0]
+                  first = re.sub(r"[^ ]*/", "", first)[:110]
+                  unread[first] = unread.get(first, 0) + 1
+                  continue
+              try:
+                  lifted, refused = lift.lift_unit(done.stdout.decode(errors="replace"), index)
+              except Exception as problem:
+                  have["unread"] += 1
+                  unread["the lifter: " + type(problem).__name__] = unread.get("the lifter: " + type(problem).__name__, 0) + 1
+                  continue
+              have["functions"] += len(lifted) + len(refused)
+              for record in lifted:
+                  where[(record["unit"], record["symbol"])] = name
+              for symbol, cause in refused.items():
+                  key = (name, str(cause)[:90])
+                  why[key] = why.get(key, 0) + 1
+              records.extend(lifted)
+          final, more, _ = lift.assemble(records)
+          for (unit, symbol), cause in more.items():
+              name = where.get((unit, symbol), "?")
+              key = (name, str(cause)[:90])
+              why[key] = why.get(key, 0) + 1
+          for record in final:
+              name = where.get((record["unit"], record["symbol"]))
+              if name in by_library:
+                  by_library[name]["lifted"] += 1
+          total = {key: sum(have[key] for have in by_library.values()) for key in ("units", "unread", "functions", "lifted")}
+          print("all: %(units)d units (%(unread)d not read), %(functions)d functions, %(lifted)d lifted with call boundaries" % total)
+          for name, have in sorted(by_library.items(), key=lambda kv: -kv[1]["functions"]):
+              print("library %s: %d units (%d not read), %d functions, %d lifted" % (name, have["units"], have["unread"], have["functions"], have["lifted"]))
+          for first, count in sorted(unread.items(), key=lambda kv: -kv[1])[:8]:
+              print("not read: %d: %s" % (count, first))
+          causes = {}
+          for (name, cause), count in why.items():
+              causes[cause] = causes.get(cause, 0) + count
+          for cause, count in sorted(causes.items(), key=lambda kv: -kv[1])[:20]:
+              print("refused: %d: %s" % (count, cause))
+          for (name, cause), count in sorted(why.items(), key=lambda kv: -kv[1]):
+              if "alloc" in name:
+                  print("refused in %s: %d: %s" % (name, count, cause))
+
+          # The lifted functions as one LexLean module, held to `lexlean check`.
+          if final:
+              folder = os.path.abspath("checked")
+              shutil.copytree(os.path.join(HERE, "project"), folder, ignore=shutil.ignore_patterns(".lexlean", ".lake", "Lifted.lex.tex"))
+              os.makedirs(os.path.join(folder, "src"), exist_ok=True)
+              text = module.module([record["text"] for record in final])
+              with open(os.path.join(folder, "src", "Lifted.lex.tex"), "w", encoding="utf-8", newline="\n") as out:
+                  out.write(text)
+              said = subprocess.run(["lexlean", "check"], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              print("lexlean check of %d lifted functions, %d bytes in one module: exit %d" % (len(final), len(text.encode()), said.returncode))
+              if said.returncode != 0:
+                  print("\n".join(said.stdout.strip().splitlines()[:6])[:900])
+          EOF
