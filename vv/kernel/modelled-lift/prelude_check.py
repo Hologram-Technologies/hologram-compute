@@ -34,7 +34,16 @@ EDGES = sorted({0, 1, 2, 3, 7, 8, 15, 16, 31, 32, 33, 63, 64, 65, 127, 128, 255,
 COUNTS = [0, 1, 2, 3, 7, 8, 9, 16, 31, 32, 33, 63, 64, 65]  # a Nat parameter: a count or fuel
 PER_DEFINITION = 600
 NO = 1 << 70  # how both sides write Option.none
-RESULTS = {"Bool": "bool", "(Option UInt64)": "option"}
+RESULTS = {"Bool": "bool", "(Option UInt64)": "option", "(Option UInt8)": "option", "(Option UInt16)": "option",
+           "(Option UInt32)": "option", "(Option (Map UInt64 UInt8))": "memory"}
+MEMORY = "(Map UInt64 UInt8)"
+# one memory for every call: 16 bytes at BASE and 4 at the top of the address space (wrapping)
+BASE = 0x1000
+HELD = {BASE + i: (i * 37 + 11) % 256 for i in range(16)} | {(1 << 64) - 4 + i: 200 + i for i in range(4)}
+ADDRESSES = [BASE - 8, BASE - 1, BASE, BASE + 1, BASE + 3, BASE + 7, BASE + 8, BASE + 9, BASE + 12, BASE + 15, BASE + 16,
+             (1 << 64) - 4, (1 << 64) - 1, 0, 1]
+# what a returned memory is judged by: these bytes, each present or not
+PROBES = sorted({BASE - 8 + i for i in range(40)} | {(1 << 64) - 4 + i for i in range(4)} | set(range(8)))
 
 
 def words_only(prelude):
@@ -46,25 +55,37 @@ def words_only(prelude):
         name = re.search(r"name: (\w+),", body).group(1)
         parameters = re.search(r"parameters: \[(.*?)\],\n  result:", body, re.S).group(1)
         result = re.search(r"\n  result: (.*?),\n  body:", body, re.S).group(1).strip()
-        kinds = re.findall(r"\w+ : (\w+)", parameters)
+        kinds = [kind for _, kind in re.findall(r"(\w+) : (\([^()]*\)|\w+)", parameters)]
         if not kinds or (result not in WIDTHS and result not in RESULTS):
             continue
-        if any(kind not in WIDTHS and kind not in ("Nat", "Bool") for kind in kinds):
+        if any(kind not in WIDTHS and kind not in ("Nat", "Bool", MEMORY) for kind in kinds):
             continue
         if len(kinds) != parameters.count(":"):
             continue
-        widths = [WIDTHS.get(kind, 0 if kind == "Nat" else 1) for kind in kinds]
+        widths = [WIDTHS.get(kind, 0 if kind == "Nat" else -1 if kind == MEMORY else 1) for kind in kinds]
         found[name] = (widths, result, kinds, result)
     return found
 
 
 def inputs(widths):
-    grids = [COUNTS if width == 0 else [0, 1] if width == 1 else sorted({value % (1 << width) for value in EDGES}) for width in widths]
+    touches = -1 in widths
+    words = sorted(set(EDGES) | set(ADDRESSES)) if touches else EDGES
+    counts = [0, 1, 2, 3, 4, 7, 8, 9, 16, 17] if touches else COUNTS
+    grids = [[0] if width == -1 else counts if width == 0 else [0, 1] if width == 1 else sorted({value % (1 << width) for value in words}) for width in widths]
     every = list(itertools.product(*grids))
-    if len(every) <= PER_DEFINITION:
+    limit = PER_DEFINITION * (4 if touches else 1)
+    if len(every) <= limit:
         return every
-    step = len(every) / PER_DEFINITION
-    return [every[int(at * step)] for at in range(PER_DEFINITION)]
+    step = len(every) / limit
+    return [every[int(at * step)] for at in range(limit)]
+
+
+def encode(memory):
+    total = 0
+    for at, address in enumerate(PROBES):
+        held = memory.get(address)
+        total += (0 if held is None else held + 1) * 257 ** at
+    return total
 
 
 def number(term):
@@ -75,6 +96,8 @@ def number(term):
         return term
     if term == evaluate.NONE:
         return NO
+    if isinstance(term, tuple) and len(term) == 2 and term[0] == "Option.some" and isinstance(term[1], dict):
+        return encode(term[1])
     if isinstance(term, tuple) and len(term) == 2 and term[0] == "Option.some" and isinstance(term[1], int):
         return term[1]
     return None
@@ -90,7 +113,7 @@ def main():
     for name, (widths, _, _, _) in sorted(chosen.items()):
         for args in inputs(widths):
             kinds = chosen[name][2]
-            given = [bool(a) if kind == "Bool" else a for a, kind in zip(args, kinds)]
+            given = [dict(HELD) if kind == MEMORY else bool(a) if kind == "Bool" else a for a, kind in zip(args, kinds)]
             calls.append((name, args, number(machine.call(name, given))))
     folder, passed, said = runner.project(work, "prelude", module.module([]))
     if not passed:
@@ -104,12 +127,22 @@ def main():
     os.makedirs(space, exist_ok=True)
     runner.run([sys.executable, os.path.join(HERE, "workspace.py"), os.path.join(folder, "lean-modules.json"), os.path.join(folder, "lifted.json"), space])
     # the inputs are read at run time, so the program stays small: one line per call
+    held = ", ".join(f"({address}, {value})" for address, value in HELD.items())
+    probes = ", ".join(str(address) for address in PROBES)
     lines = ["import KernelModelled.Lifted", "open KernelModelled.Lifted", "",
+             f"def held : List (Prod UInt64 UInt8) := [{held}]",
+             f"def probes : List Nat := [{probes}]",
+             "def encode (m : List (Prod UInt64 UInt8)) : Nat :=",
+             "  ((List.range probes.length).zip probes).foldl (fun acc (i, address) =>",
+             "    acc + (match LexLeanCollections.mapLookup m address.toUInt64 with | some v => v.toNat + 1 | none => 0) * 257 ^ i) 0",
+             "",
              "def callOne (name : String) (a : Array Nat) : Nat :=", "  match name with"]
     for name, (_, result, kinds, _) in sorted(chosen.items()):
-        typed = " ".join(f"(a[{at}]!)" if kind == "Nat" else f"(a[{at}]! == 1)" if kind == "Bool" else f"(a[{at}]!.to{kind})" for at, kind in enumerate(kinds))
+        typed = " ".join("held" if kind == MEMORY else f"(a[{at}]!)" if kind == "Nat" else f"(a[{at}]! == 1)" if kind == "Bool" else f"(a[{at}]!.to{kind})" for at, kind in enumerate(kinds))
         if result == "Bool":
             lines.append(f'  | "{name}" => if {name} {typed} then 1 else 0')
+        elif RESULTS.get(result) == "memory":
+            lines.append(f'  | "{name}" => match {name} {typed} with | some m => encode m | none => {NO}')
         elif result in RESULTS:
             lines.append(f'  | "{name}" => match {name} {typed} with | some v => v.toNat | none => {NO}')
         else:
