@@ -146,7 +146,7 @@ jobs:
               print("refused: " + name)
           print("table size here: %d MiB (it stays in this job)" % (sum(os.path.getsize(p) for p in glob.glob("out/*/**/*.sig.jsonl", recursive=True)) // 1048576))
           EOF
-      - name: The register, every unit, four at once
+      - name: The register over every unit, four at once
         run: |
           set -eu
           export PYTHONPATH="$PWD/uorc/src"
