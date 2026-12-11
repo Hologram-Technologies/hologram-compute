@@ -315,6 +315,34 @@ jobs:
         run: echo "key=kernel-b-tree-$LINUX_COMMIT-$CONFIGURATION_COMMIT-$DEBIAN_SNAPSHOT-boot-${{ hashFiles('repo/vv/kernel/lift/tree.sh') }}" | tee -a "$GITHUB_OUTPUT"
       # This runner's κ store first (every read checks the bytes' κ, and only a tree whose κ was
       # checked against the saved one is put there); GitHub's cache, a slow download here, on a miss.
+      # The kernel's source at the pinned commit, which tree.sh join lays under a kept tree: from
+      # this runner's κ store (a one-commit repository, each read checked), and from GitHub only on
+      # a miss, one shallow commit with retries and a time limit (run 48688558109 lost its job to
+      # one hung fetch of torvalds/linux). It stays in the store; nothing of it leaves the runner.
+      - name: The kernel's source by commit, from the κ store first
+        if: ${{ env.ON_B == 'true' }}
+        run: |
+          set -eu
+          src=$RUNNER_TEMP/linux-source.git
+          key=
+          if [ -n "${KAPPA_BIN:-}" ]; then key=$(sh repo/vv/kernel/lift/kappa.sh step-key kernel-source "$LINUX_COMMIT") || key=; fi
+          if [ -n "$key" ] && sh repo/vv/kernel/lift/kappa.sh dirs-get "$key" source="$src" \
+             && [ "$(git -C "$src" rev-parse --verify -q "$LINUX_COMMIT^{commit}")" = "$LINUX_COMMIT" ]; then
+            echo "the source at $LINUX_COMMIT from the κ store"
+          else
+            rm -rf "$src" && git init -q --bare "$src"
+            n=0
+            until timeout 900 git -C "$src" -c http.lowSpeedLimit=10000 -c http.lowSpeedTime=120 \
+                  fetch -q --depth 1 https://github.com/torvalds/linux.git "$LINUX_COMMIT"; do
+              n=$((n+1)); [ $n -lt 5 ] || { echo "the source could not be fetched after $n tries"; exit 1; }
+              echo "fetch of the source: try $n failed; again in $((30*n)) s"; sleep $((30*n))
+            done
+            git -C "$src" update-ref refs/heads/pinned FETCH_HEAD
+            test "$(git -C "$src" rev-parse pinned)" = "$LINUX_COMMIT"
+            if [ -n "$key" ]; then sh repo/vv/kernel/lift/kappa.sh dirs-put "$key" source="$src" || echo "the source was not stored"; fi
+          fi
+          # tree.sh join fetches from TREE_SOURCE: this repository, on this machine.
+          echo "TREE_SOURCE=$src" >> "$GITHUB_ENV"
       - name: Configuration B's tree from the κ store
         id: b-store
         if: ${{ env.ON_B == 'true' }}
