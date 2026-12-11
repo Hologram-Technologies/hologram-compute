@@ -99,9 +99,11 @@ jobs:
     # On the plain host of the runner the oracle's build goes to: it needs only sh, git and
     # python3, so it costs seconds and installs nothing from Debian. The κ store's part runs where
     # the host has a C compiler; Rust is installed once into the host user's home.
-    # Where this run's long jobs go: GitHub's runners for the parts' matrices (and for the input
-    # word steps-github), the owner's machine otherwise.
-    runs-on: ${{ (inputs.batches == 'steps-github' || contains(inputs.batches, 'files') || contains(inputs.batches, 'tested')) && 'ubuntu-24.04' || vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    # Where it runs: GitHub's runners for the parts' matrices (and for the input word
+    # steps-github); otherwise where KERNEL_PLACE says (local: the owner's runner, KERNEL_LOCAL_RUNNER).
+    # The certifying parts, and the build of B they read through GitHub's cache, stay on GitHub's
+    # runners whatever KERNEL_PLACE says: forty at once, and projects up to 14.5 GB.
+    runs-on: ${{ (inputs.batches == 'steps-github' || contains(inputs.batches, 'files') || contains(inputs.batches, 'tested')) && 'ubuntu-24.04' || (vars.KERNEL_PLACE == 'local' && vars.KERNEL_LOCAL_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
