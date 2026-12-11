@@ -996,12 +996,26 @@ def modelled_part(spec, tree, work, eight_snapshot):
           % (len(lifted_text.encode("utf-8")), json.dumps(raised, sort_keys=True)), flush=True)
     # The check may not hold the runner: past its time it is stopped and the part is left out.
     check_minutes = int(spec.get("check_minutes", 45))
-    watchdog = threading.Timer(check_minutes * 60, lambda: subprocess.run(["pkill", "-f", "lexlean check"]))
+    watchdog = threading.Timer(check_minutes * 60, lambda: subprocess.run(["pkill", "-f", "lexlean (lock|check)"]))
     watchdog.daemon = True
     watchdog.start()
     started = time.time()
     try:
-        folder, passed, check_said = modelled_run.project(work, "modelled-project", lifted_text)
+        # As the lifter's own project(): a copy of its project holding the one module. The lock is
+        # written again first, since it names the limits (run 48867372541: LLC0102, a stale lock).
+        folder = os.path.join(work, "modelled-project")
+        shutil.rmtree(folder, ignore_errors=True)
+        shutil.copytree(os.path.join(lifter, "vv", "kernel", "modelled-lift", "project"), folder,
+                        ignore=shutil.ignore_patterns(".lexlean", ".lake", "Lifted.lex.tex"))
+        os.makedirs(os.path.join(folder, "src"), exist_ok=True)
+        with open(os.path.join(folder, "src", "Lifted.lex.tex"), "w", encoding="utf-8", newline=NL) as handle:
+            handle.write(lifted_text)
+        locked = subprocess.run(["lexlean", "lock"], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if locked.returncode != 0:
+            passed, check_said = False, locked.stdout.strip()
+        else:
+            checked = subprocess.run(["lexlean", "check"], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            passed, check_said = checked.returncode == 0, checked.stdout.strip()
     finally:
         watchdog.cancel()
     print("lexlean check of the modelled functions took %d s (stopped after %d minutes)" % (time.time() - started, check_minutes), flush=True)

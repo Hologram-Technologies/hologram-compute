@@ -631,7 +631,7 @@ jobs:
           set -eu
           chmod +x target/release/examples/lockstep
           ln -s work/unit-out/oracle oracle
-          sudo apt-get install -y -q b3sum zstd > /dev/null
+          sudo apt-get install -y -q b3sum zstd cpio > /dev/null
           zstd -q -d oracle/vmlinux.zst -o oracle/vmlinux
           value() { python3 -c 'import json,sys; v=json.load(open("work/batch.json"))[sys.argv[1]]; print(" ".join(v) if isinstance(v, list) else v)' "$1"; }
           workload=$(value workload)
