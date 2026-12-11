@@ -79,7 +79,8 @@ fn hex(bytes: &[u8]) -> String {
 
 fn digest_of(bytes: &[u8]) -> [u8; 32] {
     let label = address_bytes(bytes);
-    digest_of_label(label.as_str()).unwrap_or_else(|| fail(format!("not a BLAKE3 label: {}", label.as_str())))
+    digest_of_label(label.as_str())
+        .unwrap_or_else(|| fail(format!("not a BLAKE3 label: {}", label.as_str())))
 }
 
 fn digest_of_label(text: &str) -> Option<[u8; 32]> {
@@ -95,11 +96,15 @@ fn digest_of_label(text: &str) -> Option<[u8; 32]> {
 }
 
 fn cid_of(codec: u64, digest: &[u8; 32]) -> Cid {
-    Cid::new_v1(codec, Multihash::<64>::wrap(BLAKE3, digest).unwrap_or_else(|e| fail(format!("multihash: {e}"))))
+    Cid::new_v1(
+        codec,
+        Multihash::<64>::wrap(BLAKE3, digest).unwrap_or_else(|e| fail(format!("multihash: {e}"))),
+    )
 }
 
 fn text_of(cid: &Cid) -> String {
-    cid.to_string_of_base(cid::multibase::Base::Base32Lower).unwrap_or_else(|e| fail(format!("cid: {e}")))
+    cid.to_string_of_base(cid::multibase::Base::Base32Lower)
+        .unwrap_or_else(|e| fail(format!("cid: {e}")))
 }
 
 /// A κ in either spelling: its codec (raw for a label) and its BLAKE3 digest. Anything but a
@@ -114,8 +119,14 @@ fn parse(text: &str) -> (u64, [u8; 32]) {
     }
     let cid = Cid::try_from(text).unwrap_or_else(|e| fail(format!("not a CID: {text}: {e}")));
     let mh = cid.hash();
-    if cid.version() != cid::Version::V1 || (cid.codec() != RAW && cid.codec() != DAG_CBOR) || mh.code() != BLAKE3 || mh.digest().len() != 32 {
-        fail(format!("not a CIDv1 of raw or dag-cbor over BLAKE3-256: {text}"));
+    if cid.version() != cid::Version::V1
+        || (cid.codec() != RAW && cid.codec() != DAG_CBOR)
+        || mh.code() != BLAKE3
+        || mh.digest().len() != 32
+    {
+        fail(format!(
+            "not a CIDv1 of raw or dag-cbor over BLAKE3-256: {text}"
+        ));
     }
     let mut d = [0u8; 32];
     d.copy_from_slice(mh.digest());
@@ -123,7 +134,8 @@ fn parse(text: &str) -> (u64, [u8; 32]) {
 }
 
 fn store_label(digest: &[u8; 32]) -> KappaLabel71 {
-    parse_kappa_file_name(&format!("blake3-{}", hex(digest))).unwrap_or_else(|| fail("a store label".into()))
+    parse_kappa_file_name(&format!("blake3-{}", hex(digest)))
+        .unwrap_or_else(|| fail("a store label".into()))
 }
 
 fn encode(value: &Ipld) -> Vec<u8> {
@@ -163,7 +175,9 @@ fn write_new(root: &str, dir: &str, name: &str, bytes: &[u8]) {
 fn links(pairs: &[&str], check: impl Fn(&[u8; 32]) -> bool) -> BTreeMap<String, Ipld> {
     let mut map = BTreeMap::new();
     for pair in pairs {
-        let (role, k) = pair.split_once('=').unwrap_or_else(|| fail(format!("not ROLE=κ: {pair}")));
+        let (role, k) = pair
+            .split_once('=')
+            .unwrap_or_else(|| fail(format!("not ROLE=κ: {pair}")));
         let (codec, d) = parse(k);
         if !check(&d) {
             fail(format!("{k} is not stored"));
@@ -202,7 +216,12 @@ fn chain(bytes: &[u8], emit: &mut impl FnMut(&Cid, Vec<u8>)) -> (Cid, Vec<Cid>) 
 const FANOUT: usize = 4096;
 
 /// The block list over an object's chain: the top index node's CID.
-fn block_list(size: usize, chain_cid: &Cid, order: &[Cid], emit: &mut impl FnMut(&Cid, Vec<u8>)) -> Cid {
+fn block_list(
+    size: usize,
+    chain_cid: &Cid,
+    order: &[Cid],
+    emit: &mut impl FnMut(&Cid, Vec<u8>),
+) -> Cid {
     let first = size - PAYLOAD * (order.len() - 1);
     let sized = |i: usize| if i == 0 { first } else { PAYLOAD };
     let node = |size: usize, key: &str, parts: Vec<Ipld>| {
@@ -259,7 +278,14 @@ fn bucket(mut items: Vec<Item>, parent: Option<Cid>, emit: &mut impl FnMut(&Cid,
     let node_of = |level: u64, part: &[Item]| {
         let mut m = BTreeMap::new();
         m.insert("level".to_string(), Ipld::Integer(i128::from(level)));
-        m.insert("items".to_string(), Ipld::List(part.iter().map(|i| Ipld::List(vec![Ipld::String(i.key.clone()), i.value.clone()])).collect()));
+        m.insert(
+            "items".to_string(),
+            Ipld::List(
+                part.iter()
+                    .map(|i| Ipld::List(vec![Ipld::String(i.key.clone()), i.value.clone()]))
+                    .collect(),
+            ),
+        );
         encode(&Ipld::Map(m))
     };
     let mut level = 0u64;
@@ -280,13 +306,22 @@ fn bucket(mut items: Vec<Item>, parent: Option<Cid>, emit: &mut impl FnMut(&Cid,
             let bytes = node_of(level, open);
             let cid = block_cid(&bytes);
             emit(&cid, bytes);
-            let (count, size) = (open.iter().map(|i| i.count).sum::<u64>(), open.iter().map(|i| i.size).sum::<u64>());
+            let (count, size) = (
+                open.iter().map(|i| i.count).sum::<u64>(),
+                open.iter().map(|i| i.size).sum::<u64>(),
+            );
             let mut v = BTreeMap::new();
             v.insert("node".to_string(), Ipld::Link(cid));
             v.insert("count".to_string(), Ipld::Integer(i128::from(count)));
             v.insert("size".to_string(), Ipld::Integer(i128::from(size)));
             let key = open[0].key.clone();
-            up.push(Item { weight: key.len() + 70, key, value: Ipld::Map(v), count, size });
+            up.push(Item {
+                weight: key.len() + 70,
+                key,
+                value: Ipld::Map(v),
+                count,
+                size,
+            });
             open.clear();
             *w = 0;
         };
@@ -304,8 +339,12 @@ fn bucket(mut items: Vec<Item>, parent: Option<Cid>, emit: &mut impl FnMut(&Cid,
         close(&mut open, &mut w, &mut up);
         if up.len() == 1 {
             let only = up.remove(0);
-            let Ipld::Map(v) = &only.value else { unreachable!() };
-            let Some(Ipld::Link(cid)) = v.get("node") else { unreachable!() };
+            let Ipld::Map(v) = &only.value else {
+                unreachable!()
+            };
+            let Some(Ipld::Link(cid)) = v.get("node") else {
+                unreachable!()
+            };
             break (*cid, only.count, only.size);
         }
         items = up;
@@ -333,7 +372,13 @@ fn main() {
         ["put", root, file] => {
             let bytes = read(file);
             match store(root).put("blake3", &bytes) {
-                Ok(k) => println!("{}", text_of(&cid_of(RAW, &digest_of_label(k.as_str()).unwrap_or_else(|| fail("put".into()))))),
+                Ok(k) => println!(
+                    "{}",
+                    text_of(&cid_of(
+                        RAW,
+                        &digest_of_label(k.as_str()).unwrap_or_else(|| fail("put".into()))
+                    ))
+                ),
                 Err(e) => fail(format!("put: {e:?}")),
             }
         }
@@ -342,7 +387,9 @@ fn main() {
             match store(root).get(&store_label(&d)) {
                 // The store outlives the job: a name alone is not trusted. The bytes' own κ is
                 // computed again, and a blob that is not what its name says is refused.
-                Ok(Some(bytes)) if digest_of(&bytes) == d => std::fs::write(out, &bytes[..]).unwrap_or_else(|e| fail(format!("{out}: {e}"))),
+                Ok(Some(bytes)) if digest_of(&bytes) == d => {
+                    std::fs::write(out, &bytes[..]).unwrap_or_else(|e| fail(format!("{out}: {e}")))
+                }
                 Ok(Some(_)) => {
                     eprintln!("kappa: get: the blob named {k} is not those bytes; refused");
                     exit(3)
@@ -362,10 +409,14 @@ fn main() {
         ["label", k] => println!("blake3:{}", hex(&parse(k).1)),
         ["from-json", input, out] => {
             let text = read(input);
-            let value: Ipld = serde_ipld_dagjson::from_slice(&text).unwrap_or_else(|e| fail(format!("not DAG-JSON: {e}")));
+            let value: Ipld = serde_ipld_dagjson::from_slice(&text)
+                .unwrap_or_else(|e| fail(format!("not DAG-JSON: {e}")));
             let bytes = encode(&value);
             if bytes.len() > PAYLOAD {
-                fail(format!("a block of {} bytes is over {PAYLOAD}; refused", bytes.len()));
+                fail(format!(
+                    "a block of {} bytes is over {PAYLOAD}; refused",
+                    bytes.len()
+                ));
             }
             std::fs::write(out, &bytes).unwrap_or_else(|e| fail(format!("{out}: {e}")));
             println!("{}", text_of(&block_cid(&bytes)))
@@ -383,7 +434,8 @@ fn main() {
                 }
             }
             let value = decode(&bytes);
-            let json = serde_ipld_dagjson::to_vec(&value).unwrap_or_else(|e| fail(format!("dag-json: {e}")));
+            let json = serde_ipld_dagjson::to_vec(&value)
+                .unwrap_or_else(|e| fail(format!("dag-json: {e}")));
             println!("{}", String::from_utf8_lossy(&json))
         }
         ["block-of", file] => {
@@ -403,16 +455,30 @@ fn main() {
             let (_, key) = parse(key);
             let st = store(root);
             let mut memo = BTreeMap::new();
-            memo.insert("outputs".to_string(), Ipld::Map(links(outputs, |d| st.contains(&store_label(d)))));
-            write_new(root, "memo", &kappa_file_name(&store_label(&key)), &encode(&Ipld::Map(memo)));
+            memo.insert(
+                "outputs".to_string(),
+                Ipld::Map(links(outputs, |d| st.contains(&store_label(d)))),
+            );
+            write_new(
+                root,
+                "memo",
+                &kappa_file_name(&store_label(&key)),
+                &encode(&Ipld::Map(memo)),
+            );
         }
         ["recall", root, key] => {
             let (_, key) = parse(key);
-            let path = Path::new(root).join("memo").join(kappa_file_name(&store_label(&key)));
+            let path = Path::new(root)
+                .join("memo")
+                .join(kappa_file_name(&store_label(&key)));
             let bytes = std::fs::read(path).unwrap_or_else(|_| exit(1));
             let st = store(root);
-            let Ipld::Map(memo) = decode(&bytes) else { exit(1) };
-            let Some(Ipld::Map(outputs)) = memo.get("outputs") else { exit(1) };
+            let Ipld::Map(memo) = decode(&bytes) else {
+                exit(1)
+            };
+            let Some(Ipld::Map(outputs)) = memo.get("outputs") else {
+                exit(1)
+            };
             let mut shown = Vec::new();
             // Every output named must be present, or the memo is not trusted.
             for (role, link) in outputs {
@@ -441,7 +507,8 @@ fn main() {
                 let cid = block_cid(&encoded);
                 if let [dir] = rest {
                     std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(format!("{dir}: {e}")));
-                    std::fs::write(Path::new(dir).join(text_of(&cid)), &encoded).unwrap_or_else(|e| fail(format!("{dir}: {e}")));
+                    std::fs::write(Path::new(dir).join(text_of(&cid)), &encoded)
+                        .unwrap_or_else(|e| fail(format!("{dir}: {e}")));
                 }
                 next = Some(cid);
                 count += 1;
@@ -450,7 +517,10 @@ fn main() {
                     break;
                 }
             }
-            println!("{} {count}", text_of(&next.unwrap_or_else(|| fail("no block".into()))))
+            println!(
+                "{} {count}",
+                text_of(&next.unwrap_or_else(|| fail("no block".into())))
+            )
         }
         ["unblocks", root, dir, out] => {
             let mut cid = Some(parse(root));
@@ -463,13 +533,21 @@ fn main() {
                     eprintln!("kappa: block {name}: its bytes are not this κ; refused");
                     exit(3)
                 }
-                let Ipld::Map(block) = decode(&bytes) else { exit(3) };
-                let (Some(Ipld::Bytes(part)), true) = (block.get("data"), block.keys().all(|k| k == "data" || k == "next")) else {
+                let Ipld::Map(block) = decode(&bytes) else {
+                    exit(3)
+                };
+                let (Some(Ipld::Bytes(part)), true) = (
+                    block.get("data"),
+                    block.keys().all(|k| k == "data" || k == "next"),
+                ) else {
                     eprintln!("kappa: a block is {{ data, next? }}; refused");
                     exit(3)
                 };
                 let next = block.get("next");
-                if part.len() > PAYLOAD || (!first && part.len() != PAYLOAD && next.is_some()) || (next.is_some() && part.is_empty()) {
+                if part.len() > PAYLOAD
+                    || (!first && part.len() != PAYLOAD && next.is_some())
+                    || (next.is_some() && part.is_empty())
+                {
                     eprintln!("kappa: payloads are full but the first, and never empty before a next; refused");
                     exit(3)
                 }
@@ -502,11 +580,18 @@ fn main() {
                 }
                 match &st {
                     Some(st) => match st.put("blake3", &bytes) {
-                        Ok(k) if digest_of_label(k.as_str()).as_ref().map(|d| &d[..]) == Some(cid.hash().digest()) => {}
-                        Ok(k) => fail(format!("the store named block {} as {}; refused", text_of(cid), k.as_str())),
+                        Ok(k)
+                            if digest_of_label(k.as_str()).as_ref().map(|d| &d[..])
+                                == Some(cid.hash().digest()) => {}
+                        Ok(k) => fail(format!(
+                            "the store named block {} as {}; refused",
+                            text_of(cid),
+                            k.as_str()
+                        )),
                         Err(e) => fail(format!("put: {e:?}")),
                     },
-                    None => std::fs::write(Path::new(dir).join(text_of(cid)), &bytes).unwrap_or_else(|e| fail(format!("{dir}: {e}"))),
+                    None => std::fs::write(Path::new(dir).join(text_of(cid)), &bytes)
+                        .unwrap_or_else(|e| fail(format!("{dir}: {e}"))),
                 }
             };
             let mut parent = None;
@@ -515,7 +600,13 @@ fn main() {
             let mut words: Vec<String> = Vec::new();
             for word in rest {
                 match word.strip_prefix('@') {
-                    Some(list) => words.extend(String::from_utf8(read(list)).unwrap_or_else(|_| fail(format!("{list}: not UTF-8"))).lines().filter(|l| !l.is_empty()).map(str::to_string)),
+                    Some(list) => words.extend(
+                        String::from_utf8(read(list))
+                            .unwrap_or_else(|_| fail(format!("{list}: not UTF-8")))
+                            .lines()
+                            .filter(|l| !l.is_empty())
+                            .map(str::to_string),
+                    ),
                     None => words.push(word.to_string()),
                 }
             }
@@ -529,12 +620,17 @@ fn main() {
                     parent = Some(cid_of(DAG_CBOR, &d));
                     continue;
                 }
-                let (key, file) = word.split_once('=').unwrap_or_else(|| fail(format!("not KEY=FILE: {word}")));
+                let (key, file) = word
+                    .split_once('=')
+                    .unwrap_or_else(|| fail(format!("not KEY=FILE: {word}")));
                 if key.is_empty() || key.len() > 1024 || key.contains('\0') {
                     fail(format!("a key is 1 to 1024 bytes of text: {key}"));
                 }
                 // Keys in the order of their UTF-8 bytes, as S3 lists them.
-                if named.insert(key.as_bytes().to_vec(), (key.to_string(), file.to_string())).is_some() {
+                if named
+                    .insert(key.as_bytes().to_vec(), (key.to_string(), file.to_string()))
+                    .is_some()
+                {
                     fail(format!("key {key} given twice"));
                 }
             }
@@ -546,8 +642,17 @@ fn main() {
                 let mut e = BTreeMap::new();
                 e.insert("list".to_string(), Ipld::Link(list));
                 e.insert("size".to_string(), Ipld::Integer(bytes.len() as i128));
-                e.insert("sha256".to_string(), Ipld::String(hex(&sha2::Sha256::digest(&bytes))));
-                items.push(Item { weight: key.len() + 150, key, value: Ipld::Map(e), count: 1, size: bytes.len() as u64 });
+                e.insert(
+                    "sha256".to_string(),
+                    Ipld::String(hex(&sha2::Sha256::digest(&bytes))),
+                );
+                items.push(Item {
+                    weight: key.len() + 150,
+                    key,
+                    value: Ipld::Map(e),
+                    count: 1,
+                    size: bytes.len() as u64,
+                });
             }
             println!("{}", text_of(&bucket(items, parent, &mut emit)))
         }
