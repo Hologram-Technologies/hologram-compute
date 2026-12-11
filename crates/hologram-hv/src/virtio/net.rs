@@ -7,6 +7,10 @@
 //! (`hvListed`), and every address it resolves to must pass `hvEgress4`/`hvEgress6` (no private,
 //! loopback, link-local or reserved ranges, web ports only). A connection to a bare address the
 //! guest never looked up has no name, so it is never listed.
+//!
+//! Nothing reaches the guest from outside unless the host forwards a port ([`Forwards`]): a
+//! listener on `127.0.0.1` whose connections the same NAT opens toward the guest's port. There
+//! are none until one is asked for, and each is first put to the model (`hvForward`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
@@ -14,7 +18,7 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::Duration;
 
-use hologram_emulator::emulator::net::{Egress, EgressStatus, Nat, GUEST_MAC};
+use hologram_emulator::emulator::net::{Egress, EgressStatus, Nat, StdIngress, GUEST_MAC};
 
 use super::{Device, GuestMem, Queue, F_VERSION_1};
 use crate::policy;
@@ -180,20 +184,64 @@ impl Egress for PolicyEgress {
     }
 }
 
+/// The ports forwarded to the guest: listeners on this computer's loopback address.
+///
+/// A forward is opened and closed by the machine's owner, on the owner's thread; the device
+/// thread only accepts on the listeners it finds here.
+#[derive(Clone)]
+pub struct Forwards(std::sync::Arc<std::sync::Mutex<StdIngress>>);
+
+impl Default for Forwards {
+    fn default() -> Self {
+        Self(std::sync::Arc::new(
+            std::sync::Mutex::new(StdIngress::new()),
+        ))
+    }
+}
+
+impl Forwards {
+    /// Forward `127.0.0.1:host_port` (0: any free port) to the guest's `guest_port`. Returns
+    /// the host port.
+    ///
+    /// # Errors
+    ///
+    /// When the port cannot be listened on.
+    pub fn open(&self, host_port: u16, guest_port: u16) -> std::io::Result<u16> {
+        let mut i = self
+            .0
+            .lock()
+            .map_err(|_| std::io::Error::other("forwards"))?;
+        i.forward(host_port, guest_port)
+    }
+
+    /// Stop forwarding `host_port`. Returns whether it was forwarded.
+    pub fn close(&self, host_port: u16) -> bool {
+        self.0.lock().is_ok_and(|mut i| i.unforward(host_port))
+    }
+
+    /// The forwards: `(host port, guest port)`.
+    #[must_use]
+    pub fn list(&self) -> Vec<(u16, u16)> {
+        self.0.lock().map(|i| i.forwards()).unwrap_or_default()
+    }
+}
+
 /// The network device.
 pub struct Net {
     nat: Nat,
     egress: PolicyEgress,
+    forwards: Forwards,
     pending: VecDeque<Vec<u8>>,
 }
 
 impl Net {
-    /// A device whose traffic leaves through `egress`.
+    /// A device whose traffic leaves through `egress` and arrives through `forwards`.
     #[must_use]
-    pub fn new(egress: PolicyEgress) -> Self {
+    pub fn new(egress: PolicyEgress, forwards: Forwards) -> Self {
         Self {
             nat: Nat::new(),
             egress,
+            forwards,
             pending: VecDeque::new(),
         }
     }
@@ -252,6 +300,9 @@ impl Device for Net {
     }
     fn poll(&mut self, queues: &mut [Queue], mem: &dyn GuestMem) -> bool {
         self.nat.poll(&mut self.egress);
+        if let Ok(mut i) = self.forwards.0.lock() {
+            self.nat.poll_ingress(&mut *i);
+        }
         self.deliver(queues, mem)
     }
     fn reset(&mut self) {

@@ -1,7 +1,7 @@
 //! The native machine's guest agent.
 //!
 //! As PID 1 of the initrd it is `/init`: it mounts the kernel's filesystems, loads the modules
-//! the initrd carries (compressed, as the disk ships them; the kernel decompresses), mounts the
+//! the initrd carries (as the disk ships them, or unpacked by the monitor where the kernel cannot), mounts the
 //! root disk, leaves a copy of itself running, and hands PID 1 to the root's own `/sbin/init`.
 //! The copy moves into the root once the handover is done, mounts `/workspace` (9p), and serves
 //! commands on vsock port 1024 (see `hologram_hv::agent_proto`).
@@ -54,16 +54,16 @@ mod linux {
                 continue;
             };
             let params = c("");
+            // A `.ko` was unpacked by the monitor; any other is as the disk ships it, for the
+            // kernel to unpack.
+            let flags = if name.ends_with(".ko") {
+                0
+            } else {
+                MODULE_INIT_COMPRESSED_FILE
+            };
             let fd = std::os::fd::AsRawFd::as_raw_fd(&f);
             // SAFETY: `fd` is open for the call; `params` is a valid empty string.
-            let r = unsafe {
-                libc::syscall(
-                    libc::SYS_finit_module,
-                    fd,
-                    params.as_ptr(),
-                    MODULE_INIT_COMPRESSED_FILE,
-                )
-            };
+            let r = unsafe { libc::syscall(libc::SYS_finit_module, fd, params.as_ptr(), flags) };
             if r != 0 {
                 let e = std::io::Error::last_os_error();
                 if e.raw_os_error() != Some(libc::EEXIST) {

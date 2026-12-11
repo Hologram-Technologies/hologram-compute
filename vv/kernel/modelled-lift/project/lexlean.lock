@@ -1,0 +1,57 @@
+spec = "lexlean/lock/4"
+language = "1.2"
+compiler_semantics = "blake3:f16b3c6634a3e2dc8852a10dde7b5c3c65994eee1d59cfa4c2f06d53cd2936e0"
+project_config_kappa = "blake3:848daddeaa8eb4a43b48777fdf25ce65e8d652181b0a4f68c75c56c6985b1513"
+lean_toolchain = "leanprover/lean4:v4.32.2"
+
+[[workspace_file]]
+path = "lake-manifest.json"
+kappa = "blake3:0645a4d08943946a0929768f8da32cb24e68b4fa22d367be64f0027296f4a76f"
+
+[[workspace_file]]
+path = "lakefile.toml"
+kappa = "blake3:8a05392a552976966d977fd72a6843374d127a47c95ff40b9215e5f163cce9c2"
+
+[[workspace_file]]
+path = "lean-toolchain"
+kappa = "blake3:a97821a267801086f27c546268ed08ab29cf5a2d15de1258094c5f95ace394aa"
+
+[[package]]
+id = "lexlean.core"
+version = "1.2.0"
+kind = "builtin"
+source = "embedded"
+revision = "compiler-semantics"
+tree_kappa = "blake3:1335378be2ecc63829a21de194b8bb413376cf89a6586c45f65740af5a38dcff"
+manifest_kappa = "blake3:2849b32a5b173ab42d35386a7b3606db9d120c2ae64bec1ddbbf7c3b71089be5"
+imports = []
+
+[[package]]
+id = "lexlean.std.bool"
+version = "1.2.0"
+kind = "builtin"
+source = "embedded"
+revision = "compiler-semantics"
+tree_kappa = "blake3:7becccdde09615bd0fff4866cbaa12076ccc8b1c8417f7a3776ba42c238684e8"
+manifest_kappa = "blake3:cd851a8327cd69875094fccf04164e5fbb4f5ce866667ea48a36fbd7dec66c2a"
+imports = ["lexlean.core@1.2.0"]
+
+[[package]]
+id = "lexlean.std.nat"
+version = "1.2.0"
+kind = "builtin"
+source = "embedded"
+revision = "compiler-semantics"
+tree_kappa = "blake3:35eb218aadbdb0caf4fc8567e0052fc4c21cced95416a2df4c64bab9e87f7d0d"
+manifest_kappa = "blake3:de03ecbd4fb28dc206fb07a6ce449ec8752ad18303939e9343d77e30a32d018d"
+imports = ["lexlean.core@1.2.0", "lexlean.std.bool@1.2.0"]
+
+[[package]]
+id = "modelled.titles"
+version = "1.0.0"
+kind = "path"
+source = "glossary/modelled.titles"
+revision = "none"
+tree_kappa = "blake3:20b98a000d5d22fc93595e9d412d91e70b7c3daeb51a0d11724c927b8b77ade1"
+manifest_kappa = "blake3:2de1e5b6edad95ef833e236796e021995c15d7b537f8bb0df91fecc43050387c"
+imports = ["lexlean.core@1.2.0", "lexlean.std.nat@1.2.0"]

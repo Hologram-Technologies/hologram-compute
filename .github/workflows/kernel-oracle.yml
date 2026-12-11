@@ -19,6 +19,7 @@ on:
       # counted by the Kernel census workflow, which runs no lockstep leg
       - "!vv/kernel/census/**"
       - "!vv/kernel/coverage/**"
+      - "!vv/kernel/modelled-lift/**"
 
 permissions:
   contents: read
@@ -734,9 +735,9 @@ jobs:
           truncate -s 262144 "initrd/m/$file.ko"
           # Nothing in this machine calls crc32c through the crypto API, so that unit is given its caller.
           if [ "${{ matrix.watched }}" = crc32c ]; then mkdir initrd/m/callers && cp oracle/model/crc32c_caller.ko initrd/m/callers/; fi
-          # The load order is the native monitor's own list (crates/hologram-hv/src/boot.rs, MODULES).
+          # The load order: vv/kernel/kit/modules.txt (the native monitor's list as it stood; main has dropped it).
           # One unit has another file name in this release: crc32c_generic is crc32c-cryptoapi.
-          sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
+          grep -v '^#' vv/kernel/kit/modules.txt | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
           test "$(wc -l < initrd/m/order)" = 17
           echo "$file" > initrd/m/watched
           echo "$entries" > initrd/m/entries
@@ -844,7 +845,7 @@ jobs:
               cp unit-out/crc16-model.ko initrd-model/m/crc16.ko
               cp unit-out/crc32c-cryptoapi-model.ko initrd-model/m/crc32c-cryptoapi.ko
             fi
-            sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > "initrd-$units/m/order"
+            grep -v '^#' vv/kernel/kit/modules.txt | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > "initrd-$units/m/order"
             test "$(wc -l < "initrd-$units/m/order")" = 17
             echo crc16 > "initrd-$units/m/watched"
             echo crc16 > "initrd-$units/m/entries"

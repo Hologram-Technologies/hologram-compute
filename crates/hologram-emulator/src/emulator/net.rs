@@ -1292,6 +1292,25 @@ impl StdIngress {
         self.listeners.push((listener, guest_port));
         Ok(chosen)
     }
+
+    /// Stop forwarding host port `host_port`: its listener closes, so nothing new is accepted.
+    /// Connections already open run on until either side closes them. Returns whether the port
+    /// was forwarded.
+    pub fn unforward(&mut self, host_port: u16) -> bool {
+        let before = self.listeners.len();
+        self.listeners
+            .retain(|(l, _)| l.local_addr().map_or(true, |a| a.port() != host_port));
+        self.listeners.len() != before
+    }
+
+    /// The forwards: `(host port, guest port)`.
+    #[must_use]
+    pub fn forwards(&self) -> Vec<(u16, u16)> {
+        self.listeners
+            .iter()
+            .filter_map(|(l, g)| l.local_addr().ok().map(|a| (a.port(), *g)))
+            .collect()
+    }
 }
 
 #[cfg(feature = "std")]
