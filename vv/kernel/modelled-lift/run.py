@@ -637,6 +637,9 @@ def survey():
     # same function is not seen: "would lift" is an upper bound.
     INTRINSIC_NAMES = {"memcpy", "memmove", "memset"}
     lifted_record = {(record["unit"], record["symbol"]): record for record in records}
+    # every model that lifts with what it calls, with its census key, for structural.py (in the run only)
+    with open(os.path.join(work, "lifted-final.json"), "w", encoding="utf-8") as handle:
+        json.dump([dict(lifted_record[m], key=fact_of[m]["key"]) for m in lifted_final if m in lifted_record], handle)
     exported_any = {}
     for mark_, fact_ in fact_of.items():
         if not fact_.get("internal"):
