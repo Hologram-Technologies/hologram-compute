@@ -8,9 +8,11 @@
 #   sh vv/kernel/alpine/root.sh <out-folder>
 #
 # writes <out-folder>/disk.img, <out-folder>/packages.txt (every package and its version) and
-# <out-folder>/index/ (Alpine's signed package indexes the packages were taken from). Every file
-# in the disk carries one fixed time, so the same packages give the same bytes: root-kappa.sh
-# names the whole by one κ, and the workflows check that κ, not the live repository.
+# <out-folder>/index/ (Alpine's signed package indexes the packages were taken from), and
+# <out-folder>/tree.tar.zst: the root's files as one tar, sorted by name, every file at one fixed
+# time and owner by number, so the same packages give the same bytes (the disk image itself is
+# not byte for byte repeatable: mke2fs lays files out in the order the host lists them).
+# root-kappa.sh names the whole by one κ, and the workflows check that κ, not the live repository.
 # Needs docker, curl, sudo and mke2fs. ALPINE_VERSION and ALPINE_MINIROOTFS_SHA256 name the input.
 set -eu
 out=${1:?usage: root.sh <out-folder>}
@@ -63,6 +65,8 @@ sudo sh -c ": > '$work/root/etc/resolv.conf'"
 
 # One time on every file (the build's own edits would otherwise carry the hour they were made).
 sudo find "$work/root" -exec touch -h -d @1764806400 {} +
+sudo tar --sort=name --mtime=@1764806400 --numeric-owner --format=gnu -C "$work/root" -cf "$work/tree.tar" .
+zstd -q -f -T0 "$work/tree.tar" -o "$out/tree.tar.zst"
 rm -f "$out/disk.img"
 truncate -s 512M "$out/disk.img"
 sudo env E2FSPROGS_FAKE_TIME=1764806400 mke2fs -q -F -t ext4 -L root -U "$uuid" -E "hash_seed=$uuid" \

@@ -362,6 +362,7 @@ jobs:
             root/disk.img.zst
             root/packages.txt
             root/index
+            root/tree.tar.zst
           key: ${{ steps.keys.outputs.root }}
       - run: sudo apt-get install -y -q zstd b3sum >/dev/null
       - name: Build Alpine from its mini root file system
