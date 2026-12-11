@@ -1,0 +1,1 @@
+2a33b16b38818be0817cf366906cd0bc	b883f9e0178415c8af5db6c358727f18	bpf_remove_insns	14	agrees, defect not caught	4096	33	0	0	4063	0		calls=8 regions=1 kinds=argument0 width=4 stackless=1 width2=4	
