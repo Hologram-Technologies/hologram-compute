@@ -643,11 +643,11 @@ jobs:
           EOS
       - name: Called on the host, and the lifted definitions run on the same calls
         env:
-          ROWS_STORE: ${{ github.workspace }}/store
-          ROWS_PUSH: sh ${{ github.workspace }}/push-rows.sh
           PART: ${{ matrix.part }}
         run: |
           set -eu
+          # the job runs in a container: github.workspace is the host's path, GITHUB_WORKSPACE ours
+          export ROWS_STORE="$GITHUB_WORKSPACE/store" ROWS_PUSH="sh $GITHUB_WORKSPACE/push-rows.sh"
           : > order
           mkdir -p kept out
           here=$(pwd)
