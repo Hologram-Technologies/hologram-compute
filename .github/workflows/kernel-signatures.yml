@@ -79,13 +79,15 @@ jobs:
           step=$(( total / 24 + 1 ))
           awk -v s="$step" 'NR % s == 1' c.cmds > sample.cmds
           echo "sample: $(wc -l < sample.cmds) units of $total"
-          for mode in declared full; do
-            flag=""; [ "$mode" = declared ] && flag="--declared"
+          # At 05f58e20 the layout reader stops on unnamed bit-fields, and clang 19 has no declared
+          # mode: the sample is timed with and without layouts, in the full mode.
+          for mode in layouts plain; do
+            flag=""; [ "$mode" = layouts ] && flag="--layouts"
             ok=0; bad=0; late=0; fn=0; bytes=0; start=$(date +%s); worst=0
             while read -r cmd; do
               t0=$(date +%s)
               code=0
-              timeout 600 python3 -m uorc signatures --cmd "$cmd" --root "$PWD/linux" --layouts $flag > one.jsonl 2> one.err || code=$?
+              timeout 600 python3 -m uorc signatures --cmd "$cmd" --root "$PWD/linux" $flag > one.jsonl 2> one.err || code=$?
               t=$(( $(date +%s) - t0 )); [ "$t" -gt "$worst" ] && worst=$t
               if [ "$code" = 0 ]; then
                 ok=$((ok+1)); fn=$(( fn + $(grep -c '"row": *"function"' one.jsonl || true) )); bytes=$(( bytes + $(wc -c < one.jsonl) ))
@@ -97,7 +99,7 @@ jobs:
             if [ -s "why.$mode" ]; then grep -v '^$' "why.$mode" | sort | uniq -c | sort -rn | head -8 | sed "s/^/$mode refused: /"; fi
           done
           rm -f one.jsonl one.err
-      - name: Every unit, declared mode, four at once
+      - name: Every unit, without layouts, four at once
         run: |
           set -eu
           export PYTHONPATH="$PWD/uorc/src"
@@ -105,7 +107,7 @@ jobs:
           split -n l/4 -d c.cmds parts/p
           start=$(date +%s)
           for p in parts/p*; do
-            ( timeout 5400 python3 -m uorc signatures --cmds "$p" --root "$PWD/linux" --layouts --declared --out "out/$(basename "$p")" > /dev/null 2> "$p.err" || true ) &
+            ( timeout 5700 python3 -m uorc signatures --cmds "$p" --root "$PWD/linux" --out "out/$(basename "$p")" > /dev/null 2> "$p.err" || true ) &
           done
           wait
           echo "every unit: $(( $(date +%s) - start )) s"
@@ -135,6 +137,7 @@ jobs:
                   elif row.get("row") == "struct":
                       structs += 1
           print("summary keys: " + " ".join(sorted(keys)))
+          print("tables written: %d (a part stopped by its time limit writes no summary)" % len(glob.glob("out/*/**/*.sig.jsonl", recursive=True)))
           print("units in the summaries: %d; refused: %d" % (units, refused))
           print("function rows in main files: %d; distinct by name and file: %d; struct rows: %d" % (functions, len(names), structs))
           for why, count in sorted(causes.items(), key=lambda kv: -kv[1])[:12]:
