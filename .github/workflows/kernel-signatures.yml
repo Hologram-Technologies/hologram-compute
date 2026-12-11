@@ -90,9 +90,11 @@ jobs:
               if [ "$code" = 0 ]; then
                 ok=$((ok+1)); fn=$(( fn + $(grep -c '"row": *"function"' one.jsonl || true) )); bytes=$(( bytes + $(wc -c < one.jsonl) ))
               elif [ "$code" = 124 ]; then late=$((late+1))
-              else bad=$((bad+1)); fi
+              else bad=$((bad+1)); head -c 400 one.err | head -1 | sed -E "s/'[^']*'/Q/g; s#[^ ]*/[^ ]*#P#g; s/[0-9]+/N/g" | cut -c1-110 >> "why.$mode"; fi
             done < sample.cmds
             echo "$mode: $ok read, $bad refused, $late past 600 s; $fn function rows, $bytes bytes; $(( $(date +%s) - start )) s in all, slowest unit $worst s"
+            # Why, by kind: quoted words, paths and numbers are taken out of the compiler's first line.
+            if [ -s "why.$mode" ]; then sort "why.$mode" | uniq -c | sort -rn | head -8 | sed "s/^/$mode refused: /"; fi
           done
           rm -f one.jsonl one.err
       - name: Every unit, declared mode, four at once
@@ -108,7 +110,8 @@ jobs:
           wait
           echo "every unit: $(( $(date +%s) - start )) s"
           python3 - <<'EOF'
-          import glob, json, os
+          import glob, json, os, re
+          causes = {}
           units = refused = functions = structs = 0
           names = set()
           refused_files = []
@@ -121,6 +124,8 @@ jobs:
                   if not row.get("ok"):
                       refused += 1
                       refused_files.append(str(row.get("cmd") or "?").split("/linux/", 1)[-1])
+                      why = re.sub(r"\d+", "N", re.sub(r"[^ ]*/[^ ]*", "P", re.sub(r"'[^']*'", "Q", str(row.get("error") or ""))))[:110]
+                      causes[why] = causes.get(why, 0) + 1
           for path in glob.glob("out/*/**/*.sig.jsonl", recursive=True):
               for line in open(path, encoding="utf-8"):
                   row = json.loads(line)
@@ -132,7 +137,9 @@ jobs:
           print("summary keys: " + " ".join(sorted(keys)))
           print("units in the summaries: %d; refused: %d" % (units, refused))
           print("function rows in main files: %d; distinct by name and file: %d; struct rows: %d" % (functions, len(names), structs))
-          for name in sorted(refused_files)[:60]:
+          for why, count in sorted(causes.items(), key=lambda kv: -kv[1])[:12]:
+              print("refused by kind: %d: %s" % (count, why))
+          for name in sorted(refused_files)[:12]:
               print("refused: " + name)
           print("table size here: %d MiB (it stays in this job)" % (sum(os.path.getsize(p) for p in glob.glob("out/*/**/*.sig.jsonl", recursive=True)) // 1048576))
           EOF
