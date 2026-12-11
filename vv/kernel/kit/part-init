@@ -1,0 +1,96 @@
+#!/bin/busybox sh
+# The first program of a lockstep machine whose watched unit is part of a kernel module: load the
+# units in order, say where the unit's own code lies inside its module, wait to be told to go on,
+# let the unit's caller and its workload exercise it, then hand over to the distribution's own
+# init on its own disk. It is the same for every such unit: the order, the module, the unit's
+# symbols and entries, and what its caller must answer are given to it.
+/bin/busybox mkdir -p /proc /sys /dev /newroot
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mount -t devtmpfs dev /dev
+watched=$(/bin/busybox cat /m/watched)
+# A module's file may be named with hyphens; the kernel lists it with underscores.
+listed=$(echo "$watched" | /bin/busybox tr - _)
+for unit in $(/bin/busybox cat /m/order); do
+  if [ "$unit" = "$watched" ]; then
+    # The run holds the clocks from here until it has been told where the unit is: what the
+    # kernel does to load a module depends on the module's shape, and must cost no guest time.
+    echo UNIT-LOADING
+    read go < /dev/console
+    /bin/busybox insmod "/m/$unit.ko" || echo "UNIT-FAILED $unit"
+    # The unit's code is the span of its own symbols (/m/symbols: a name and a size in
+    # hexadecimal, a line) among the module's. A symbol of the module's other objects inside
+    # that span would mean the span is not the unit's alone: then no span is said. Addresses
+    # are read by their low 32 bits; the high 32 are all ones for every module.
+    /bin/busybox awk -v u="[$listed]" '
+      function hexval(s,   i, v) {
+        v = 0; s = tolower(s)
+        for (i = 1; i <= length(s); i++) v = v * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1
+        return v
+      }
+      # Eight digits written one at a time: this awk prints no number above 2147483647 in hex.
+      function hexof(v,   i, d, s) {
+        s = ""
+        for (i = 0; i < 8; i++) { d = v % 16; s = substr("0123456789abcdef", d + 1, 1) s; v = (v - d) / 16 }
+        return s
+      }
+      NR == FNR { size[$1] = hexval($2); wanted++; next }
+      $4 == u && ($2 == "t" || $2 == "T") {
+        if (substr($1, 1, 8) != "ffffffff") high++
+        a = hexval(substr($1, 9))
+        if ($3 in size) {
+          found++
+          if (!have || a < lo) lo = a
+          if (!have || a + size[$3] > hi) hi = a + size[$3]
+          have = 1
+        } else {
+          # The padding the compiler puts before a function carries the name of that function.
+          # A name that starts with .L is a label the compiler made inside a function.
+          n = $3; sub(/^__(pfx|cfi)_/, "", n)
+          if (!(n in size) && $3 !~ /^\.L/) { others += 0; other[others] = a; named[others] = $3; others++ }
+        }
+      }
+      END {
+        for (i = 0; i < others; i++) if (have && other[i] >= lo && other[i] < hi) { foreign++; print "UNIT-TEXT-FOREIGN " named[i] }
+        printf "UNIT-SYMBOLS %d of %d\n", found, wanted
+        if (!have || high || foreign || found != wanted)
+          printf "UNIT-TEXT-WRONG found %d of %d, %d of another object inside, %d outside the modules\n", found, wanted, foreign, high
+        else
+          printf "UNIT-TEXT 0xffffffff%s %d\n", hexof(lo), hi - lo
+      }' /m/symbols /proc/kallsyms
+    for entry in $(/bin/busybox cat /m/entries); do
+      /bin/busybox awk -v e="$entry" -v u="[$listed]" '$3 == e && $4 == u { print "UNIT-ENTRY 0x" $1 " " e }' /proc/kallsyms
+    done
+    echo UNIT-DESCRIBED
+    read go < /dev/console
+  else
+    /bin/busybox insmod "/m/$unit.ko" || echo "UNIT-FAILED $unit"
+  fi
+done
+# The caller calls every entry of the unit. What its calls add up to is compared with what the
+# unit's model answers for the same calls, computed when the unit was built.
+/bin/busybox insmod /m/unit_exercise.ko || echo "UNIT-FAILED unit_exercise"
+got=$(/bin/busybox cat /sys/module/unit_exercise/parameters/result)
+expected=$(/bin/busybox cat /m/expect)
+passed=yes
+if [ -z "$got" ] || [ "$got" != "$expected" ]; then
+  passed=no
+  echo "UNIT-EXERCISE-FAILED the caller's calls add up to ${got:-nothing}, the model answers $expected"
+fi
+# The workload is the kernel's own code calling the unit: a program that asks the module for
+# what the unit decides. It prints what it saw and fails if any of it is not as documented.
+if [ -x /bin/workload ]; then
+  if ! /bin/workload; then
+    passed=no
+    echo "UNIT-EXERCISE-FAILED the workload was not answered as documented"
+  fi
+fi
+if [ "$passed" = yes ]; then echo "UNIT-EXERCISED $got"; fi
+until [ -b /dev/vda ]; do /bin/busybox sleep 0.05; done
+/bin/busybox mount -t ext4 /dev/vda /newroot
+# The kernel's configuration, where a distribution keeps it and where a node's check reads it.
+/bin/busybox cp /m/config "/newroot/boot/config-$(/bin/busybox uname -r)"
+# A root that mounts nothing of its own before its first program needs its console to exist.
+/bin/busybox mount -t devtmpfs dev /newroot/dev
+/bin/busybox umount /proc /sys
+exec /bin/busybox switch_root /newroot /sbin/init

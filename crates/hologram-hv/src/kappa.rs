@@ -93,6 +93,11 @@ impl<'a> Reader<'a> {
     pub fn new(b: &'a [u8]) -> Self {
         Self { b }
     }
+    /// Whether nothing is left.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.b.is_empty()
+    }
     /// The next `n` bytes.
     ///
     /// # Errors
