@@ -174,7 +174,16 @@ def recheck(out, files, row, earlier):
     log = []
     counted, problem = lane.side_by_side(out, files["projected"], "differ", log)
     if problem or not counted or counted[1] != 0:
-        row["not_reused"] = "beside the original here: " + (problem or ("%d compared, %d differ" % counted if counted else "nothing compared"))[:200]
+        # rustc ends with "aborting due to N previous errors": the first error and where it is say why.
+        first = []
+        if problem and log:
+            said = log[-1].splitlines()
+            for at, line in enumerate(said):
+                if line.startswith("error"):
+                    first = [line.strip()] + [l.strip() for l in said[at + 1:at + 4] if l.strip().startswith("-->")]
+                    break
+        row["not_reused"] = "beside the original here: " + (problem or ("%d compared, %d differ" % counted if counted else "nothing compared"))[:200] \
+            + ("; first error: " + " ".join(first)[:300] if first else "")
         return False
     row.update({"checked": "kernel-checked", "differential": "%d compared, 0 differ" % counted[0], "defect": "not caught",
                 "lockstep": "not run", "inputs": earlier.get("inputs", "-")})
