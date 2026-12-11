@@ -344,7 +344,7 @@ jobs:
     if: ${{ needs.queue.outputs.batches != '[]' }}
     runs-on: ubuntu-24.04
     container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
-    timeout-minutes: 240
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -424,7 +424,7 @@ jobs:
     needs: [base, queue, lift]
     if: ${{ needs.queue.outputs.batches != '[]' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
@@ -937,7 +937,7 @@ jobs:
         shard: ${{ fromJSON(needs.queue.outputs.shards) }}
     runs-on: ubuntu-24.04
     container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
-    timeout-minutes: 240
+    timeout-minutes: 350
     env:
       LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
       CONFIGURATION_COMMIT: f68f0578c718219e5c9c0343522971813859368a
@@ -1093,7 +1093,7 @@ jobs:
           ASKED: ${{ inputs.batches }}
           LIMIT: ${{ inputs.limit }}
           LANE_ONLY: ${{ inputs.only }}
-          LIFT_SECONDS: "9900"
+          LIFT_SECONDS: "18000"
         run: |
           set -eu
           if [ "$LANE_PROJECT_ROOTS" = none ]; then echo "LexLean projects: not kept or reused in this run"; else
@@ -1303,7 +1303,7 @@ jobs:
     needs: [base, queue]
     if: ${{ needs.queue.outputs.record == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 340
+    timeout-minutes: 350
     env:
       LIMIT: ${{ inputs.limit }}
     steps:
@@ -1427,7 +1427,7 @@ jobs:
     needs: queue
     if: ${{ needs.queue.outputs.measure == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v6
       - name: The released LexLean, by name
