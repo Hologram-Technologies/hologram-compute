@@ -451,9 +451,9 @@ jobs:
           ls -l "initrd/m/$UNIT_MODULE.ko"
           test "$(stat -c %s "initrd/m/$UNIT_MODULE.ko")" -le 1048576
           truncate -s 1048576 "initrd/m/$UNIT_MODULE.ko"
-          # The load order is the native monitor's own list (crates/hologram-hv/src/boot.rs, MODULES).
+          # The load order: vv/kernel/kit/modules.txt (the native monitor's list as it stood; main has dropped it).
           # One unit has another file name in this release: crc32c_generic is crc32c-cryptoapi.
-          sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
+          grep -v '^#' vv/kernel/kit/modules.txt | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
           test "$(wc -l < initrd/m/order)" = 17
           # The module holding the unit is one the machine loads.
           grep -q -x "$UNIT_MODULE" initrd/m/order

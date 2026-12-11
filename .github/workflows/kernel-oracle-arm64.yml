@@ -552,8 +552,8 @@ jobs:
             model) cp unit-out/crc16-model.ko initrd/m/crc16.ko ;;
             defect) cp unit-out/crc16-defect.ko initrd/m/crc16.ko ;;
           esac
-          # The load order is the native monitor's own list (crates/hologram-hv/src/boot.rs, MODULES).
-          sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed 's/\.ko$//' > initrd/m/order
+          # The load order: vv/kernel/kit/modules.txt (the native monitor's list as it stood; main has dropped it).
+          grep -v '^#' vv/kernel/kit/modules.txt | grep -oE '[a-z0-9_]+\.ko' | sed 's/\.ko$//' > initrd/m/order
           test "$(wc -l < initrd/m/order)" = 17
           find initrd -exec touch -h -d @0 {} +
           (cd initrd && find . | LC_ALL=C sort | cpio --quiet -o -H newc --reproducible -R 0:0) > initrd.cpio
