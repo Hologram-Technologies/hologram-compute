@@ -1,0 +1,44 @@
+# The crc16 unit, as the unit kit reads it. Everything else this unit needs is written from here
+# by vv/kernel/kit/unit.py when the workflow runs. The four hand-written files beside this one are
+# what the Kernel oracle workflow still builds from; the kit's output for this description is
+# required to be the same bytes as they are.
+name = "crc16"
+# The file of torvalds/linux that gives way to the unit, the option that builds it, the header
+# that declares what it exports, and what the unit says of itself.
+upstream = "lib/crc/crc16.c"
+config = "CONFIG_CRC16"
+header = "linux/crc16.h"
+says = "CRC16 calculations"
+
+[model]
+repository = "holo-linux"
+ref = "phase1/crc16-parity"
+project = "units/crc16"
+root = "KernelUnit.Crc16.byteStep"
+
+[[export]]
+symbol = "crc16"
+shape = "fold"
+c = "u16 crc16(u16 crc, const u8 *buffer, size_t len)"
+# The model's step takes the value and one byte, each as this type, and answers the value.
+value = "u16"
+byte = "u16"
+
+# v7.3 keeps its table to itself (static); the table is exported here as in the first crc16 unit,
+# so that the unit the kit builds is the one already measured.
+[table]
+symbol = "crc16_table"
+c = "u16 const crc16_table[256]"
+reader = "crc16_byte"
+
+# The planted defect: this text, found once in the upstream file, becomes the other.
+[defect]
+find = "0xC0C1"
+replace = "0xC0C0"
+
+# ext4 calls crc16 for its group descriptors when a file system is made without metadata_csum.
+[workload]
+kind = "script"
+script = "../../exercise.script"
+# What the console shows when the defect's unit is refused by its caller.
+refused = 'ext4_check_descriptors: Checksum for group\|mounting /dev/loop0 on /mnt/u failed: Data consistency error'

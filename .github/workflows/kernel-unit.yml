@@ -1,0 +1,621 @@
+name: Kernel unit
+
+# One kernel unit, held to the original kernel: called once a unit by the Kernel units workflow,
+# with the unit's name. Everything this workflow does to a unit it reads from the unit's
+# description (vv/kernel/units/<name>/unit.toml) through the unit kit; no line here names a unit.
+#
+# The unit's model is projected to Rust by the released LexLean, built in the kernel's tree, and
+# run in lockstep beside the kernel's own code: twice as it is, compiled again, compiled as other
+# code, with a planted defect, and built from the model. What is built stays in the workflow's
+# cache. Passing means the unit matches its model by test, on the calls these runs made: not proof.
+on:
+  workflow_call:
+    inputs:
+      unit:
+        required: true
+        type: string
+      oracle_key:
+        required: true
+        type: string
+      tree_key:
+        required: true
+        type: string
+      root_key:
+        required: true
+        type: string
+      debian_snapshot:
+        required: true
+        type: string
+      # The holo-linux ref whose Kernel.Lockstep word judges two runs.
+      judge_ref:
+        required: true
+        type: string
+      # The content address of everything the unit is made from; its pass is recorded under it.
+      result_key:
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  UNIT: ${{ inputs.unit }}
+  DEBIAN_SNAPSHOT: ${{ inputs.debian_snapshot }}
+  PRISM_CODE: "0.11.14"
+  # The released LexLean that projects a unit's model to Rust, and the Rust that compiles it.
+  LEXLEAN_REPOSITORY: UOR-Foundation/LexLean
+  LEXLEAN_TAG: v0.4.6
+  LEXLEAN_BINARIES: lexlean-0.4.6-binaries.tar.gz
+  LEXLEAN_BINARIES_SHA256: 1d95d6c135ff3a992e036cb4fa9919bd556113c52f3c9e2fb1014fa6f1d18c16
+  LEXLEAN_BIN_SHA256: f3792df5f7c302742c4ee5ebb4104d40316afca645eb66da5a14859b9360c862
+  RUST_VERSION: "1.97.1"
+
+jobs:
+  describe:
+    name: The unit's description
+    runs-on: ubuntu-24.04
+    outputs:
+      model_repository: ${{ steps.read.outputs.model_repository }}
+      model_ref: ${{ steps.read.outputs.model_ref }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: read
+        run: |
+          set -eu
+          python3 vv/kernel/kit/unit.py gen vv/kernel/units "$UNIT" gen
+          cat gen/unit.env
+          . gen/unit.env
+          echo "model_repository=$UNIT_MODEL_REPOSITORY" >> "$GITHUB_OUTPUT"
+          echo "model_ref=$UNIT_MODEL_REF" >> "$GITHUB_OUTPUT"
+          # Where a file the kit writes also stands in the unit's folder, written by hand, the
+          # two must be the same bytes: the kit is then known to write what was measured.
+          for written in gen/*; do
+            kept="vv/kernel/units/$UNIT/$(basename "$written")"
+            if [ -f "$kept" ]; then cmp "$written" "$kept"; echo "the same bytes as the hand-written $kept"; fi
+          done
+          wc -l gen/*
+
+  projection:
+    name: Project the unit's model to Rust
+    needs: describe
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ github.repository_owner }}/${{ needs.describe.outputs.model_repository }}
+          ref: ${{ needs.describe.outputs.model_ref }}
+          path: model
+      - name: The released LexLean, by name
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git -C model rev-parse HEAD
+          mkdir -p "$RUNNER_TEMP/lexlean" && cd "$RUNNER_TEMP/lexlean"
+          gh release download "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          tar -xzf "$LEXLEAN_BINARIES"
+          bin=$(find . -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          chmod +x "$bin"
+          mkdir -p "$HOME/.local/bin" && cp "$bin" "$HOME/.local/bin/lexlean"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/lexlean" --version
+      - name: Lean's toolchain, as the unit pins it
+        run: |
+          set -eu
+          python3 repo/vv/kernel/kit/unit.py gen repo/vv/kernel/units "$UNIT" gen
+          . gen/unit.env
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat "model/$UNIT_MODEL_PROJECT/lean-toolchain")"
+      - name: Check, verify and project
+        run: |
+          set -eu
+          . gen/unit.env
+          export UNIT_MODEL_ROOT UNIT_PACKAGE
+          cd "model/$UNIT_MODEL_PROJECT"
+          if [ ! -f lexlean.lock ]; then echo "::warning::no lexlean.lock is committed; locking here"; lexlean lock; fi
+          lexlean check
+          # The request names the root, the package and the target with the digest this LexLean
+          # registers for it. It states nothing about certification: that is the result's to say.
+          lexlean production targets > targets.json
+          head -c 600 targets.json; echo
+          python3 - <<'PY'
+          import json, os
+          doc = json.load(open("targets.json"))
+          found = []
+          def walk(node):
+              if isinstance(node, dict):
+                  if node.get("id") == "rust-core" and "digest" in node:
+                      found.append(node["digest"])
+                  for value in node.values():
+                      walk(value)
+              elif isinstance(node, list):
+                  for value in node:
+                      walk(value)
+          walk(doc)
+          assert len(set(found)) == 1, found
+          request = {"spec": "lexlean/production-request/2",
+                     "roots": [{"root": os.environ["UNIT_MODEL_ROOT"],
+                                "package": {"name": os.environ["UNIT_PACKAGE"], "version": "0.1.0"},
+                                "targets": [{"id": "rust-core", "digest": found[0]}]}]}
+          json.dump(request, open("request.json", "w"), separators=(",", ":"))
+          print(json.dumps(request))
+          PY
+          lexlean production build --request request.json
+          bundle=$(find .lexlean/production -mindepth 1 -maxdepth 1 -type d)
+          test "$(echo "$bundle" | grep -c .)" = 1
+          lexlean production verify-artifact "$bundle"
+          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(json.dumps(r, indent=1)[:6000])' "$bundle/result.json"
+          # What LexLean's own record says of this projection: it must say kernel-checked.
+          python3 - "$bundle/result.json" <<'PY'
+          import json, sys
+          found = []
+          def walk(node):
+              if isinstance(node, dict):
+                  if "certification" in node:
+                      found.append(node["certification"])
+                  for value in node.values():
+                      walk(value)
+              elif isinstance(node, list):
+                  for value in node:
+                      walk(value)
+          walk(json.load(open(sys.argv[1])))
+          assert found, "the result states no certification"
+          for entry in found:
+              assert entry.get("status") == "kernel-checked", entry
+              print("LexLean's record:", json.dumps(entry, sort_keys=True))
+          PY
+          lib="$bundle/packages/rust-core/$UNIT_PACKAGE/src/lib.rs"
+          mkdir -p "$GITHUB_WORKSPACE/projected"
+          cp "$lib" "$GITHUB_WORKSPACE/projected/$UNIT_PACKAGE.rs"
+          cp "$bundle/result.json" "$GITHUB_WORKSPACE/projected/result.json"
+          cp lexlean.lock "$GITHUB_WORKSPACE/projected/lexlean.lock"
+          sha256sum "$GITHUB_WORKSPACE/projected/"*
+          wc -l "$GITHUB_WORKSPACE/projected/$UNIT_PACKAGE.rs"
+          grep -n 'forbid(unsafe_code)' "$GITHUB_WORKSPACE/projected/$UNIT_PACKAGE.rs"
+          echo "--- the export"
+          grep -n -A12 'pub fn run' "$GITHUB_WORKSPACE/projected/$UNIT_PACKAGE.rs"
+      # The projected model is the model's own text in another notation: not kernel code.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: projected-${{ inputs.unit }}
+          path: projected/
+
+  build:
+    name: Build the unit and its variants
+    needs: projection
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    steps:
+      - name: Debian's archive at one instant, and the toolchain
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd tar curl
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/download-artifact@v4
+        with:
+          name: projected-${{ inputs.unit }}
+          path: projected
+      - uses: actions/cache/restore@v4
+        with:
+          path: linux
+          key: ${{ inputs.tree_key }}
+          fail-on-cache-miss: true
+      - name: Rust, by version
+        run: |
+          set -eu
+          curl -sSfL https://sh.rustup.rs -o rustup-init.sh
+          sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
+          "$HOME/.cargo/bin/rustc" --version
+      - name: The model and its boundary, as one object
+        run: |
+          set -eu
+          python3 repo/vv/kernel/kit/unit.py gen repo/vv/kernel/units "$UNIT" gen
+          . gen/unit.env
+          mkdir unit && cp gen/*.rs "projected/$UNIT_PACKAGE.rs" unit/
+          cd unit
+          "$HOME/.cargo/bin/rustc" --edition 2021 --crate-type lib --crate-name "$UNIT_PACKAGE" --emit obj \
+            --target x86_64-unknown-none -C opt-level=3 -C codegen-units=1 -C panic=abort \
+            -C relocation-model=static -C code-model=kernel -C debuginfo=0 \
+            boundary.rs -o "$UNIT_PACKAGE.o"
+          echo "--- what the object asks of the kernel (must be nothing)"
+          llvm-nm -u "$UNIT_PACKAGE.o" | tee undefined.txt
+          test ! -s undefined.txt
+          llvm-nm --defined-only "$UNIT_PACKAGE.o"
+          llvm-size "$UNIT_PACKAGE.o"
+          if [ -n "$UNIT_TABLE" ]; then
+            echo "--- the unit's table, computed from the model"
+            "$HOME/.cargo/bin/rustc" --edition 2021 -C opt-level=1 -C linker=clang table.rs -o table
+            ./table > "${UNIT_IDENT}_table.h"
+            head -4 "${UNIT_IDENT}_table.h"
+            test "$(grep -c 0x "${UNIT_IDENT}_table.h")" = 32
+          fi
+          if [ "$UNIT_WORKLOAD" = caller ]; then
+            echo "--- what the caller's calls add up to, by the model"
+            "$HOME/.cargo/bin/rustc" --edition 2021 -C opt-level=2 -C linker=clang expect.rs -o expect
+            ./expect | tee expect.txt
+            test -s expect.txt
+          fi
+          echo "--- what the kit wrote, in lines"
+          wc -l ../gen/*
+      # In this copy of the tree only. The kernel's own source for the unit is compiled three
+      # more ways before it gives way to the unit built from the model.
+      - name: The kernel's own unit, compiled again, as other code, and with a planted defect
+        run: |
+          set -eu
+          . gen/unit.env
+          export UNIT_UPSTREAM UNIT_DEFECT_FIND UNIT_DEFECT_REPLACE
+          export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
+          mkdir -p unit-out
+          cd linux
+          test -s vmlinux.o
+          cp Module.symvers ../Module.symvers.kept
+          module="$UNIT_DIR/$UNIT_OBJECT.ko"
+          test "$(grep -c "^obj-\$($UNIT_CONFIG)[[:space:]]*+= $UNIT_OBJECT.o" "$UNIT_DIR/Makefile")" = 1
+          # The same source, compiled again.
+          touch "$UNIT_UPSTREAM"
+          make LLVM=1 LOCALVERSION= "$module"
+          cp "$module" ../unit-out/rebuilt.ko
+          # The same source as other code: optimised less and without inlining. It answers the
+          # same and takes a different number of instructions, which is what the harness's
+          # normalisation has to hide.
+          touch "$UNIT_UPSTREAM"
+          make LLVM=1 LOCALVERSION= KCFLAGS='-O1 -fno-inline -fno-unroll-loops' "$module"
+          cp "$module" ../unit-out/othercode.ko
+          # A planted defect: one constant of the unit's source changed, found exactly once.
+          cp "$UNIT_UPSTREAM" /tmp/upstream.kept
+          python3 - <<'PY'
+          import os
+          path = os.environ["UNIT_UPSTREAM"]
+          text = open(path).read()
+          find, replace = os.environ["UNIT_DEFECT_FIND"], os.environ["UNIT_DEFECT_REPLACE"]
+          assert text.count(find) == 1, f"{find} is found {text.count(find)} times in {path}"
+          open(path, "w").write(text.replace(find, replace))
+          print("the planted defect:", find, "becomes", replace)
+          PY
+          make LLVM=1 LOCALVERSION= "$module"
+          cp "$module" ../unit-out/defect.ko
+          cp /tmp/upstream.kept "$UNIT_UPSTREAM"
+      - name: The unit's caller, where nothing in the machine calls it
+        run: |
+          set -eu
+          . gen/unit.env
+          if [ "$UNIT_WORKLOAD" != caller ]; then echo "this unit is called by the machine's own work: no caller is built"; exit 0; fi
+          export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
+          mkdir caller && cp gen/unit_exercise.c caller/
+          echo 'obj-m := unit_exercise.o' > caller/Kbuild
+          cd linux
+          # The caller is built against the kernel's own list of exported symbols.
+          cp ../Module.symvers.kept Module.symvers
+          make LLVM=1 LOCALVERSION= M="$PWD/../caller" modules
+          cp ../caller/unit_exercise.ko ../unit-out/unit_exercise.ko
+          cp ../unit/expect.txt ../unit-out/expect.txt
+          modinfo ../unit-out/unit_exercise.ko
+      - name: The unit, built in the kernel's tree from its model
+        run: |
+          set -eu
+          . gen/unit.env
+          export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
+          cd linux
+          module="$UNIT_DIR/$UNIT_OBJECT.ko"
+          # The kernel's own source for the unit gives way to the unit's boundary.
+          rm "$UNIT_UPSTREAM"
+          cp "../gen/${UNIT_IDENT}_glue.c" "$UNIT_DIR/${UNIT_IDENT}_glue.c"
+          if [ -n "$UNIT_TABLE" ]; then cp "../unit/${UNIT_IDENT}_table.h" "$UNIT_DIR/${UNIT_IDENT}_table.h"; fi
+          cp "../unit/$UNIT_PACKAGE.o" "$UNIT_DIR/$UNIT_PACKAGE.o_shipped"
+          # The unit's object is shipped, not compiled here. This release names a unit by its
+          # sources, read from a command file beside each object, so the object's is written:
+          # the boundary and the projected model, both placed where it says, under names the
+          # kernel's build has no rule to compile (it would compile a model's .rs file itself).
+          cp ../unit/boundary.rs "$UNIT_DIR/${UNIT_IDENT}_unit_boundary.rs.txt"
+          cp "../unit/$UNIT_PACKAGE.rs" "$UNIT_DIR/${UNIT_IDENT}_unit_model.rs.txt"
+          {
+            echo "source_$UNIT_DIR/$UNIT_PACKAGE.o := $UNIT_DIR/${UNIT_IDENT}_unit_boundary.rs.txt"
+            echo "deps_$UNIT_DIR/$UNIT_PACKAGE.o := \\"
+            echo "  $UNIT_DIR/${UNIT_IDENT}_unit_model.rs.txt \\"
+          } > "$UNIT_DIR/.$UNIT_PACKAGE.o.cmd"
+          cat "$UNIT_DIR/.$UNIT_PACKAGE.o.cmd"
+          printf '%s\n' "$UNIT_OBJECT-y := ${UNIT_IDENT}_glue.o $UNIT_PACKAGE.o" >> "$UNIT_DIR/Makefile"
+          make LLVM=1 LOCALVERSION= "$module"
+          cp "$module" ../unit-out/model.ko
+          cd ..
+          llvm-strip --strip-debug unit-out/*.ko
+          modinfo unit-out/model.ko
+          # The kernel loads a unit only if it carries the kernel's own release.
+          release=$(cat linux/include/config/kernel.release)
+          echo "release: $release"
+          for built in unit-out/*.ko; do
+            modinfo -F vermagic "$built" | grep -q "^$release " || { echo "$built: $(modinfo -F vermagic "$built")"; exit 1; }
+          done
+          if cmp -s unit-out/rebuilt.ko unit-out/othercode.ko; then echo "the other code is the same bytes"; exit 1; fi
+          if cmp -s unit-out/rebuilt.ko unit-out/defect.ko; then echo "the planted defect changed no byte"; exit 1; fi
+          b3sum unit-out/*
+      # What was built stays in this workflow's cache: it is not published.
+      - uses: actions/cache/save@v4
+        with:
+          path: unit-out
+          key: unit-${{ inputs.unit }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  lockstep:
+    name: Lockstep run (${{ matrix.run }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - run: baseline-1
+          - run: baseline-2
+          - run: rebuilt
+          - run: othercode
+          - run: defect
+            # A unit with a planted defect must not get through the exercise.
+            exercise: fails
+          - run: model
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: ${{ inputs.oracle_key }}
+          fail-on-cache-miss: true
+      # A leg run again after its unit was built by an earlier attempt reads that attempt's unit.
+      - uses: actions/cache/restore@v4
+        with:
+          path: unit-out
+          key: unit-${{ inputs.unit }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: unit-${{ inputs.unit }}-${{ github.run_id }}-
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            root/disk.img.zst
+            root/packages.txt
+          key: ${{ inputs.root_key }}
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: harness
+          path: target/release/examples
+      - run: |
+          set -eu
+          chmod +x target/release/examples/lockstep && sha256sum target/release/examples/lockstep
+          ln -s out/oracle oracle
+          sudo apt-get install -y -q b3sum
+          b3sum oracle/vmlinux
+          python3 vv/kernel/kit/unit.py gen vv/kernel/units "$UNIT" gen
+      - name: The first program's shell, from Debian's snapshot
+        run: |
+          set -eu
+          docker run --rm -v "$PWD/busybox:/out" -e DEBIAN_SNAPSHOT debian:trixie-slim sh -euc '
+            rm -f /etc/apt/sources.list.d/*
+            echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+            apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update -q
+            cd /tmp && apt-get download -q busybox-static && dpkg-deb -x busybox-static_*.deb x
+            cp x/usr/bin/busybox /out/busybox || cp x/bin/busybox /out/busybox
+            dpkg-deb -f busybox-static_*.deb Version > /out/version'
+          cat busybox/version
+          sha256sum busybox/busybox
+      - name: The initrd, with the unit this run tests
+        run: |
+          set -eu
+          . gen/unit.env
+          mkdir -p initrd/bin initrd/m
+          cp busybox/busybox initrd/bin/busybox
+          install -m 755 vv/kernel/kit/init initrd/init
+          cp oracle/m/*.ko initrd/m/
+          cp oracle/.config initrd/m/config
+          # The kernel's own unit is the oracle's; every other run's was built for this run.
+          case "${{ matrix.run }}" in
+            baseline-*) cp "oracle/all/$UNIT_DIR/$UNIT_OBJECT.ko" "initrd/m/$UNIT_OBJECT.ko" ;;
+            *) cp "unit-out/${{ matrix.run }}.ko" "initrd/m/$UNIT_OBJECT.ko" ;;
+          esac
+          # The watched unit's file is the same length whatever was built: the kernel unpacks
+          # the initrd before the run can hold its clocks, and a longer file would cost it time.
+          ls -l "initrd/m/$UNIT_OBJECT.ko"
+          test "$(stat -c %s "initrd/m/$UNIT_OBJECT.ko")" -le 262144
+          truncate -s 262144 "initrd/m/$UNIT_OBJECT.ko"
+          # The load order is the native monitor's own list (crates/hologram-hv/src/boot.rs, MODULES).
+          # One unit has another file name in this release: crc32c_generic is crc32c-cryptoapi.
+          sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
+          test "$(wc -l < initrd/m/order)" = 17
+          # A unit the machine does not load is loaded after the machine's own.
+          if ! grep -q -x "$UNIT_OBJECT" initrd/m/order; then echo "$UNIT_OBJECT" >> initrd/m/order; fi
+          echo "$UNIT_OBJECT" > initrd/m/watched
+          printf '%s\n' $UNIT_ENTRIES > initrd/m/entries
+          if [ "$UNIT_WORKLOAD" = caller ]; then
+            cp unit-out/unit_exercise.ko initrd/m/unit_exercise.ko
+            cp unit-out/expect.txt initrd/m/expect
+          fi
+          find initrd -exec touch -h -d @0 {} +
+          sudo chown -R 0:0 initrd
+          (cd initrd && find . | LC_ALL=C sort | sudo cpio --quiet -o -H newc --reproducible) > initrd.cpio
+          b3sum initrd.cpio "initrd/m/$UNIT_OBJECT.ko"
+      - name: Run
+        run: |
+          set -eu
+          . gen/unit.env
+          zstd -q -d root/disk.img.zst -o disk.img
+          target/release/examples/lockstep \
+            --kernel oracle/vmlinux --initrd initrd.cpio --disk disk.img --ram-mib 1024 \
+            --cmdline "console=ttyS0 root=/dev/vda rw rdinit=/init nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0 init_on_free=1 systemd.default_device_timeout_sec=600 systemd.default_timeout_start_sec=600" \
+            --budget "${{ matrix.exercise == 'fails' && '14000000000' || '60000000000' }}" --script gen/exercise.script --out "${{ matrix.run }}" || status=$?
+          echo "--- what the first program said"
+          grep -a 'UNIT-\|insmod' "${{ matrix.run }}.console" | head -40 || true
+          echo "--- the last of the console"
+          tail -c 3000 "${{ matrix.run }}.console"
+          if [ "${{ matrix.exercise }}" = fails ]; then
+            # The planted defect: the kernel must have loaded the unit, and what calls the unit
+            # must have refused its answers. A defect that gets through is the failure.
+            if [ "${status:-0}" = 0 ]; then echo "the exercise completed on a unit with a planted defect"; exit 1; fi
+            if grep -a -q 'UNIT-FAILED' "${{ matrix.run }}.console"; then echo "the kernel refused the unit: nothing was tested"; exit 1; fi
+            grep -a "$UNIT_REFUSED" "${{ matrix.run }}.console"
+            echo "the planted defect stopped the exercise, as it must"
+            exit 0
+          fi
+          exit "${status:-0}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: run-${{ inputs.unit }}-${{ matrix.run }}
+          path: |
+            ${{ matrix.run }}.trace
+            ${{ matrix.run }}.record
+            ${{ matrix.run }}.console
+            ${{ matrix.run }}.blocks
+            ${{ matrix.run }}.calls
+            ${{ matrix.run }}.coverage
+
+  verdict:
+    name: Does the unit match its model
+    needs: [describe, lockstep]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ github.repository_owner }}/holo-linux
+          ref: ${{ inputs.judge_ref }}
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: run-${{ inputs.unit }}-*
+          merge-multiple: true
+          path: runs
+      - uses: actions/download-artifact@v4
+        with:
+          name: projected-${{ inputs.unit }}
+          path: projected
+      # The verdict is the model's: holo-linux's Kernel.Lockstep word is asked about each pair.
+      - name: Same bytes, same trace
+        run: |
+          set -eu
+          ask() {
+            # The byte 9 (a tab), then the two records as the text the harness wrote.
+            request="$(printf '\011')$(cat "runs/$1.record")$(cat "runs/$2.record")"
+            npx --yes "prism-code@$PRISM_CODE" eval "$request" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["summary"]["answers"][0]["response"])'
+          }
+          for run in baseline-1 baseline-2 rebuilt defect; do echo "== $run"; cat "runs/$run.trace"; done
+          twice=$(ask baseline-1 baseline-2); rebuilt=$(ask baseline-1 rebuilt); defect=$(ask baseline-1 defect)
+          echo "baseline twice:        $twice"
+          echo "baseline and rebuilt:  $rebuilt"
+          echo "baseline and defect:   $defect"
+          calls=$(grep '^unit-calls ' runs/baseline-1.trace | cut -d' ' -f2)
+          echo "calls into the unit on the baseline: $calls"
+          test "$(grep '^stop ' runs/baseline-1.trace | cut -d' ' -f2)" = 1
+          test "$calls" -gt 0
+          test "$twice" = "lockstep equal"
+          test "$rebuilt" = "lockstep equal"
+          case "$defect" in "lockstep differs "*) ;; *) echo "the planted defect was not seen"; exit 1 ;; esac
+          # A unit the kernel refused also differs. Every run here must have loaded its unit and been called.
+          for run in baseline-1 baseline-2 rebuilt defect; do
+            if grep -a -q 'UNIT-FAILED' "runs/$run.console"; then echo "$run: the kernel refused the unit"; exit 1; fi
+            test "$(grep '^unit-calls ' "runs/$run.trace" | cut -d' ' -f2)" -gt 0
+          done
+          { echo "twice=$twice"; echo "rebuilt=$rebuilt"; echo "defect=$defect"; } > lockstep.txt
+      # Call by call: what each run's unit returned, against the unit's projected model.
+      - name: Every recorded call, against the model
+        run: |
+          set -eu
+          python3 repo/vv/kernel/kit/unit.py gen repo/vv/kernel/units "$UNIT" gen
+          . gen/unit.env
+          mkdir vectors && cp gen/vectors.rs "projected/$UNIT_PACKAGE.rs" vectors/
+          rustc --version
+          rustc --edition 2021 -C opt-level=2 vectors/vectors.rs -o vectors/vectors
+          # The original kernel's unit, the same source as other code, and the unit built from
+          # the model: each must have answered every call as the model does.
+          # No pipe: a pipe into tee would report tee's success, not the comparison's failure.
+          for pair in baseline-1:baseline othercode:othercode model:model; do
+            status=0
+            vectors/vectors "runs/${pair%%:*}.calls" > "vectors-${pair##*:}.txt" || status=$?
+            cat "vectors-${pair##*:}.txt"
+            if [ "$status" != 0 ]; then echo "${pair%%:*}: the comparison did not pass (exit $status)"; exit 1; fi
+          done
+          # The model's unit must have got through the same exercise, loaded by the kernel.
+          test "$(grep '^stop ' runs/model.trace | cut -d' ' -f2)" = 1
+          if grep -a -q 'UNIT-FAILED\|UNIT-EXERCISE-FAILED' runs/model.console; then echo "the model's unit was refused"; exit 1; fi
+          # The planted defect must be seen here too: a run whose unit answers wrongly.
+          # Exit 1 is a call answered wrongly; 2 is a run with no call to judge, which proves nothing.
+          status=0; vectors/vectors runs/defect.calls || status=$?
+          if [ "$status" != 1 ]; then echo "the planted defect was not seen call by call (exit $status)"; exit 1; fi
+          echo "the planted defect is seen: its unit does not answer as the model does"
+      # Other code, loaded by the guest's own loader: reported, with what differs. See the
+      # finding in vv/kernel/README.md: the loader leaves the kernel's memory in a state that
+      # depends on the unit's shape, so these traces are compared call by call above.
+      - name: Other code in lockstep (reported)
+        run: |
+          set -u
+          ask() {
+            request="$(printf '\011')$(cat "runs/$1.record")$(cat "runs/$2.record")"
+            npx --yes "prism-code@$PRISM_CODE" eval "$request" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["summary"]["answers"][0]["response"])'
+          }
+          for run in othercode model; do
+            echo "== $run"; cat "runs/$run.trace"
+            echo "baseline and $run: $(ask baseline-1 "$run")"
+          done
+      # What the unit costs: instructions run inside the unit, a call, on the same exercise.
+      - name: The unit's cost beside the kernel's own
+        run: |
+          set -eu
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import os
+          def read(run):
+              values = {}
+              for line in open(f"runs/{run}.trace"):
+                  words = line.split()
+                  if words and words[0] in ("unit-instructions", "unit-calls", "instructions"):
+                      values[words[0]] = int(words[1])
+              return values
+          said = dict(line.rstrip("\n").split("=", 1) for line in open("lockstep.txt"))
+          unit = os.environ["UNIT"]
+          rows = [("the kernel's own", "baseline-1"), ("the same source as other code (-O1)", "othercode"), ("built from the LexLean model", "model")]
+          base = read("baseline-1")
+          own = base["unit-instructions"] / base["unit-calls"]
+          print(f"### {unit}: matches its model by test, not proof\n")
+          print("| The unit | Calls | Instructions inside the unit | A call | Against the kernel's own |")
+          print("|---|---|---|---|---|")
+          for label, run in rows:
+              v = read(run)
+              each = v["unit-instructions"] / v["unit-calls"]
+              print(f"| {label} | {v['unit-calls']:,} | {v['unit-instructions']:,} | {each:,.0f} | {each / own:.2f} |")
+          print()
+          print(f"- Lockstep, the whole machine: the kernel's own unit twice, `{said['twice']}`; compiled again, `{said['rebuilt']}`; with the planted defect, `{said['defect']}`.")
+          for run in ("baseline", "othercode", "model"):
+              print("- Call by call: " + open(f"vectors-{run}.txt").read().strip().splitlines()[-1].replace("runs/", ""))
+          print("- The planted defect was seen three ways: its caller refused it, the machine's trace differs, and its calls differ from the model's.")
+          print("- These are the calls this exercise made. Agreement on them is a test of the unit against its model, not a proof.")
+          PY
+
+  # A unit that passed is not run again while nothing it is made from changes: the pass is
+  # recorded under the address of its inputs. The record holds no built byte.
+  passed:
+    name: Passed, by the address of its inputs
+    needs: [build, lockstep, verdict]
+    if: ${{ inputs.result_key != '' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: mkdir passed && echo "${{ inputs.unit }} passed in run ${{ github.run_id }} at ${{ github.sha }}" > passed/note.txt
+      - uses: actions/cache/save@v4
+        with:
+          path: passed
+          key: ${{ inputs.result_key }}
