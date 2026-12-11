@@ -152,6 +152,7 @@ jobs:
       oracle_key: ${{ steps.keys.outputs.oracle }}
       tree_key: ${{ steps.keys.outputs.tree }}
       debian_snapshot: ${{ steps.keys.outputs.snapshot }}
+      linux_commit: ${{ steps.keys.outputs.linux_commit }}
       model_ref: ${{ steps.keys.outputs.model_ref }}
     steps:
       - name: Debian's archive at one instant
@@ -172,8 +173,13 @@ jobs:
           set -eu
           inputs="$KIT_RECIPE-$LINUX_COMMIT-$DEBIAN_SNAPSHOT-${{ hashFiles('configuration/fragment.config') }}"
           echo "oracle=kit-oracle-$inputs" | tee -a "$GITHUB_OUTPUT"
+          # The oracle's cache is named by what it is built from and nothing else, so a change to
+          # the harness, the kit or a unit reads the build back and does not make it again.
+          echo "the oracle's inputs: $inputs"
+          echo "their content address: $(printf '%s' "$inputs" | sha256sum | cut -d' ' -f1)"
           echo "tree=kit-tree-$inputs" | tee -a "$GITHUB_OUTPUT"
           echo "snapshot=$DEBIAN_SNAPSHOT" >> "$GITHUB_OUTPUT"
+          echo "linux_commit=$LINUX_COMMIT" >> "$GITHUB_OUTPUT"
           echo "model_ref=$MODEL_REF" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: built
@@ -413,4 +419,21 @@ jobs:
       tree_key: ${{ needs.oracle.outputs.tree_key }}
       root_key: ${{ needs.root.outputs.root_key }}
       debian_snapshot: ${{ needs.oracle.outputs.debian_snapshot }}
+      linux_commit: ${{ needs.oracle.outputs.linux_commit }}
       judge_ref: ${{ needs.oracle.outputs.model_ref }}
+
+  table:
+    name: Every unit, one table
+    needs: unit
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: row-*
+          path: rows
+      - run: |
+          set -eu
+          python3 vv/kernel/kit/unit.py table rows > table.md
+          cat table.md | tee -a "$GITHUB_STEP_SUMMARY"

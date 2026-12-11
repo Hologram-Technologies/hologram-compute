@@ -26,6 +26,10 @@ on:
       debian_snapshot:
         required: true
         type: string
+      # The commit of torvalds/linux every unit is tested against.
+      linux_commit:
+        required: true
+        type: string
       # The holo-linux ref whose Kernel.Lockstep word judges two runs.
       judge_ref:
         required: true
@@ -114,6 +118,21 @@ jobs:
           sh elan-init.sh -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/elan" toolchain install "$(cat "model/$UNIT_MODEL_PROJECT/lean-toolchain")"
+      # A wrong assumption about the kernel's file is refused here, by LexLean, before the build.
+      - name: What the kit assumes of the kernel's file, put to LexLean
+        run: |
+          set -eu
+          . gen/unit.env
+          sudo apt-get install -y -q b3sum > /dev/null
+          # The content address of the model's own text, before anything is added to this copy.
+          cat "model/$UNIT_MODEL_PROJECT"/src/*.lex.tex | b3sum | cut -d' ' -f1 > model.kappa
+          if [ -n "$UNIT_ASSUMES" ]; then
+            curl -sSfL --retry 5 "https://raw.githubusercontent.com/torvalds/linux/${{ inputs.linux_commit }}/$UNIT_UPSTREAM" -o upstream.c
+            python3 repo/vv/kernel/kit/unit.py assume repo/vv/kernel/units "$UNIT" upstream.c "model/$UNIT_MODEL_PROJECT/src"
+            rm upstream.c
+          else
+            echo "this unit's model states no assumptions about the kernel's file"
+          fi
       - name: Check, verify and project
         run: |
           set -eu
@@ -175,6 +194,7 @@ jobs:
           lib="$bundle/packages/rust-core/$UNIT_PACKAGE/src/lib.rs"
           mkdir -p "$GITHUB_WORKSPACE/projected"
           cp "$lib" "$GITHUB_WORKSPACE/projected/$UNIT_PACKAGE.rs"
+          cp "$GITHUB_WORKSPACE/model.kappa" "$GITHUB_WORKSPACE/projected/model.kappa"
           cp "$bundle/result.json" "$GITHUB_WORKSPACE/projected/result.json"
           cp lexlean.lock "$GITHUB_WORKSPACE/projected/lexlean.lock"
           sha256sum "$GITHUB_WORKSPACE/projected/"*
@@ -268,13 +288,16 @@ jobs:
           test "$(grep -c "^obj-\$($UNIT_CONFIG)[[:space:]]*+= $UNIT_OBJECT.o" "$UNIT_DIR/Makefile")" = 1
           # The same source, compiled again.
           touch "$UNIT_UPSTREAM"
-          make LLVM=1 LOCALVERSION= "$module"
+          make LLVM=1 LOCALVERSION= "$module" $UNIT_NEEDS
           cp "$module" ../unit-out/rebuilt.ko
+          # Kept to be measured: the kernel's own object for the upstream file.
+          mkdir -p ../facts/model && cp "${UNIT_UPSTREAM%.c}.o" ../facts/original.o
+          b3sum < "$UNIT_UPSTREAM" | cut -d' ' -f1 > ../facts/source.kernel
           # The same source as other code: optimised less and without inlining. It answers the
           # same and takes a different number of instructions, which is what the harness's
           # normalisation has to hide.
           touch "$UNIT_UPSTREAM"
-          make LLVM=1 LOCALVERSION= KCFLAGS='-O1 -fno-inline -fno-unroll-loops' "$module"
+          make LLVM=1 LOCALVERSION= KCFLAGS='-O1 -fno-inline -fno-unroll-loops' "$module" $UNIT_NEEDS
           cp "$module" ../unit-out/othercode.ko
           # A planted defect: one constant of the unit's source changed, found exactly once.
           cp "$UNIT_UPSTREAM" /tmp/upstream.kept
@@ -287,8 +310,9 @@ jobs:
           open(path, "w").write(text.replace(find, replace))
           print("the planted defect:", find, "becomes", replace)
           PY
-          make LLVM=1 LOCALVERSION= "$module"
+          make LLVM=1 LOCALVERSION= "$module" $UNIT_NEEDS
           cp "$module" ../unit-out/defect.ko
+          b3sum < "$UNIT_UPSTREAM" | cut -d' ' -f1 > ../facts/source.defect
           cp /tmp/upstream.kept "$UNIT_UPSTREAM"
       - name: The unit's caller, where nothing in the machine calls it
         run: |
@@ -313,8 +337,14 @@ jobs:
           cd linux
           module="$UNIT_DIR/$UNIT_OBJECT.ko"
           # The kernel's own source for the unit gives way to the unit's boundary.
-          rm "$UNIT_UPSTREAM"
-          cp "../gen/${UNIT_IDENT}_glue.c" "$UNIT_DIR/${UNIT_IDENT}_glue.c"
+          if [ -n "$UNIT_INSIDE" ]; then
+            # Functions of the kernel's own source give way. In this copy of the tree their
+            # definitions are taken out and their declarations left; the unit's object answers them.
+            python3 ../repo/vv/kernel/kit/unit.py takes ../repo/vv/kernel/units "$UNIT"
+          else
+            rm "$UNIT_UPSTREAM"
+            cp "../gen/${UNIT_IDENT}_glue.c" "$UNIT_DIR/${UNIT_IDENT}_glue.c"
+          fi
           if [ -n "$UNIT_TABLE" ]; then cp "../unit/${UNIT_IDENT}_table.h" "$UNIT_DIR/${UNIT_IDENT}_table.h"; fi
           cp "../unit/$UNIT_PACKAGE.o" "$UNIT_DIR/$UNIT_PACKAGE.o_shipped"
           # The unit's object is shipped, not compiled here. This release names a unit by its
@@ -329,9 +359,17 @@ jobs:
             echo "  $UNIT_DIR/${UNIT_IDENT}_unit_model.rs.txt \\"
           } > "$UNIT_DIR/.$UNIT_PACKAGE.o.cmd"
           cat "$UNIT_DIR/.$UNIT_PACKAGE.o.cmd"
-          printf '%s\n' "$UNIT_OBJECT-y := ${UNIT_IDENT}_glue.o $UNIT_PACKAGE.o" >> "$UNIT_DIR/Makefile"
-          make LLVM=1 LOCALVERSION= "$module"
+          if [ -n "$UNIT_INSIDE" ]; then
+            echo "$UNIT_OBJECT-y += $UNIT_PACKAGE.o" >> "$UNIT_DIR/Makefile"
+          else
+            printf '%s\n' "$UNIT_OBJECT-y := ${UNIT_IDENT}_glue.o $UNIT_PACKAGE.o" >> "$UNIT_DIR/Makefile"
+          fi
+          make LLVM=1 LOCALVERSION= "$module" $UNIT_NEEDS
           cp "$module" ../unit-out/model.ko
+          # Measured, not kept: what takes the place of the kernel's own object.
+          if [ -n "$UNIT_INSIDE" ]; then cp "${UNIT_UPSTREAM%.c}.o" ../facts/model/; else cp "$UNIT_DIR/${UNIT_IDENT}_glue.o" ../facts/model/; fi
+          cp "../unit/$UNIT_PACKAGE.o" ../facts/model/package.o
+          python3 ../repo/vv/kernel/kit/unit.py facts ../repo/vv/kernel/units "$UNIT" ../facts ../facts.json
           cd ..
           llvm-strip --strip-debug unit-out/*.ko
           modinfo unit-out/model.ko
@@ -344,6 +382,11 @@ jobs:
           if cmp -s unit-out/rebuilt.ko unit-out/othercode.ko; then echo "the other code is the same bytes"; exit 1; fi
           if cmp -s unit-out/rebuilt.ko unit-out/defect.ko; then echo "the planted defect changed no byte"; exit 1; fi
           b3sum unit-out/*
+      # Measurements only: sizes in bytes and the names of symbols. Nothing built is uploaded.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: facts-${{ inputs.unit }}
+          path: facts.json
       # What was built stays in this workflow's cache: it is not published.
       - uses: actions/cache/save@v4
         with:
@@ -428,8 +471,17 @@ jobs:
           # The watched unit's file is the same length whatever was built: the kernel unpacks
           # the initrd before the run can hold its clocks, and a longer file would cost it time.
           ls -l "initrd/m/$UNIT_OBJECT.ko"
-          test "$(stat -c %s "initrd/m/$UNIT_OBJECT.ko")" -le 262144
-          truncate -s 262144 "initrd/m/$UNIT_OBJECT.ko"
+          test "$(stat -c %s "initrd/m/$UNIT_OBJECT.ko")" -le "$UNIT_PAD"
+          # The unit's content addresses, before its file is made the one length: the file without
+          # what a debugger reads, and the code in it. Addresses are hashes; no built byte leaves.
+          strip --strip-debug -o addressed.ko "initrd/m/$UNIT_OBJECT.ko"
+          objcopy -O binary --only-section='.text*' addressed.ko addressed.text
+          {
+            echo "unit object $(b3sum < addressed.ko | cut -d' ' -f1)"
+            echo "unit code $(b3sum < addressed.text | cut -d' ' -f1)"
+          } > "${{ matrix.run }}.addresses"
+          rm addressed.ko addressed.text
+          truncate -s "$UNIT_PAD" "initrd/m/$UNIT_OBJECT.ko"
           # The load order is the native monitor's own list (crates/hologram-hv/src/boot.rs, MODULES).
           # One unit has another file name in this release: crc32c_generic is crc32c-cryptoapi.
           sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
@@ -446,6 +498,8 @@ jobs:
           sudo chown -R 0:0 initrd
           (cd initrd && find . | LC_ALL=C sort | sudo cpio --quiet -o -H newc --reproducible) > initrd.cpio
           b3sum initrd.cpio "initrd/m/$UNIT_OBJECT.ko"
+          echo "initrd $(b3sum < initrd.cpio | cut -d' ' -f1)" >> "${{ matrix.run }}.addresses"
+          cat "${{ matrix.run }}.addresses"
       - name: Run
         run: |
           set -eu
@@ -454,7 +508,7 @@ jobs:
           target/release/examples/lockstep \
             --kernel oracle/vmlinux --initrd initrd.cpio --disk disk.img --ram-mib 1024 \
             --cmdline "console=ttyS0 root=/dev/vda rw rdinit=/init nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0 init_on_free=1 systemd.default_device_timeout_sec=600 systemd.default_timeout_start_sec=600" \
-            --budget "${{ matrix.exercise == 'fails' && '14000000000' || '60000000000' }}" --script gen/exercise.script --out "${{ matrix.run }}" || status=$?
+            --budget "${{ matrix.exercise == 'fails' && '14000000000' || '60000000000' }}" ${UNIT_RECORD:+--record "$UNIT_RECORD"} --script gen/exercise.script --out "${{ matrix.run }}" || status=$?
           echo "--- what the first program said"
           grep -a 'UNIT-\|insmod' "${{ matrix.run }}.console" | head -40 || true
           echo "--- the last of the console"
@@ -480,6 +534,7 @@ jobs:
             ${{ matrix.run }}.blocks
             ${{ matrix.run }}.calls
             ${{ matrix.run }}.coverage
+            ${{ matrix.run }}.addresses
 
   verdict:
     name: Does the unit match its model
@@ -583,21 +638,24 @@ jobs:
               values = {}
               for line in open(f"runs/{run}.trace"):
                   words = line.split()
-                  if words and words[0] in ("unit-instructions", "unit-calls", "instructions"):
+                  if words and words[0] in ("unit-instructions", "unit-call-instructions", "unit-calls", "instructions"):
                       values[words[0]] = int(words[1])
+              # Where the unit is one function inside a module, the count is of the instructions
+              # the module ran inside the recorded calls, not of everything the module ran.
+              values["cost"] = values.get("unit-call-instructions") or values["unit-instructions"]
               return values
           said = dict(line.rstrip("\n").split("=", 1) for line in open("lockstep.txt"))
           unit = os.environ["UNIT"]
           rows = [("the kernel's own", "baseline-1"), ("the same source as other code (-O1)", "othercode"), ("built from the LexLean model", "model")]
           base = read("baseline-1")
-          own = base["unit-instructions"] / base["unit-calls"]
+          own = base["cost"] / base["unit-calls"]
           print(f"### {unit}: matches its model by test, not proof\n")
-          print("| The unit | Calls | Instructions inside the unit | A call | Against the kernel's own |")
+          print("| The unit | Calls | Instructions inside the unit's calls | A call | Against the kernel's own |")
           print("|---|---|---|---|---|")
           for label, run in rows:
               v = read(run)
-              each = v["unit-instructions"] / v["unit-calls"]
-              print(f"| {label} | {v['unit-calls']:,} | {v['unit-instructions']:,} | {each:,.0f} | {each / own:.2f} |")
+              each = v["cost"] / v["unit-calls"]
+              print(f"| {label} | {v['unit-calls']:,} | {v['cost']:,} | {each:,.0f} | {each / own:.2f} |")
           print()
           print(f"- Lockstep, the whole machine: the kernel's own unit twice, `{said['twice']}`; compiled again, `{said['rebuilt']}`; with the planted defect, `{said['defect']}`.")
           for run in ("baseline", "othercode", "model"):
@@ -605,6 +663,29 @@ jobs:
           print("- The planted defect was seen three ways: its caller refused it, the machine's trace differs, and its calls differ from the model's.")
           print("- These are the calls this exercise made. Agreement on them is a test of the unit against its model, not a proof.")
           PY
+      - uses: actions/download-artifact@v4
+        with:
+          name: facts-${{ inputs.unit }}
+          path: facts
+      # One row a unit: how complete, how lean, how fast, how safe.
+      - name: Content addresses, a leg and a stage
+        if: always()
+        run: |
+          set -eu
+          sudo apt-get install -y -q b3sum > /dev/null
+          status=0
+          python3 repo/vv/kernel/kit/unit.py addresses repo/vv/kernel/units "$UNIT" runs projected facts/facts.json addresses.json > addresses.md || status=$?
+          cat addresses.md | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: The unit's row
+        run: |
+          set -eu
+          python3 repo/vv/kernel/kit/unit.py row repo/vv/kernel/units "$UNIT" facts/facts.json runs gen projected lockstep.txt row.json > row.md
+          cat row.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: row-${{ inputs.unit }}
+          path: row.json
 
   # A unit that passed is not run again while nothing it is made from changes: the pass is
   # recorded under the address of its inputs. The record holds no built byte.
