@@ -1,0 +1,1 @@
+a6d569a366cf3419a4c6f672d2a688ee	3e69c7f4eb34ff97bd396aa7e7597a3f	fwnode_get_next_parent	7	agrees, defect not caught	4096	1	0	0	4095	0		calls=1 regions=1 kinds=argument0 width=8 stackless=1 width2=8	
