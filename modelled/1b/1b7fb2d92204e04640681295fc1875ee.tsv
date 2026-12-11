@@ -1,0 +1,1 @@
+1b7fb2d92204e04640681295fc1875ee	741e5fa5fbfea099aed930bf335f151f	ptl_uncore_cpu_init	12	not run							direct: calls or reads outside itself: lnl_uncore_msr_ops, mtl_uncore_cbox, mtl_uncore_cncu, ptl_msr_uncores, uncore_msr_uncores		

@@ -1,0 +1,1 @@
+1bd9653a85a19d0dbe7cb0b0b6ada6d8	f8a96ee35974fa58c41ec5f123bc3dfd	acpi_os_write_pci_configuration	25	not run							direct: calls or reads outside itself: raw_pci_ext_ops, raw_pci_ops		

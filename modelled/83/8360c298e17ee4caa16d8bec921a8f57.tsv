@@ -1,0 +1,1 @@
+8360c298e17ee4caa16d8bec921a8f57	da8131d1cff879a9183b64246db80c2b	mp_ioapic_registered	10	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:51:51: error: constant expression type mismatch: got t		

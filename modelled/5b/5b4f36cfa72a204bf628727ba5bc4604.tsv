@@ -1,0 +1,1 @@
+5b4f36cfa72a204bf628727ba5bc4604	5491704432ed9b3190e7cc7078782e5c	quirk_intel_ntb	17	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

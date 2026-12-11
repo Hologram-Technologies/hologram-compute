@@ -1,0 +1,1 @@
+52910fefc9326a18e1eeb23fc1a9649b	d9bf77b7d19cb24a3692390bfd1cf460	kallsyms_show_value	16	not run							direct: calls or reads outside itself: init_user_ns, kptr_restrict, sysctl_perf_event_paranoid		

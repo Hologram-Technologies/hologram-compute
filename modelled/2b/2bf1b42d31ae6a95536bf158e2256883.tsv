@@ -1,0 +1,1 @@
+2bf1b42d31ae6a95536bf158e2256883	189cd11dde32c023e5eb9fd073e57427	quirk_via_acpi	10	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

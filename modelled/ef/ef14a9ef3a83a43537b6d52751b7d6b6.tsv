@@ -1,0 +1,1 @@
+ef14a9ef3a83a43537b6d52751b7d6b6	2a4fb20558965624a045518578aef9a9	amd_init_l3_cache	16	not run							direct: calls or reads outside itself: amd_northbridges.0, amd_northbridges.2, boot_cpu_data, cpu_info		

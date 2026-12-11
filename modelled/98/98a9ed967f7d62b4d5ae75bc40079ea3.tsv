@@ -1,0 +1,1 @@
+98a9ed967f7d62b4d5ae75bc40079ea3	c43465c5a60f4b69ecee42a27d33693b	parse_acpi	43	not run							direct: calls or reads outside itself: acpi_disable_cmcff, acpi_disabled, acpi_force, acpi_gbl_copy_dsdt_locally, acpi_gbl_do_no		

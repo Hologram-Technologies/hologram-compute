@@ -1,0 +1,1 @@
+43540a153ec73018163ed4a95306c543	8f1dcadbffa64b313ccbdbdcd6ab266b	quirk_s3_64M	9	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

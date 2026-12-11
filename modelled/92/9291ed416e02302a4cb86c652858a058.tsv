@@ -1,0 +1,1 @@
+9291ed416e02302a4cb86c652858a058	1b80635aee1b3978fd6469e77ed9f3e1	x86_setup_perfctr	38	not run							direct: calls or reads outside itself: hw_cache_event_ids, hw_cache_extra_regs, perf_is_hybrid, x86_pmu		

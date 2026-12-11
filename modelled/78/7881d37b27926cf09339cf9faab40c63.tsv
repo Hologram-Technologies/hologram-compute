@@ -1,0 +1,1 @@
+7881d37b27926cf09339cf9faab40c63	b5bca2a976a30c202d04a58323e44638	restore_boot_irq_mode	7	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:48:51: error: constant expression type mismatch: got t		

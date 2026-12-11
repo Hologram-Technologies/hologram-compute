@@ -1,0 +1,1 @@
+bea1f0e0eee32c51c2940d3ec9d76f04	3dbe3cb11e2ae0c0eebe247dc91f0245	quirk_thunderbolt_hotplug_msi	7	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

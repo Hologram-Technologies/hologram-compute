@@ -1,0 +1,1 @@
+3d0116541db8ead7b3171a2accdbb9dc	3dd6b16af136f19c03bad39c080f5ebf	kvm_get_tsc_khz	4	not run							direct: calls or reads outside itself: boot_cpu_data, cpu_caps_set, hv_clock_per_cpu		

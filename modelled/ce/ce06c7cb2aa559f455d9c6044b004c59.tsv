@@ -1,0 +1,1 @@
+ce06c7cb2aa559f455d9c6044b004c59	1be28012308859914af4b36a462aa25f	quirk_no_flr	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

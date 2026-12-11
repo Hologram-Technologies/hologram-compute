@@ -1,0 +1,1 @@
+f3b8bd2156e86a51a3034e8efff440db	955b96a1804c6ee0fe270e4147f33953	parse_boot_params	37	not run							direct: calls or reads outside itself: ROOT_DEV, boot_params, bootloader_type, bootloader_version, root_mountflags, saved_video_		

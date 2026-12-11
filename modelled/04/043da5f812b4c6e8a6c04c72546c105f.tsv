@@ -1,0 +1,1 @@
+043da5f812b4c6e8a6c04c72546c105f	61bd370f9f3fba24062a367f512c6bb0	pci_quirk_wangxun_nic_acs	13	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

@@ -1,0 +1,1 @@
+b4f27714ba0be7a262772d36024f29af	4ed7eadddbf7d96ed7c25ebf4224286a	__vlan_get_protocol_offset	34	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:310:58: error: use of undefined metadata '!2'		

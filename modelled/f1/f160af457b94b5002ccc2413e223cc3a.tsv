@@ -1,0 +1,1 @@
+f160af457b94b5002ccc2413e223cc3a	7e6767c5529853c9ccc1ce688a1de02a	initmem_init	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:14:50: error: constant expression type mismatch: got t		

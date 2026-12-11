@@ -1,0 +1,1 @@
+7a85ce553c551071809ef31b1dc4d1fa	f875739548dc439a800550047bae7c12	apex_pci_fixup_class	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

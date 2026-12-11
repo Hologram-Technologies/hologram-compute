@@ -1,0 +1,1 @@
+81ed5a5a6b7791c06dacb240dadb52af	850c089825cc7cd55630d457ac4fc166	core_guest_get_msrs	26	not run							direct: calls or reads outside itself: cpu_hw_events, perf_is_hybrid, x86_pmu		

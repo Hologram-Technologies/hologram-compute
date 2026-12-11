@@ -1,0 +1,1 @@
+9f067d09a4e9d8d9c6452a42c86d5ff0	d867dcfeb39cfbf0c88890de49b76d19	nvl_uncore_cpu_init	15	not run							direct: calls or reads outside itself: mtl_uncore_cbox, mtl_uncore_cncu, nvl_msr_uncores, ptl_uncore_santa, uncore_msr_uncores		

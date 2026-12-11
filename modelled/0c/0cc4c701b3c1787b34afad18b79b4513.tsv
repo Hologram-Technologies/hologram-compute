@@ -1,0 +1,1 @@
+0cc4c701b3c1787b34afad18b79b4513	d1a9c663ef72f989c68d34250ad32f5f	acpi_penalize_sci_irq	10	not run							direct: calls or reads outside itself: sci_irq, sci_penalty		

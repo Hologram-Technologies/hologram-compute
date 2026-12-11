@@ -1,0 +1,1 @@
+b4f75483dc9f74fb70d6a488ff10337b	a8b17fc4df854df72a2157bcebe1ab1a	pci_quirk_mf_endpoint_acs	12	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		
