@@ -23,11 +23,12 @@
 //!                                   payload bytes cut from the end; prints the first block's CID
 //!                                   and the count; writes each block to DIR/<CID> if given
 //! kappa unblocks CID DIR OUT        the chain read back from DIR, every block checked
-//! kappa bucket DIR [parent=CID] KEY=FILE… | @LIST
+//! kappa bucket DIR|--store ROOT [parent=CID] KEY=FILE… | @LIST
 //!                                   one hologram.bucket/2 version naming each FILE under KEY
 //!                                   (or each KEY=FILE line of LIST):
 //!                                   every block (chains, block lists, tree nodes, the version)
-//!                                   to DIR/<CID>; prints the version's CID
+//!                                   to DIR/<CID>, or put into the κ store ROOT; prints the
+//!                                   version's CID
 //! ```
 //!
 //! A bucket (the form of Hologram's kappa-bucket.mjs, matched by test vectors, no code shared):
@@ -482,14 +483,31 @@ fn main() {
             }
             std::fs::write(out, &data).unwrap_or_else(|e| fail(format!("{out}: {e}")))
         }
-        ["bucket", dir, rest @ ..] => {
+        ["bucket", first, rest @ ..] => {
             use sha2::Digest;
-            std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(format!("{dir}: {e}")));
+            // `--store ROOT`: every block put into the κ store at ROOT (put's layout, by the same
+            // BLAKE3 digest as its CID, checked); otherwise each block to DIR/<CID>.
+            let (into_store, dir, rest) = match (*first, rest) {
+                ("--store", [root, more @ ..]) => (true, *root, more),
+                ("--store", []) => fail("--store needs a ROOT".into()),
+                (dir, more) => (false, dir, more),
+            };
+            let st = into_store.then(|| store(dir));
+            if !into_store {
+                std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(format!("{dir}: {e}")));
+            }
             let mut emit = |cid: &Cid, bytes: Vec<u8>| {
                 if bytes.len() > PAYLOAD + 64 {
                     fail(format!("a block of {} bytes; refused", bytes.len()));
                 }
-                std::fs::write(Path::new(dir).join(text_of(cid)), &bytes).unwrap_or_else(|e| fail(format!("{dir}: {e}")));
+                match &st {
+                    Some(st) => match st.put("blake3", &bytes) {
+                        Ok(k) if digest_of_label(k.as_str()).as_ref().map(|d| &d[..]) == Some(cid.hash().digest()) => {}
+                        Ok(k) => fail(format!("the store named block {} as {}; refused", text_of(cid), k.as_str())),
+                        Err(e) => fail(format!("put: {e:?}")),
+                    },
+                    None => std::fs::write(Path::new(dir).join(text_of(cid)), &bytes).unwrap_or_else(|e| fail(format!("{dir}: {e}"))),
+                }
             };
             let mut parent = None;
             let mut named: BTreeMap<Vec<u8>, (String, String)> = BTreeMap::new();
@@ -537,7 +555,7 @@ fn main() {
             eprintln!(
                 "usage: kappa of FILE | put ROOT FILE | get ROOT κ OUT | cid κ [CODEC] | label κ | from-json IN OUT | to-json IN [CID] \
                  | block-of FILE | step-key STEP TOOL ROLE=κ… | memo ROOT KEY ROLE=κ… | recall ROOT KEY | blocks FILE [DIR] | unblocks CID DIR OUT \
-                 | bucket DIR [parent=CID] KEY=FILE…"
+                 | bucket DIR|--store ROOT [parent=CID] KEY=FILE…"
             );
             exit(2)
         }
