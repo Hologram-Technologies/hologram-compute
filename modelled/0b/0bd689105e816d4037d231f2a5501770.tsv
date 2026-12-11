@@ -1,0 +1,1 @@
+0bd689105e816d4037d231f2a5501770	50bc60b2b622a93c33e4eaa703ac703d	skb_flow_get_icmp_tci	21	modelled	4096	2281	0	180	1635	73		calls=8 regions=1 kinds=stack width=8 stackless=0 width2=0	
