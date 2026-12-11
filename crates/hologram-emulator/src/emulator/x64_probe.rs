@@ -17,7 +17,9 @@
 //!
 //! The same probe records every call into the unit's entry points (its
 //! arguments, the bytes its second argument points at, its result) and which
-//! of its instructions ran. A call is a test vector; an instruction that never
+//! of its instructions ran. Asked to ([`Cpu::probe_memory`]), it also keeps
+//! what each argument points at, before and after the call: that is how a
+//! unit handed a record by address is compared. A call is a test vector; an instruction that never
 //! ran is code no run has said anything about.
 
 use super::{BlkRecord, Cpu, RAX, RCX, RDI, RDX, RSI, RSP};
@@ -79,6 +81,17 @@ pub struct UnitRecord {
     pub short_length: bool,
 }
 
+/// The memory three arguments of one call point at: see [`Cpu::probe_memory`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnitMemory {
+    /// The bytes at each of the first three arguments when the call was
+    /// entered; empty where an argument is not the address of mapped memory.
+    pub before: [Vec<u8>; 3],
+    /// The bytes at those same three addresses when the call returned; all
+    /// empty while it has not.
+    pub after: [Vec<u8>; 3],
+}
+
 /// What a machine is asked to watch: see the module's own words.
 pub(super) struct UnitProbe {
     text: Range<u64>,
@@ -88,6 +101,10 @@ pub(super) struct UnitProbe {
     /// stack pointer it was entered with.
     open: Vec<(usize, u64, u64)>,
     calls: Vec<UnitCall>,
+    /// How many bytes to keep of what each argument points at; 0 keeps none.
+    memory_bytes: usize,
+    /// One entry for each of `calls`, when `memory_bytes` is not 0.
+    memory: Vec<UnitMemory>,
     covered: BTreeSet<u64>,
     steps: u64,
     /// Instructions of the unit run while a recorded call was open.
@@ -109,12 +126,36 @@ impl Cpu {
             data_limit,
             open: Vec::new(),
             calls: Vec::new(),
+            memory_bytes: 0,
+            memory: Vec::new(),
             call_steps: 0,
             record: None,
             watches: Vec::new(),
             covered: BTreeSet::new(),
             steps: 0,
         }));
+    }
+
+    /// For every call recorded from here on, also keep `bytes` bytes of what
+    /// each of its first three arguments points at, on entry and on return.
+    /// A unit whose entries take a record by address, or answer through one,
+    /// is compared by these: its registers alone do not say what it read or
+    /// wrote. Ask right after [`Cpu::probe_unit`], before any call, so that
+    /// [`Cpu::unit_memory`] has one entry for each of [`Cpu::unit_calls`].
+    /// Nothing is kept, and nothing else changes, unless this is asked.
+    pub fn probe_memory(&mut self, bytes: usize) {
+        if let Some(p) = self.probe.as_mut() {
+            p.memory_bytes = bytes;
+            // Calls recorded before this was asked have nothing kept.
+            p.memory.resize(p.calls.len(), UnitMemory::default());
+        }
+    }
+
+    /// What the arguments of each recorded call pointed at, in the order of
+    /// [`Cpu::unit_calls`]; empty unless [`Cpu::probe_memory`] was asked.
+    #[must_use]
+    pub fn unit_memory(&self) -> &[UnitMemory] {
+        self.probe.as_ref().map_or(&[], |p| &p.memory)
     }
 
     /// Ask the probe to record a structure with each call (see [`UnitRecord`]).
@@ -218,19 +259,31 @@ impl Cpu {
             return false;
         };
         let rip = self.rip;
-        if let Some(&(call, ret, rsp)) = p.open.last() {
-            if rip == ret && self.r[RSP] == rsp.wrapping_add(8) {
-                p.calls[call].ret = Some(self.r[RAX]);
-                if let Some(record) = p.record {
-                    let at = p.calls[call].record_at;
-                    p.calls[call].record_after = self.probe_read(at, record.size).unwrap_or_default();
-                }
-                for at in 0..p.calls[call].watched.len() {
-                    let (address, size) = (p.calls[call].watched[at].0, p.calls[call].watched[at].1.len());
-                    p.calls[call].watched[at].2 = self.probe_read(address, size).unwrap_or_default();
-                }
-                p.open.pop();
+        // An entry that ends by jumping to another entry shares its return with
+        // it: every open call this instruction returns from is closed, not only
+        // the innermost.
+        while let Some(&(call, ret, rsp)) = p.open.last() {
+            if rip != ret || self.r[RSP] != rsp.wrapping_add(8) {
+                break;
             }
+            p.calls[call].ret = Some(self.r[RAX]);
+            if let Some(record) = p.record {
+                let at = p.calls[call].record_at;
+                p.calls[call].record_after = self.probe_read(at, record.size).unwrap_or_default();
+            }
+            if p.memory_bytes != 0 {
+                let (bytes, args) = (p.memory_bytes, p.calls[call].args);
+                let after = args.map(|at| self.probe_read(at, bytes).unwrap_or_default());
+                p.memory[call].after = after;
+            }
+            for at in 0..p.calls[call].watched.len() {
+                let (address, size) = (
+                    p.calls[call].watched[at].0,
+                    p.calls[call].watched[at].1.len(),
+                );
+                p.calls[call].watched[at].2 = self.probe_read(address, size).unwrap_or_default();
+            }
+            p.open.pop();
         }
         let inside = p.text.contains(&rip);
         if inside {
@@ -253,9 +306,19 @@ impl Cpu {
                 };
                 let want = (length as usize).min(p.data_limit);
                 let data = self.probe_read(self.r[RSI], want).unwrap_or_default();
+                let args = [self.r[RDI], self.r[RSI], self.r[RDX]];
+                if p.memory_bytes != 0 {
+                    let bytes = p.memory_bytes;
+                    let before = args.map(|at| self.probe_read(at, bytes).unwrap_or_default());
+                    p.memory.push(UnitMemory {
+                        before,
+                        after: Default::default(),
+                    });
+                }
                 let (mut record_at, mut recorded, mut pointed) = (0u64, Vec::new(), Vec::new());
                 if let Some(record) = p.record {
-                    record_at = [self.r[RDI], self.r[RSI], self.r[RDX], self.r[RCX]][record.argument];
+                    record_at =
+                        [self.r[RDI], self.r[RSI], self.r[RDX], self.r[RCX]][record.argument];
                     recorded = self.probe_read(record_at, record.size).unwrap_or_default();
                     if let Some((offset, len)) = record.pointer {
                         if recorded.len() >= offset + 8 {
@@ -269,18 +332,29 @@ impl Cpu {
                     }
                 }
                 let index = p.entries.iter().position(|&e| e == rip).unwrap_or(0);
-                let registers = [self.r[RDI], self.r[RSI], self.r[RDX], self.r[RCX], self.r[8], self.r[9]];
+                let registers = [
+                    self.r[RDI],
+                    self.r[RSI],
+                    self.r[RDX],
+                    self.r[RCX],
+                    self.r[8],
+                    self.r[9],
+                ];
                 let mut watched = Vec::new();
                 for watch in p.watches.clone() {
                     if watch.entry == index && watch.argument < 6 {
                         let address = registers[watch.argument];
-                        watched.push((address, self.probe_read(address, watch.size).unwrap_or_default(), Vec::new()));
+                        watched.push((
+                            address,
+                            self.probe_read(address, watch.size).unwrap_or_default(),
+                            Vec::new(),
+                        ));
                     }
                 }
                 p.open.push((p.calls.len(), ret, rsp));
                 p.calls.push(UnitCall {
                     entry: rip,
-                    args: [self.r[RDI], self.r[RSI], self.r[RDX]],
+                    args,
                     data,
                     ret: None,
                     record_at,

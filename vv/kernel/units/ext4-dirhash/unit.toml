@@ -24,7 +24,7 @@ needs = ["fs/jbd2/jbd2.ko", "fs/mbcache.ko", "lib/crc/crc16.ko"]
 
 [model]
 repository = "holo-linux"
-ref = "unit/ext4-dirhash"
+ref = "6401e4a4bd1c38d075cb740141bdf0d5090d89af"  # unit/ext4-dirhash as last measured (run 48180388963)
 project = "units/ext4-dirhash"
 root = "KernelUnit.Ext4Dirhash.transform"
 

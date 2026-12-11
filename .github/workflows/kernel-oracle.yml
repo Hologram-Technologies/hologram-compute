@@ -16,6 +16,9 @@ on:
     paths:
       - ".github/workflows/kernel-oracle.yml"
       - "vv/kernel/**"
+      # counted by the Kernel census workflow, which runs no lockstep leg
+      - "!vv/kernel/census/**"
+      - "!vv/kernel/coverage/**"
 
 permissions:
   contents: read
@@ -39,10 +42,10 @@ env:
   DEBIAN_SNAPSHOT: 20261201T000000Z
   # The model that states the configuration, and the prism-code that reads it.
   MODEL_REPOSITORY: ${{ github.repository_owner }}/holo-linux
-  MODEL_REF: phase1/crc16-parity
+  MODEL_REF: phase1/crc32c-unit
   PRISM_CODE: "0.11.14"
   # Raise when the build steps below change: what is built is kept under a name made of its inputs.
-  ORACLE_RECIPE: "7"
+  ORACLE_RECIPE: "8"
   # k3s v1.37.3+k3s1: the script `k3s check-config` runs, by commit and by its bytes.
   K3S_COMMIT: 77c474604bef328a4fd421fd5161c9ab3acedf32
   K3S_CHECK_SHA256: 6bcb732ad5185b8e6589d38b2d21a67c677b45336e418dddba027283ebfea5d4
@@ -248,6 +251,20 @@ jobs:
           make LLVM=1 LOCALVERSION= lib/crc/crc16.ko
           cp lib/crc/crc16.ko ../out/oracle/variants/crc16-defect.ko
           cp /tmp/crc16.c lib/crc/crc16.c
+          # The second watched unit, crc32c as the crypto API offers it: the same three variants.
+          touch crypto/crc32c.c
+          make LLVM=1 LOCALVERSION= crypto/crc32c-cryptoapi.ko
+          cp crypto/crc32c-cryptoapi.ko ../out/oracle/variants/crc32c-cryptoapi-rebuilt.ko
+          touch crypto/crc32c.c
+          make LLVM=1 LOCALVERSION= KCFLAGS='-O1 -fno-inline -fno-unroll-loops' crypto/crc32c-cryptoapi.ko
+          cp crypto/crc32c-cryptoapi.ko ../out/oracle/variants/crc32c-cryptoapi-othercode.ko
+          # A planted defect: the digest of a whole message is given without its last step, the complement.
+          cp crypto/crc32c.c /tmp/crc32c.c
+          test "$(grep -c '~crc32c(' crypto/crc32c.c)" = 1
+          sed -i 's/~crc32c(/crc32c(/' crypto/crc32c.c
+          make LLVM=1 LOCALVERSION= crypto/crc32c-cryptoapi.ko
+          cp crypto/crc32c-cryptoapi.ko ../out/oracle/variants/crc32c-cryptoapi-defect.ko
+          cp /tmp/crc32c.c crypto/crc32c.c
           cd ../out
           llvm-strip --strip-debug oracle/variants/*.ko
           # Every variant must be one the kernel will load: the same version magic as the oracle's.
@@ -260,6 +277,9 @@ jobs:
           b3sum oracle/vmlinux oracle/m/crc16.ko oracle/variants/*.ko
           if cmp -s oracle/m/crc16.ko oracle/variants/crc16-rebuilt.ko; then echo "rebuilt unit: the same bytes"; else echo "rebuilt unit: other bytes"; fi
           if cmp -s oracle/m/crc16.ko oracle/variants/crc16-defect.ko; then echo "the planted defect changed no byte"; exit 1; fi
+          if cmp -s oracle/m/crc32c-cryptoapi.ko oracle/variants/crc32c-cryptoapi-othercode.ko; then echo "crc32c: the other code is the same bytes"; exit 1; fi
+          if cmp -s oracle/m/crc32c-cryptoapi.ko oracle/variants/crc32c-cryptoapi-rebuilt.ko; then echo "crc32c rebuilt: the same bytes"; else echo "crc32c rebuilt: other bytes"; fi
+          if cmp -s oracle/m/crc32c-cryptoapi.ko oracle/variants/crc32c-cryptoapi-defect.ko; then echo "crc32c: the planted defect changed no byte"; exit 1; fi
           du -sh oracle
       - name: Keep the tree a unit is built in
         if: matrix.leg == 'a' && steps.built.outputs.cache-hit != 'true'
@@ -293,8 +313,18 @@ jobs:
           key: oracle-${{ matrix.leg }}-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
 
   projection:
-    name: Project the unit's model to Rust
+    name: Project the unit's model to Rust (${{ matrix.unit }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - unit: crc16
+            root: KernelUnit.Crc16.byteStep
+            artifact: projected
+          - unit: crc32c
+            root: KernelUnit.Crc32c.word
+            artifact: projected-crc32c
     steps:
       - uses: actions/checkout@v6
         with:
@@ -322,9 +352,9 @@ jobs:
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
           sh elan-init.sh -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          "$HOME/.elan/bin/elan" toolchain install "$(cat units/crc16/lean-toolchain)"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat units/${{ matrix.unit }}/lean-toolchain)"
       - name: Check, verify and project
-        working-directory: units/crc16
+        working-directory: units/${{ matrix.unit }}
         run: |
           set -eu
           if [ ! -f lexlean.lock ]; then echo "::warning::no lexlean.lock is committed; locking here"; lexlean lock; fi
@@ -349,8 +379,8 @@ jobs:
           walk(doc)
           assert len(set(found)) == 1, found
           request = {"spec": "lexlean/production-request/2",
-                     "roots": [{"root": "KernelUnit.Crc16.byteStep",
-                                "package": {"name": "crc16_model", "version": "0.1.0"},
+                     "roots": [{"root": "${{ matrix.root }}",
+                                "package": {"name": "${{ matrix.unit }}_model", "version": "0.1.0"},
                                 "targets": [{"id": "rust-core", "digest": found[0]}]}]}
           json.dump(request, open("request.json", "w"), separators=(",", ":"))
           print(json.dumps(request))
@@ -360,20 +390,20 @@ jobs:
           test "$(echo "$bundle" | grep -c .)" = 1
           lexlean production verify-artifact "$bundle"
           python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(json.dumps(r, indent=1)[:6000])' "$bundle/result.json"
-          lib="$bundle/packages/rust-core/crc16_model/src/lib.rs"
+          lib="$bundle/packages/rust-core/${{ matrix.unit }}_model/src/lib.rs"
           mkdir -p "$GITHUB_WORKSPACE/projected"
-          cp "$lib" "$GITHUB_WORKSPACE/projected/crc16_model.rs"
+          cp "$lib" "$GITHUB_WORKSPACE/projected/${{ matrix.unit }}_model.rs"
           cp "$bundle/result.json" "$GITHUB_WORKSPACE/projected/result.json"
           cp lexlean.lock "$GITHUB_WORKSPACE/projected/lexlean.lock"
           sha256sum "$GITHUB_WORKSPACE/projected/"*
-          wc -l "$GITHUB_WORKSPACE/projected/crc16_model.rs"
-          grep -n 'forbid(unsafe_code)' "$GITHUB_WORKSPACE/projected/crc16_model.rs"
+          wc -l "$GITHUB_WORKSPACE/projected/${{ matrix.unit }}_model.rs"
+          grep -n 'forbid(unsafe_code)' "$GITHUB_WORKSPACE/projected/${{ matrix.unit }}_model.rs"
           echo "--- the export"
-          grep -n -A12 'pub fn run' "$GITHUB_WORKSPACE/projected/crc16_model.rs"
+          grep -n -A12 'pub fn run' "$GITHUB_WORKSPACE/projected/${{ matrix.unit }}_model.rs"
       # The projected model is the model's own text in another notation: not kernel code.
       - uses: actions/upload-artifact@v4
         with:
-          name: projected
+          name: ${{ matrix.artifact }}
           path: projected/
 
   unit:
@@ -402,6 +432,10 @@ jobs:
         with:
           name: projected
           path: projected
+      - uses: actions/download-artifact@v4
+        with:
+          name: projected-crc32c
+          path: projected-crc32c
       - uses: actions/cache/restore@v4
         with:
           path: linux
@@ -461,6 +495,11 @@ jobs:
           printf '%s\n' 'crc16-y := crc16_glue.o crc16_model.o' >> lib/crc/Makefile
           test -s vmlinux.o
           make LLVM=1 LOCALVERSION= lib/crc/crc16.ko
+          # What this unit exports, kept for a module built outside the tree that calls it:
+          # a later build of one unit writes the tree's list again without this line.
+          awk -F'	' '$2 == "crc16"' Module.symvers > ../crc16.symvers
+          cat ../crc16.symvers
+          test "$(wc -l < ../crc16.symvers)" = 1
           mkdir -p ../unit-out
           cp lib/crc/crc16.ko ../unit-out/crc16-model.ko
           llvm-strip --strip-debug ../unit-out/crc16-model.ko
@@ -469,7 +508,57 @@ jobs:
           cat include/config/kernel.release
           modinfo -F vermagic ../unit-out/crc16-model.ko | grep -q "^$(cat include/config/kernel.release) "
           b3sum ../unit-out/crc16-model.ko
-      # The built unit stays in this workflow's cache: it is not published.
+      - name: The crc32c unit's model and its boundary, as one object
+        run: |
+          set -eu
+          mkdir unit32 && cp repo/vv/kernel/units/crc32c/boundary.rs projected-crc32c/crc32c_model.rs unit32/
+          cd unit32
+          "$HOME/.cargo/bin/rustc" --edition 2021 --crate-type lib --crate-name crc32c_model --emit obj \
+            --target x86_64-unknown-none -C opt-level=3 -C codegen-units=1 -C panic=abort \
+            -C relocation-model=static -C code-model=kernel -C debuginfo=0 \
+            boundary.rs -o crc32c_model.o
+          echo "--- what the object asks of the kernel (must be nothing)"
+          llvm-nm -u crc32c_model.o | tee undefined.txt
+          test ! -s undefined.txt
+          llvm-nm --defined-only crc32c_model.o
+          llvm-size crc32c_model.o
+          echo "--- the boundary and the caller, in lines"
+          wc -l boundary.rs ../repo/vv/kernel/units/crc32c/crc32c_glue.c ../repo/vv/kernel/units/crc32c/caller/crc32c_caller.c
+      - name: The crc32c unit and its caller, built in the kernel's tree
+        run: |
+          set -eu
+          export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
+          cd linux
+          # In this copy of the tree only: the kernel's own wrapper gives way to the unit's boundary.
+          rm crypto/crc32c.c
+          cp ../repo/vv/kernel/units/crc32c/crc32c_glue.c crypto/crc32c_glue.c
+          cp ../unit32/crc32c_model.o crypto/crc32c_model.o_shipped
+          cp ../unit32/boundary.rs crypto/crc32c_unit_boundary.rs.txt
+          cp ../unit32/crc32c_model.rs crypto/crc32c_unit_model.rs.txt
+          {
+            echo 'source_crypto/crc32c_model.o := crypto/crc32c_unit_boundary.rs.txt'
+            echo 'deps_crypto/crc32c_model.o := \'
+            echo '  crypto/crc32c_unit_model.rs.txt \'
+          } > crypto/.crc32c_model.o.cmd
+          test "$(grep -c '^crc32c-cryptoapi-y := crc32c.o$' crypto/Makefile)" = 1
+          sed -i 's/^crc32c-cryptoapi-y := crc32c.o$/crc32c-cryptoapi-y := crc32c_glue.o crc32c_model.o/' crypto/Makefile
+          make LLVM=1 LOCALVERSION= crypto/crc32c-cryptoapi.ko
+          cp crypto/crc32c-cryptoapi.ko ../unit-out/crc32c-cryptoapi-model.ko
+          # The caller: a unit of this repository's own, built against the same tree.
+          cp -r ../repo/vv/kernel/units/crc32c/caller ../caller
+          make LLVM=1 LOCALVERSION= M="$(cd ../caller && pwd)" modules
+          cp ../caller/crc32c_caller.ko ../unit-out/crc32c_caller.ko
+          # The speed module: times 256 MiB through whichever units are loaded.
+          cp -r ../repo/vv/kernel/speed ../speed
+          make LLVM=1 LOCALVERSION= M="$(cd ../speed && pwd)" KBUILD_EXTRA_SYMBOLS="$(cd .. && pwd)/crc16.symvers" modules
+          cp ../speed/unit_speed.ko ../unit-out/unit_speed.ko
+          llvm-strip --strip-debug ../unit-out/crc32c-cryptoapi-model.ko ../unit-out/crc32c_caller.ko ../unit-out/unit_speed.ko
+          for built in ../unit-out/crc32c-cryptoapi-model.ko ../unit-out/crc32c_caller.ko ../unit-out/unit_speed.ko; do
+            modinfo "$built"
+            modinfo -F vermagic "$built" | grep -q "^$(cat include/config/kernel.release) "
+          done
+          b3sum ../unit-out/*.ko
+      # The built units stay in this workflow's cache: they are not published.
       - uses: actions/cache/save@v4
         with:
           path: unit-out
@@ -553,6 +642,26 @@ jobs:
             exercise: fails
           - run: model
             unit: model/crc16-model.ko
+          # The second watched unit: crc32c as the crypto API offers it, asked by its caller.
+          - run: crc32c-baseline-1
+            watched: crc32c
+            unit: m/crc32c-cryptoapi.ko
+          - run: crc32c-baseline-2
+            watched: crc32c
+            unit: m/crc32c-cryptoapi.ko
+          - run: crc32c-rebuilt
+            watched: crc32c
+            unit: variants/crc32c-cryptoapi-rebuilt.ko
+          - run: crc32c-othercode
+            watched: crc32c
+            unit: variants/crc32c-cryptoapi-othercode.ko
+          - run: crc32c-defect
+            watched: crc32c
+            unit: variants/crc32c-cryptoapi-defect.ko
+            exercise: fails
+          - run: crc32c-model
+            watched: crc32c
+            unit: model/crc32c-cryptoapi-model.ko
     steps:
       - uses: actions/checkout@v6
       - uses: actions/checkout@v6
@@ -570,13 +679,13 @@ jobs:
           key: oracle-a-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
           fail-on-cache-miss: true
       - uses: actions/cache/restore@v4
-        if: matrix.run == 'model'
+        if: matrix.run == 'model' || matrix.watched == 'crc32c'
         with:
           path: unit-out
           key: unit-${{ github.run_id }}-${{ github.run_attempt }}
           fail-on-cache-miss: true
       - run: |
-          if [ -d unit-out ]; then mkdir -p out/oracle/model && cp unit-out/crc16-model.ko out/oracle/model/; fi
+          if [ -d unit-out ]; then mkdir -p out/oracle/model && cp unit-out/*.ko out/oracle/model/; fi
           ln -s out/oracle oracle
           sudo apt-get install -y -q b3sum
           b3sum oracle/vmlinux
@@ -607,27 +716,37 @@ jobs:
       - name: The initrd, with the unit this run tests
         run: |
           set -eu
+          # What this run watches: the unit's file, and the entries into it that are recorded.
+          if [ "${{ matrix.watched }}" = crc32c ]; then
+            file=crc32c-cryptoapi
+            entries="chksum_init chksum_setkey chksum_update chksum_final chksum_finup chksum_digest crc32c_unit_update"
+          else
+            file=crc16
+            entries=crc16
+          fi
           mkdir -p initrd/bin initrd/m
           cp busybox/busybox initrd/bin/busybox
           install -m 755 vv/kernel/init initrd/init
           cp oracle/m/*.ko initrd/m/
           cp oracle/.config initrd/m/config
-          cp "oracle/${{ matrix.unit }}" initrd/m/crc16.ko
+          cp "oracle/${{ matrix.unit }}" "initrd/m/$file.ko"
           # The watched unit's file is the same length whatever was built: the kernel unpacks
           # the initrd before the run can hold its clocks, and a longer file would cost it time.
-          ls -l initrd/m/crc16.ko
-          test "$(stat -c %s initrd/m/crc16.ko)" -le 262144
-          truncate -s 262144 initrd/m/crc16.ko
-          # The load order is the native monitor's own list (crates/hologram-hv/src/boot.rs, MODULES).
+          ls -l "initrd/m/$file.ko"
+          test "$(stat -c %s "initrd/m/$file.ko")" -le 262144
+          truncate -s 262144 "initrd/m/$file.ko"
+          # Nothing in this machine calls crc32c through the crypto API, so that unit is given its caller.
+          if [ "${{ matrix.watched }}" = crc32c ]; then mkdir initrd/m/callers && cp oracle/model/crc32c_caller.ko initrd/m/callers/; fi
+          # The load order: vv/kernel/kit/modules.txt (the native monitor's list as it stood; main has dropped it).
           # One unit has another file name in this release: crc32c_generic is crc32c-cryptoapi.
-          sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
+          grep -v '^#' vv/kernel/kit/modules.txt | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
           test "$(wc -l < initrd/m/order)" = 17
-          echo crc16 > initrd/m/watched
-          echo crc16 > initrd/m/entries
+          echo "$file" > initrd/m/watched
+          echo "$entries" > initrd/m/entries
           find initrd -exec touch -h -d @0 {} +
           sudo chown -R 0:0 initrd
           (cd initrd && find . | LC_ALL=C sort | sudo cpio --quiet -o -H newc --reproducible) > initrd.cpio
-          b3sum initrd.cpio initrd/m/crc16.ko
+          b3sum initrd.cpio "initrd/m/$file.ko"
       - name: Run
         run: |
           set -eu
@@ -635,9 +754,9 @@ jobs:
           target/release/examples/lockstep \
             --kernel oracle/vmlinux --initrd initrd.cpio --disk disk.img --ram-mib 1024 \
             --cmdline "console=ttyS0 root=/dev/vda rw rdinit=/init nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0 init_on_free=1 systemd.default_device_timeout_sec=600 systemd.default_timeout_start_sec=600" \
-            --budget "${{ matrix.exercise == 'fails' && '14000000000' || '60000000000' }}" --script vv/kernel/exercise.script --out "${{ matrix.run }}" || status=$?
+            --budget "${{ matrix.exercise == 'fails' && '14000000000' || '60000000000' }}" --script "${{ matrix.watched == 'crc32c' && 'vv/kernel/units/crc32c/exercise.script' || 'vv/kernel/exercise.script' }}" --out "${{ matrix.run }}" || status=$?
           echo "--- what the first program said"
-          grep -a 'UNIT-\|insmod\|crc16' "${{ matrix.run }}.console" | head -40 || true
+          grep -a 'UNIT-\|CALLER-\|CRC32C-\|insmod\|crc16\|crc32c' "${{ matrix.run }}.console" | head -60 || true
           echo "--- the last of the console"
           tail -c 3000 "${{ matrix.run }}.console"
           if [ "${{ matrix.exercise }}" = fails ]; then
@@ -645,9 +764,15 @@ jobs:
             # unit checks must have been refused. A defect that gets through is the failure.
             if [ "${status:-0}" = 0 ]; then echo "the exercise completed on a unit with a planted defect"; exit 1; fi
             if grep -a -q 'UNIT-FAILED' "${{ matrix.run }}.console"; then echo "the kernel refused the unit: nothing was tested"; exit 1; fi
-            # Alpine keeps the kernel's own line off the console; the refusal is seen as the mount
-            # reports it. Either is the file system refused on its checksums.
-            grep -a 'ext4_check_descriptors: Checksum for group\|mounting /dev/loop0 on /mnt/u failed: Data consistency error' "${{ matrix.run }}.console"
+            if [ "${{ matrix.watched }}" = crc32c ]; then
+              # The caller must have been answered, and the answer must not be the check value.
+              grep -a 'CRC32C-DIGEST digest ffffffff 313233343536373839 ' "${{ matrix.run }}.console"
+              if grep -a -q 'CRC32C-DIGEST digest ffffffff 313233343536373839 e3069283' "${{ matrix.run }}.console"; then echo "the unit with the planted defect gave the check value"; exit 1; fi
+            else
+              # Alpine keeps the kernel's own line off the console; the refusal is seen as the mount
+              # reports it. Either is the file system refused on its checksums.
+              grep -a 'ext4_check_descriptors: Checksum for group\|mounting /dev/loop0 on /mnt/u failed: Data consistency error' "${{ matrix.run }}.console"
+            fi
             echo "the planted defect stopped the exercise, as it must"
             exit 0
           fi
@@ -663,6 +788,167 @@ jobs:
             ${{ matrix.run }}.blocks
             ${{ matrix.run }}.calls
             ${{ matrix.run }}.coverage
+
+  # The cost of each unit from its model beside the kernel's own: 256 MiB through crc16 and
+  # through the crypto API's crc32c, timed by the machine's own clock, on two machines. The
+  # emulator's clock is its count of instructions, so its figure is instructions. Under KVM the
+  # kernel runs on this runner's processor, so that figure is time on one shared processor.
+  speed:
+    name: 256 MiB through each unit (${{ matrix.units }})
+    needs: [build, unit, harness]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        units: [kernel, model]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: configuration
+          path: configuration
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: oracle-a-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: unit-out
+          key: unit-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: harness
+          path: target/release/examples
+      - run: chmod +x target/release/examples/lockstep && ln -s out/oracle oracle
+      - name: The first program's shell, from Debian's snapshot
+        run: |
+          set -eu
+          docker run --rm -v "$PWD/busybox:/out" -e DEBIAN_SNAPSHOT debian:trixie-slim sh -euc '
+            rm -f /etc/apt/sources.list.d/*
+            echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+            apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update -q
+            cd /tmp && apt-get download -q busybox-static && dpkg-deb -x busybox-static_*.deb x
+            cp x/usr/bin/busybox /out/busybox || cp x/bin/busybox /out/busybox
+            dpkg-deb -f busybox-static_*.deb Version > /out/version'
+          cat busybox/version
+          sha256sum busybox/busybox
+      - name: Two initrds, one with the kernel's units and one with the models'
+        run: |
+          set -eu
+          for units in kernel model; do
+            mkdir -p "initrd-$units/bin" "initrd-$units/m/after"
+            cp busybox/busybox "initrd-$units/bin/busybox"
+            install -m 755 vv/kernel/init "initrd-$units/init"
+            cp oracle/m/*.ko "initrd-$units/m/"
+            if [ "$units" = model ]; then
+              cp unit-out/crc16-model.ko initrd-model/m/crc16.ko
+              cp unit-out/crc32c-cryptoapi-model.ko initrd-model/m/crc32c-cryptoapi.ko
+            fi
+            grep -v '^#' vv/kernel/kit/modules.txt | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > "initrd-$units/m/order"
+            test "$(wc -l < "initrd-$units/m/order")" = 17
+            echo crc16 > "initrd-$units/m/watched"
+            echo crc16 > "initrd-$units/m/entries"
+            touch "initrd-$units/m/stop"
+            cp unit-out/unit_speed.ko "initrd-$units/m/after/"
+            find "initrd-$units" -exec touch -h -d @0 {} +
+            sudo chown -R 0:0 "initrd-$units"
+            (cd "initrd-$units" && find . | LC_ALL=C sort | sudo cpio --quiet -o -H newc --reproducible) > "initrd-$units.cpio"
+            sha256sum "initrd-$units.cpio" "initrd-$units/m/crc16.ko" "initrd-$units/m/crc32c-cryptoapi.ko"
+          done
+      - name: On the emulator
+        run: |
+          set -eu
+          target/release/examples/lockstep \
+            --kernel oracle/vmlinux --initrd "initrd-${{ matrix.units }}.cpio" --ram-mib 1024 \
+            --cmdline "console=ttyS0 rdinit=/init nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0" \
+            --budget 120000000000 --script vv/kernel/speed/speed.script --out "emulator-${{ matrix.units }}" || status=$?
+          grep -a 'SPEED\|UNIT-FAILED\|AFTER-' "emulator-${{ matrix.units }}.console" || true
+          exit "${status:-0}"
+      # Two runners need not have the same processor, so one runner times both sets of units:
+      # a ratio of times is only a ratio of the units when the processor is the same.
+      - name: Both sets on this runner's one processor, under KVM
+        if: matrix.units == 'model'
+        run: |
+          set -eu
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -y -q qemu-system-x86 >/dev/null
+          qemu-system-x86_64 --version | head -1
+          ls -l /dev/kvm
+          grep -m1 'model name' /proc/cpuinfo | tee kvm.processor
+          for units in kernel model; do
+            # The same kernel and the same initrd as the emulator's. The kernel is started directly, with no firmware's loader.
+            sudo qemu-system-x86_64 -enable-kvm -cpu host -m 1024 -display none -no-reboot \
+              -kernel oracle/vmlinux -initrd "initrd-$units.cpio" \
+              -append "console=ttyS0 rdinit=/init nokaslr nmi_watchdog=0" \
+              -serial "file:kvm-$units.console" &
+            waited=0
+            until sudo grep -a -q 'SPEED-DONE\|AFTER-FAILED\|Kernel panic' "kvm-$units.console" 2>/dev/null; do
+              sleep 5; waited=$((waited + 5))
+              if [ "$waited" -ge 700 ]; then echo "no answer in $waited seconds"; break; fi
+            done
+            sleep 2
+            sudo pkill qemu-system-x86 || true
+            sleep 2
+            sudo chmod a+r "kvm-$units.console"
+            grep -a 'SPEED' "kvm-$units.console"
+            grep -a -q 'SPEED-DONE' "kvm-$units.console"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: speed-${{ matrix.units }}
+          path: |
+            emulator-${{ matrix.units }}.console
+            emulator-${{ matrix.units }}.trace
+            kvm-kernel.console
+            kvm-model.console
+            kvm.processor
+
+  cost:
+    name: What each unit from its model costs
+    needs: [speed, projection]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: speed-*
+          merge-multiple: true
+          path: speed
+      - uses: actions/download-artifact@v4
+        with:
+          name: projected
+          path: projected
+      - uses: actions/download-artifact@v4
+        with:
+          name: projected-crc32c
+          path: projected-crc32c
+      - name: The answers, against the models; the times, beside each other
+        run: |
+          set -eu
+          mkdir expected && cp vv/kernel/speed/expected.rs projected/crc16_model.rs projected-crc32c/crc32c_model.rs expected/
+          rustc --edition 2021 -C opt-level=3 expected/expected.rs -o expected/expected
+          expected/expected | tee expected.txt
+          cat speed/*.processor
+          python3 vv/kernel/speed/cost.py expected.txt speed | tee cost.md
+          cat cost.md >> "$GITHUB_STEP_SUMMARY"
+          # The planted defect: the same judgement with one expected answer changed must fail.
+          sed 's/^crc32c ./crc32c z/' expected.txt > defect.txt
+          if python3 vv/kernel/speed/cost.py defect.txt speed > /dev/null 2>&1; then echo "a wrong expected answer was not seen"; exit 1; fi
+          echo "the planted defect is seen: a changed expected answer fails the judgement"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cost
+          path: cost.md
+
+  # How much of what is compiled comes from a model: a count of source lines, from the kept
+  # tree's own record of what the build compiled. Counts leave the job; no source does.
+  # The census of the kernel's functions and the ledger of lines that come from a model read the
+  # tree this workflow keeps, in a workflow of their own (kernel-census.yml): a change to either
+  # does not run the lockstep legs here.
 
   node:
     name: A Kubernetes node's check of the configuration
@@ -801,6 +1087,10 @@ jobs:
         with:
           name: projected
           path: projected
+      - uses: actions/download-artifact@v4
+        with:
+          name: projected-crc32c
+          path: projected-crc32c
       # The verdict is the model's: holo-linux's Kernel.Lockstep word is asked about each pair.
       - name: Same bytes, same trace
         run: |
@@ -810,22 +1100,26 @@ jobs:
             request="$(printf '\011')$(cat "runs/$1.record")$(cat "runs/$2.record")"
             npx --yes "prism-code@$PRISM_CODE" eval "$request" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["summary"]["answers"][0]["response"])'
           }
-          for run in baseline-1 baseline-2 rebuilt defect; do echo "== $run"; cat "runs/$run.trace"; done
-          twice=$(ask baseline-1 baseline-2); rebuilt=$(ask baseline-1 rebuilt); defect=$(ask baseline-1 defect)
-          echo "baseline twice:        $twice"
-          echo "baseline and rebuilt:  $rebuilt"
-          echo "baseline and defect:   $defect"
-          calls=$(grep '^unit-calls ' runs/baseline-1.trace | cut -d' ' -f2)
-          echo "calls into the unit on the baseline: $calls"
-          test "$(grep '^stop ' runs/baseline-1.trace | cut -d' ' -f2)" = 1
-          test "$calls" -gt 0
-          test "$twice" = "lockstep equal"
-          test "$rebuilt" = "lockstep equal"
-          case "$defect" in "lockstep differs "*) ;; *) echo "the planted defect was not seen"; exit 1 ;; esac
-          # A unit the kernel refused also differs. Every run here must have loaded its unit and been called.
-          for run in baseline-1 baseline-2 rebuilt defect; do
-            if grep -a -q 'UNIT-FAILED' "runs/$run.console"; then echo "$run: the kernel refused the unit"; exit 1; fi
-            test "$(grep '^unit-calls ' "runs/$run.trace" | cut -d' ' -f2)" -gt 0
+          # Once for each watched unit: crc16's runs have no prefix, crc32c's have its name.
+          for p in "" crc32c-; do
+            echo "==== ${p:-crc16-}"
+            for run in baseline-1 baseline-2 rebuilt defect; do echo "== $p$run"; cat "runs/$p$run.trace"; done
+            twice=$(ask "${p}baseline-1" "${p}baseline-2"); rebuilt=$(ask "${p}baseline-1" "${p}rebuilt"); defect=$(ask "${p}baseline-1" "${p}defect")
+            echo "baseline twice:        $twice"
+            echo "baseline and rebuilt:  $rebuilt"
+            echo "baseline and defect:   $defect"
+            calls=$(grep '^unit-calls ' "runs/${p}baseline-1.trace" | cut -d' ' -f2)
+            echo "calls into the unit on the baseline: $calls"
+            test "$(grep '^stop ' "runs/${p}baseline-1.trace" | cut -d' ' -f2)" = 1
+            test "$calls" -gt 0
+            test "$twice" = "lockstep equal"
+            test "$rebuilt" = "lockstep equal"
+            case "$defect" in "lockstep differs "*) ;; *) echo "the planted defect was not seen"; exit 1 ;; esac
+            # A unit the kernel refused also differs. Every run here must have loaded its unit and been called.
+            for run in baseline-1 baseline-2 rebuilt defect; do
+              if grep -a -q 'UNIT-FAILED\|CALLER-FAILED' "runs/$p$run.console"; then echo "$p$run: the kernel refused the unit or its caller"; exit 1; fi
+              test "$(grep '^unit-calls ' "runs/$p$run.trace" | cut -d' ' -f2)" -gt 0
+            done
           done
       # Call by call: what each run's unit returned, against the unit's projected model.
       - name: Every recorded call, against the model
@@ -836,14 +1130,52 @@ jobs:
           rustc --edition 2021 -C opt-level=2 vectors/vectors.rs -o vectors/vectors
           # The original kernel's unit, the same source as other code, and the unit built from
           # the model: each must have answered every call as the model does.
-          vectors/vectors runs/baseline-1.calls
-          vectors/vectors runs/othercode.calls
-          vectors/vectors runs/model.calls
+          # Every call the harness recorded must be one that was compared: the number in the run's
+          # trace, the lines of its calls file and the calls the comparison counted are held equal,
+          # so a call the comparison could not read is a failure and never a smaller total.
+          recorded() { grep '^unit-calls ' "runs/$1.trace" | cut -d' ' -f2; }
+          counted() { sed -n "s/.* \([0-9][0-9]*\) $2.*/\1/p" "$1" | head -n 1; }
+          for run in baseline-1 othercode model; do
+            vectors/vectors "runs/$run.calls" > said.txt || { cat said.txt; exit 1; }
+            cat said.txt
+            echo "$run: recorded $(recorded "$run"), lines $(wc -l < "runs/$run.calls"), compared and agreeing $(counted said.txt 'calls agree')"
+            test "$(recorded "$run")" = "$(wc -l < "runs/$run.calls")"
+            test "$(recorded "$run")" = "$(counted said.txt 'calls agree')"
+            test "$(counted said.txt 'differ')" = 0
+          done
           # The planted defect must be seen here too: a run whose unit answers wrongly.
           # Exit 1 is a call answered wrongly; 2 is a run with no call to judge, which proves nothing.
-          status=0; vectors/vectors runs/defect.calls || status=$?
+          status=0; vectors/vectors runs/defect.calls > said.txt || status=$?
+          cat said.txt
           if [ "$status" != 1 ]; then echo "the planted defect was not seen call by call (exit $status)"; exit 1; fi
+          # Exit 1 is also a call not recorded whole: the defect counts only if a compared call differs.
+          test "$(counted said.txt 'differ')" -gt 0
+          test "$(counted said.txt 'not recorded whole')" = 0
+          test "$(recorded defect)" = "$(wc -l < runs/defect.calls)"
           echo "the planted defect is seen: its unit does not answer as the model does"
+          # crc32c: every digest the caller was given, and every call of the model's own entry.
+          mkdir vectors32 && cp repo/vv/kernel/units/crc32c/vectors.rs projected-crc32c/crc32c_model.rs vectors32/
+          rustc --edition 2021 -C opt-level=2 vectors32/vectors.rs -o vectors32/vectors
+          for run in baseline-1 othercode model; do
+            vectors32/vectors "runs/crc32c-$run.calls" "runs/crc32c-$run.console" > said.txt || { cat said.txt; exit 1; }
+            cat said.txt
+            # Every recorded call is a line the comparison read; the kernel's own entries are judged
+            # by the digests they produce, the model's entry call by call.
+            echo "crc32c-$run: recorded $(recorded "crc32c-$run"), lines $(wc -l < "runs/crc32c-$run.calls"), read $(counted said.txt 'calls into the unit'), digests agreeing $(counted said.txt 'digests agree')"
+            test "$(recorded "crc32c-$run")" = "$(wc -l < "runs/crc32c-$run.calls")"
+            test "$(recorded "crc32c-$run")" = "$(counted said.txt 'calls into the unit')"
+            test "$(counted said.txt 'digests agree')" -gt 0
+            test "$(grep -a -c 'CRC32C-DIGEST ' "runs/crc32c-$run.console")" = "$(counted said.txt 'digests agree')"
+          done
+          status=0; vectors32/vectors runs/crc32c-defect.calls runs/crc32c-defect.console > said.txt || status=$?
+          cat said.txt
+          if [ "$status" != 1 ]; then echo "crc32c: the planted defect was not seen digest by digest (exit $status)"; exit 1; fi
+          test "$(sed -n 's/.*digests agree with the model, \([0-9][0-9]*\) differ.*/\1/p' said.txt)" -gt 0
+          echo "crc32c: the planted defect is seen: its unit does not answer as the model does"
+          # The model's unit must have been judged on calls of its own entry, not only on digests.
+          vectors32/vectors runs/crc32c-model.calls runs/crc32c-model.console | grep -q "of crc32c_unit_update's, [1-9]"
+          # Whether anything holds the unit: its line in /proc/modules, read after the boot.
+          grep -a '^crc32c_cryptoapi ' runs/crc32c-baseline-1.console
       # Other code, loaded by the guest's own loader: reported, with what differs. See the
       # finding in vv/kernel/README.md: the loader leaves the kernel's memory in a state that
       # depends on the unit's shape, so these traces are compared call by call above.
@@ -854,12 +1186,14 @@ jobs:
             request="$(printf '\011')$(cat "runs/$1.record")$(cat "runs/$2.record")"
             npx --yes "prism-code@$PRISM_CODE" eval "$request" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["summary"]["answers"][0]["response"])'
           }
-          for run in othercode model; do
-            echo "== $run"; cat "runs/$run.trace"
-            echo "baseline and $run: $(ask baseline-1 "$run")"
-            echo "first call's buffer: baseline $(head -1 runs/baseline-1.calls | cut -d' ' -f3), $run $(head -1 "runs/$run.calls" | cut -d' ' -f3)"
+          for p in "" crc32c-; do
+            for run in othercode model; do
+              echo "== $p$run"; cat "runs/$p$run.trace"
+              echo "baseline and $p$run: $(ask "${p}baseline-1" "$p$run")"
+              echo "first call's buffer: baseline $(head -1 "runs/${p}baseline-1.calls" | cut -d' ' -f3), $p$run $(head -1 "runs/$p$run.calls" | cut -d' ' -f3)"
+            done
           done
-          grep -H '^unit-instructions \|^unit-calls ' runs/baseline-1.trace runs/othercode.trace runs/model.trace
+          grep -H '^unit-instructions \|^unit-calls ' runs/baseline-1.trace runs/othercode.trace runs/model.trace runs/crc32c-baseline-1.trace runs/crc32c-othercode.trace runs/crc32c-model.trace
 
       # Read on one machine, the emulator, whose clock is its count of instructions: the times are
       # the guest's, not a person's wait, and compare the two kernels with each other only.

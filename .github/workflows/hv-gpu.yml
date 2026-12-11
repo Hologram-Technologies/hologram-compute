@@ -1,0 +1,66 @@
+name: hv, the guest's GPU
+
+# The 3D screen device of hologram-hv (feature `gpu3d`): built and tested against a virglrenderer
+# built here from source, since the feature needs 1.3 or newer and Ubuntu 24.04 packages 1.0.
+# A hosted runner has no GPU: the host drivers are Mesa's software ones, so this proves the
+# device and the renderer work together and says nothing of speed.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/hologram-hv/**"
+      - ".github/workflows/hv-gpu.yml"
+  workflow_dispatch: {}
+
+concurrency:
+  group: hv-gpu-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # The renderer library, by tag. A tag can be moved, so the commit it gave is printed below.
+  VIRGL_TAG: virglrenderer-1.3.0
+
+jobs:
+  renderer:
+    name: the renderer starts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: What the renderer and its build need
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build pkg-config python3-yaml \
+            libepoxy-dev libdrm-dev libgbm-dev libegl-dev libgl-dev libva-dev \
+            libvulkan-dev mesa-vulkan-drivers libgl1-mesa-dri libegl1 vulkan-tools
+      - name: Build virglrenderer with Vulkan
+        run: |
+          git clone --depth 1 --branch "$VIRGL_TAG" https://gitlab.freedesktop.org/virgl/virglrenderer.git "$RUNNER_TEMP/virgl"
+          git -C "$RUNNER_TEMP/virgl" rev-parse HEAD
+          meson setup "$RUNNER_TEMP/virgl/build" "$RUNNER_TEMP/virgl" --prefix=/usr/local -Dvenus=true -Dtests=false
+          ninja -C "$RUNNER_TEMP/virgl/build"
+          sudo ninja -C "$RUNNER_TEMP/virgl/build" install
+          sudo ldconfig
+          pkg-config --modversion virglrenderer
+      - name: The host's software drivers
+        run: vulkaninfo --summary || true
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Clippy, with the feature
+        run: cargo clippy -p hologram-hv --features gpu3d --all-targets -- -D warnings
+      - name: The renderer's tests
+        env:
+          # No screen on a runner: Mesa's software OpenGL, with no window system.
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          EGL_PLATFORM: surfaceless
+        run: cargo test -p hologram-hv --features gpu3d gpu3d -- --nocapture

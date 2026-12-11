@@ -14,7 +14,7 @@ form = "bit by bit, table built from the model"
 
 [model]
 repository = "holo-linux"
-ref = "phase1/crc16-parity"
+ref = "02d4f8c701fb443dae12b7247517a2bcc26bd8fd"  # phase1/crc16-parity as last measured (run 48276080707)
 project = "units/crc16"
 root = "KernelUnit.Crc16.byteStep"
 

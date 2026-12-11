@@ -19,6 +19,14 @@ repository and nothing the workflow builds is published.
   from its LexLean model: `boundary.rs` and `crc16_glue.c`. `table.rs` computes
   the unit's table from the model when the unit is built. `vectors.rs` decides
   whether every call a run recorded is what the model answers.
+- `units/crc32c/`: the same for the second unit, `crc32c` as the crypto API
+  offers it: `boundary.rs`, `crc32c_glue.c`, `vectors.rs`, its own
+  `exercise.script`, and `caller/`, a module that asks the unit for digests
+  and prints them.
+- `speed/`: what a unit from its model costs. `unit_speed.c` is a module that
+  gives 256 MiB to `crc16()` and to the crypto API's `crc32c` and prints the
+  nanoseconds and the answers; `expected.rs` computes the same answers from
+  the projected models; `cost.py` judges the answers and prints the table.
 
 The harness is `spaces/holospaces/examples/lockstep.rs`; the probe is
 `crates/hologram-emulator/src/emulator/x64_probe.rs`.
@@ -117,6 +125,109 @@ are compared only when the root is the same one. Not fixed here.
 The sections below were found on the earlier base (v6.12, the default
 configuration, a Debian 13 root) and are kept as found. The first falsifier's
 result stands on this base: the other-code build is compared call by call.
+
+## The second unit: crc32c (run 48018603175, 2026-12-08)
+
+All 24 jobs passed. Six of the lockstep runs watch `crc16` as before and six
+watch `crc32c-cryptoapi.ko`, which is what `crc32c_generic.ko` is on v7.3.
+
+**What the unit is on this release.** It computes nothing. It registers
+`crc32c` with the crypto API and calls the kernel's `crc32c()`, which is built
+into the kernel. ext4 and jbd2 call that function themselves and do not go
+through the crypto API. After a boot to a login, `/proc/modules` shows the unit
+held by nothing (`crc32c_cryptoapi 12288 0 -`), and every one of the 98 calls
+recorded into it came from the caller below. So the prompt's reason for a live
+patch of this unit (the mounted root holds it) does not hold on v7.3.
+
+**The caller.** Because nothing calls the unit, the runs load
+`caller/crc32c_caller.c` after it. It asks the crypto API for 36 digests: six
+inputs (nothing, the nine digits, and RFC 3720's four), each three ways
+(digest; init, update, update, final; init, update, finup), each from the
+usual start and from a key that was set. It prints each answer and judges none.
+
+**The unit from its model.** holo-linux `units/crc32c` states crc32c bit by
+bit, the value a digest starts from and the complement that finishes it. The
+unit built from it calls the model and not the kernel's `crc32c()`.
+`crc32c_glue.c` (129 lines) registers it and keeps the key and the running
+value; `boundary.rs` (64 lines) turns a pointer and a length into bytes.
+
+| Run | Result |
+|---|---|
+| The kernel's unit, twice | Lockstep-agreed |
+| The kernel's unit, built again from the same source | Lockstep-agreed |
+| The kernel's unit, the same source as other code | 36 of 36 digests Vector-agreed with the model |
+| The kernel's unit | 36 of 36 digests Vector-agreed with the model |
+| The unit from the model | 36 of 36 digests and 72 of 72 calls of its own entry Vector-agreed |
+| A planted defect (the complement left out of a whole digest) | the run stops at the check value; the trace differs; 36 of 36 digests differ |
+
+**Instructions inside the unit** for the same 36 digests: the kernel's own
+3,481, the unit from the model 47,585. These are not the same work: the
+kernel's count leaves out `crc32c()`, which runs outside the unit, and the
+model's count includes computing every byte, eight steps a byte. How long the
+model's crc32c takes beside the kernel's is not measured here.
+
+**Limits.**
+- The model's crc32c is not what ext4 and jbd2 use. They use the built-in
+  function, and replacing a built-in function needs a swap at link time or a
+  live patch. Not built.
+- The crypto API of this release reached the unit's `final` through `finup`:
+  `chksum_final` was called 0 times in every run, so that entry is untested.
+- The runs record what an entry was given and what it returned. The kernel's
+  own unit writes its answers through a pointer, so its calls are counted and
+  its answers are read from what the caller printed.
+- The probe holds the clocks only inside the watched unit, so the kernel's
+  `crc32c()` costs guest time in the kernel's runs and the model's computing
+  costs none in the model's run.
+
+## What a unit from its model costs (run 48064414424, 2026-12-08)
+
+The speed module gives each unit 256 MiB: one mebibyte of a stated sequence,
+256 times, each call starting from the value the last returned. It is loaded
+after all 17 units, once on a machine with the kernel's own `crc16` and
+`crc32c-cryptoapi` and once on a machine with the two built from their models.
+Each machine is run twice over: on the emulator, and under KVM on a runner's
+processor (QEMU 8.2.2, the same `vmlinux` and the same initrd, started directly).
+Both KVM machines ran on one runner, an Intel Xeon Platinum 8573C.
+
+All eight answers are the models' (`crc16` 9363, `crc32c` de234285), computed
+apart from the machines by `expected.rs`. Planted defect: one expected answer
+changed, and the judgement fails.
+
+| Machine | Unit | Kernel's own | From the model | Model / kernel |
+|---|---|---|---|---|
+| Emulator | crc16 | 134,657 ms | 437,651 ms | 3.3 |
+| Emulator | crc32c | 109,427 ms | 892,085 ms | 8.2 |
+| KVM | crc16 | 682.1 ms | 1,062.4 ms | 1.6 |
+| KVM | crc32c | 3.7 ms | 2,909.6 ms | 787.8 |
+
+How to read it:
+
+- The emulator's clock advances by a fixed amount for each instruction, so its
+  milliseconds are not time and its ratio is a ratio of instructions run. Its
+  processor reports neither SSE4.2 nor PCLMULQDQ, so the kernel's `crc32c()`
+  is the table there. The figures were the same to the nanosecond in run
+  48057589865.
+- The KVM figures are time on one shared runner, each measured once. Run
+  48057589865 measured the kernel's units on an AMD EPYC 9V74 (599.8 ms and
+  5.7 ms) and the models' on an Intel Xeon 6975P-C (845.3 ms and 2,267.0 ms);
+  those two columns are not a ratio of units, which is why one runner now
+  times both.
+- Under KVM the processor reports SSE4.2 and PCLMULQDQ, and the kernel's
+  `crc32c()` uses the processor's own instructions: 256 MiB in 3.7 ms. The
+  model's unit goes bit by bit, eight steps a byte, and takes 2.9 seconds.
+  That gap, 788 times, is the cost of a model that cannot state a table or
+  name a processor's instruction.
+- The kernel's `crc16` reads a table. The model's is eight steps
+  a byte and costs 1.6 times the time and 3.3 times the instructions.
+
+Limits:
+
+- The model units carry the limits listed below (no return thunks, no
+  `endbr64`). The measurement is of the units as they are loaded.
+- The crc32c figure for the model includes the crypto API's path into the
+  unit; the kernel's includes the same path into built-in `crc32c()`.
+- One runner, one measurement each. Nothing here is a figure for another
+  processor.
 
 ## What was found (2026-12-07)
 

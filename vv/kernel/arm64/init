@@ -1,0 +1,17 @@
+#!/bin/busybox sh
+# The first program of an arm64 machine on the kernel built from torvalds/linux: load the 17 units in
+# the native monitor's order, then hand over to the distribution's own init on its own disk. Unlike the
+# lockstep machine's first program (../init) it holds nothing: there is no deterministic arm64 run to hold.
+# Nothing here decides anything: the order is given to it.
+/bin/busybox mkdir -p /proc /sys /dev /newroot
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mount -t devtmpfs dev /dev
+for unit in $(/bin/busybox cat /m/order); do
+  /bin/busybox insmod "/m/$unit.ko" || echo "UNIT-FAILED $unit"
+done
+echo "UNITS-LOADED $(/bin/busybox wc -l < /proc/modules)"
+until [ -b /dev/vda ]; do /bin/busybox sleep 0.05; done
+/bin/busybox mount -t ext4 /dev/vda /newroot
+/bin/busybox umount /proc /sys
+exec /bin/busybox switch_root /newroot /sbin/init

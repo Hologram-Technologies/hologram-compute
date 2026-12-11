@@ -44,6 +44,8 @@ on:
       - ".github/workflows/kernel-unit.yml"
       - "vv/kernel/kit/**"
       - "vv/kernel/units/**"
+      - ".github/workflows/kernel-part.yml"
+      - "vv/kernel/parts/**"
 
 permissions:
   contents: read
@@ -79,9 +81,25 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       units: ${{ steps.which.outputs.units }}
+      parts: ${{ steps.parts.outputs.parts }}
       keys: ${{ steps.which.outputs.keys }}
     steps:
       - uses: actions/checkout@v6
+      # Every unit's model by exact commit: a branch name could move under a unit already judged.
+      - name: Every model by a 40-character commit
+        run: |
+          python3 - <<'PY'
+          import glob, re, sys, tomllib
+          bad = []
+          for path in sorted(glob.glob("vv/kernel/units/*/unit.toml") + glob.glob("vv/kernel/parts/*/unit.toml")):
+              with open(path, "rb") as handle:
+                  ref = tomllib.load(handle).get("model", {}).get("ref", "")
+              print(path, ref)
+              if not re.fullmatch(r"[0-9a-f]{40}", ref):
+                  bad.append(path)
+          if bad:
+              sys.exit("model ref is not a 40-character commit in: " + ", ".join(bad))
+          PY
       - id: which
         env:
           ASKED: ${{ inputs.units }}
@@ -110,6 +128,13 @@ jobs:
           forced=0; if [ -n "${ASKED:-}" ]; then forced=1; fi
           python3 vv/kernel/kit/passed.py vv/kernel/units "$GITHUB_REPOSITORY_OWNER" "$forced" $chosen | tee -a "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_OUTPUT"
+      # A unit that is part of a kernel module has its description under vv/kernel/parts and
+      # its own row below. Every such unit runs on every run.
+      - id: parts
+        run: |
+          set -eu
+          parts=$(python3 vv/kernel/kit/part.py list vv/kernel/parts | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().split()))')
+          echo "parts=$parts" | tee -a "$GITHUB_OUTPUT"
 
   configuration:
     name: Configuration from the model
@@ -493,6 +518,25 @@ jobs:
       root_key: ${{ needs.root.outputs.root_key }}
       debian_snapshot: ${{ needs.oracle.outputs.debian_snapshot }}
       linux_commit: ${{ needs.oracle.outputs.linux_commit }}
+      judge_ref: ${{ needs.oracle.outputs.model_ref }}
+
+  # One row a unit that is part of a kernel module (vv/kernel/parts/<name>). It reads the same
+  # oracle, root and harness as the rows above and nothing of another unit's.
+  part:
+    name: ${{ matrix.unit }}
+    needs: [discover, oracle, root, harness]
+    if: needs.discover.outputs.parts != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        unit: ${{ fromJSON(needs.discover.outputs.parts) }}
+    uses: ./.github/workflows/kernel-part.yml
+    with:
+      unit: ${{ matrix.unit }}
+      oracle_key: ${{ needs.oracle.outputs.oracle_key }}
+      tree_key: ${{ needs.oracle.outputs.tree_key }}
+      root_key: ${{ needs.root.outputs.root_key }}
+      debian_snapshot: ${{ needs.oracle.outputs.debian_snapshot }}
       judge_ref: ${{ needs.oracle.outputs.model_ref }}
 
   table:

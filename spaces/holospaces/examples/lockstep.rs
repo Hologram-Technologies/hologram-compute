@@ -11,6 +11,9 @@
 //! guest's clocks stand still while it runs, every call into an `--entry` is
 //! recorded as a test vector, and the instructions that ran are listed. That
 //! is what lets a unit built from other code be compared with the reference.
+//! With `--memory N` each call also records N bytes of what each of its first
+//! three arguments points at, on entry and on return (the `.memory` file): a
+//! unit that is handed a record by address is compared by those.
 //!
 //! ```text
 //! cargo run --release -p holospaces --example lockstep -- \
@@ -42,6 +45,7 @@ struct Args {
     out: PathBuf,
     unit: Option<(u64, u64)>,
     entries: Vec<u64>,
+    memory: usize,
     record: Option<UnitRecord>,
     watches: Vec<UnitWatch>,
     slice: u64,
@@ -65,6 +69,7 @@ fn args() -> Args {
         out: PathBuf::from("lockstep"),
         unit: None,
         entries: Vec::new(),
+        memory: 0,
         record: None,
         watches: Vec::new(),
         slice: 2_000_000,
@@ -88,12 +93,19 @@ fn args() -> Args {
                 a.unit = Some((hex(lo), hex(hi)));
             }
             "--entry" => a.entries.push(hex(&value())),
+            "--memory" => a.memory = value().parse().expect("--memory is a number"),
             // ARGUMENT:SIZE[:OFFSET:LENGTH]: with each call, the structure the argument
             // points at, before and after, and what the pointer at OFFSET in it points at.
             "--record" => {
                 let v = value();
-                let n: Vec<usize> = v.split(':').map(|w| w.parse().expect("--record is numbers")).collect();
-                assert!(n.len() == 2 || n.len() == 4, "--record is ARGUMENT:SIZE[:OFFSET:LENGTH]");
+                let n: Vec<usize> = v
+                    .split(':')
+                    .map(|w| w.parse().expect("--record is numbers"))
+                    .collect();
+                assert!(
+                    n.len() == 2 || n.len() == 4,
+                    "--record is ARGUMENT:SIZE[:OFFSET:LENGTH]"
+                );
                 a.record = Some(UnitRecord {
                     argument: n[0],
                     size: n[1],
@@ -105,9 +117,16 @@ fn args() -> Args {
             // from 0), SIZE bytes at the pointer in that argument, before and after.
             "--watch" => {
                 let v = value();
-                let n: Vec<usize> = v.split(':').map(|w| w.parse().expect("--watch is numbers")).collect();
+                let n: Vec<usize> = v
+                    .split(':')
+                    .map(|w| w.parse().expect("--watch is numbers"))
+                    .collect();
                 assert!(n.len() == 3, "--watch is ENTRY:ARGUMENT:SIZE");
-                a.watches.push(UnitWatch { entry: n[0], argument: n[1], size: n[2] });
+                a.watches.push(UnitWatch {
+                    entry: n[0],
+                    argument: n[1],
+                    size: n[2],
+                });
             }
             "--slice" => a.slice = value().parse().expect("--slice is a number"),
             "--budget" => a.budget = value().parse().expect("--budget is a number"),
@@ -148,6 +167,7 @@ fn main() {
     cpu.trace_block_requests();
     if let Some((lo, hi)) = a.unit {
         cpu.probe_unit(lo..hi, &a.entries, 1 << 16);
+        cpu.probe_memory(a.memory);
         if let Some(record) = a.record {
             cpu.probe_record(record);
         }
@@ -261,6 +281,7 @@ fn main() {
                 };
                 eprintln!("lockstep: probing {lo:#x}..{hi:#x}, entries {entries:x?}");
                 cpu.probe_unit(lo..hi, &entries, 1 << 16);
+                cpu.probe_memory(a.memory);
                 if let Some(record) = a.record {
                     cpu.probe_record(record);
                 }
@@ -325,7 +346,13 @@ fn main() {
                     bytes.iter().map(|b| format!("{b:02x}")).collect()
                 }
             };
-            let _ = write!(calls, " {} {} {}", hexed(&c.record), hexed(&c.pointed), hexed(&c.record_after));
+            let _ = write!(
+                calls,
+                " {} {} {}",
+                hexed(&c.record),
+                hexed(&c.pointed),
+                hexed(&c.record_after)
+            );
         }
         if !a.watches.is_empty() {
             // Which entry, the six argument registers, then each watched memory before and after.
@@ -343,6 +370,17 @@ fn main() {
             }
         }
         calls.push('\n');
+    }
+    // With `--memory N`: what each call's three arguments pointed at, N bytes
+    // each, on entry and on return; `-` where an argument is not an address.
+    let mut memory = String::new();
+    for (c, m) in cpu.unit_calls().iter().zip(cpu.unit_memory()) {
+        let _ = write!(memory, "{:x}", c.entry);
+        for bytes in m.before.iter().chain(&m.after) {
+            let text: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            let _ = write!(memory, " {}", if text.is_empty() { "-" } else { &text });
+        }
+        memory.push('\n');
     }
     let coverage: String = cpu
         .unit_coverage()
@@ -385,6 +423,9 @@ fn main() {
     write(".console", &console);
     write(".blocks", blocks.as_bytes());
     write(".calls", calls.as_bytes());
+    if a.memory != 0 {
+        write(".memory", memory.as_bytes());
+    }
     write(".coverage", coverage.as_bytes());
     print!("{summary}");
     // A run whose script was not followed is not a trace to compare: say so with the exit code,

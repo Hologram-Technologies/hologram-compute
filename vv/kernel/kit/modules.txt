@@ -1,0 +1,20 @@
+# The oracle machine's module load order, in order: the native monitor's list (crates/hologram-hv/src/boot.rs,
+# MODULES) as it stood when the kernel track was written; main has since replaced that list with names
+# found through modules.dep (0a3d1399). Read by the kernel workflows as the lines ending .ko.xz.
+crypto/crc32c_generic.ko.xz
+lib/crc16.ko.xz
+fs/mbcache.ko.xz
+fs/jbd2/jbd2.ko.xz
+fs/ext4/ext4.ko.xz
+drivers/virtio/virtio_mmio.ko.xz
+drivers/block/virtio_blk.ko.xz
+net/vmw_vsock/vsock.ko.xz
+net/vmw_vsock/vmw_vsock_virtio_transport_common.ko.xz
+net/vmw_vsock/vmw_vsock_virtio_transport.ko.xz
+fs/netfs/netfs.ko.xz
+net/9p/9pnet.ko.xz
+net/9p/9pnet_virtio.ko.xz
+fs/9p/9p.ko.xz
+net/core/failover.ko.xz
+drivers/net/net_failover.ko.xz
+drivers/net/virtio_net.ko.xz

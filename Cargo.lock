@@ -1940,9 +1940,11 @@ dependencies = [
  "kvm-bindings",
  "kvm-ioctls",
  "libc",
+ "miniz_oxide 0.8.9",
  "objc2",
  "objc2-foundation",
  "objc2-virtualization",
+ "rutabaga_gfx",
  "ruzstd",
  "seccompiler",
  "vmm-sys-util",
@@ -2767,6 +2769,28 @@ name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
+
+[[package]]
+name = "mach2"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b0d28e293f2b8c9d2b2d1c0193bd3c1cbdc0d2cf396888dc01162f7cf9d6c3f3"
+
+[[package]]
+name = "magma-gpu"
+version = "0.1.91"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6e18afe95d4966b78781c02551a84af97c97205220f7f7f4d3beab2284ea4d9"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "log",
+ "mach2 0.7.0",
+ "remain",
+ "rustix",
+ "thiserror 2.0.20",
+ "zerocopy 0.8.56",
+]
 
 [[package]]
 name = "malloc_buf"
@@ -3765,6 +3789,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
+name = "remain"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b297d1baead74bf76361e49ed016060bd829633361b68500d2e7ea3e66ab6a4"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.5",
+]
+
+[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3955,6 +3990,24 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rutabaga_gfx"
+version = "0.1.90"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "70cb7d48fd9a6b612304826130dfa1d777f4c31a956d42f1a4045d24c7dd172f"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "log",
+ "magma-gpu",
+ "pkg-config",
+ "remain",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "zerocopy 0.8.56",
+]
 
 [[package]]
 name = "ruzstd"
@@ -5382,7 +5435,7 @@ dependencies = [
  "futures",
  "libc",
  "log",
- "mach2",
+ "mach2 0.6.0",
  "memfd",
  "object",
  "once_cell",

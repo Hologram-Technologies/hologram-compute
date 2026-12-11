@@ -3,13 +3,15 @@
 //! state change goes through `policy::next`, so a backend cannot run a command on a machine that
 //! is not awake or wake one that is.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hologram_space::KappaLabel71;
 
 pub use crate::agent_proto::Output;
 use crate::policy::{self, Answer, Call, Event, State, Window};
+pub use crate::virtio::gpu::{Frame, Pointer, Rect};
+pub use crate::virtio::input::Input;
 
 /// How to run a machine.
 #[derive(Clone, Debug)]
@@ -28,6 +30,14 @@ pub struct Config {
     pub echo_console: bool,
     /// Who hears the console as it is written (shared across wakes).
     pub listeners: Listeners,
+    /// The screen's size in pixels; `None` is a machine with no screen.
+    pub display: Option<(u32, u32)>,
+    /// The computer has a GPU and the machine is shown in Hologram's own window: the two facts
+    /// `hvGpu` asks of the caller. The third, that the renderer started, is the engine's own.
+    /// Where all three hold the guest draws with the GPU; otherwise in software, as without
+    /// this. Such a machine does not sleep yet.
+    #[cfg(feature = "gpu3d")]
+    pub gpu: bool,
 }
 
 impl Default for Config {
@@ -40,6 +50,9 @@ impl Default for Config {
             allow: Vec::new(),
             echo_console: false,
             listeners: Listeners::default(),
+            display: None,
+            #[cfg(feature = "gpu3d")]
+            gpu: false,
         }
     }
 }
@@ -211,6 +224,9 @@ pub enum MachineError {
     Host(String),
     /// The guest agent did not answer.
     Agent(String),
+    /// The model refuses what the call carries: a screen size, an input event or a port
+    /// outside what the machine offers.
+    Outside(&'static str),
 }
 
 impl MachineError {
@@ -220,6 +236,7 @@ impl MachineError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Refused(a) => a.code().unwrap_or("machine.failed"),
+            Self::Outside(_) => "machine.call",
             _ => "machine.failed",
         }
     }
@@ -291,6 +308,21 @@ pub trait Machine {
         cwd: &str,
         timeout: Duration,
     ) -> Result<Output, MachineError>;
+    /// A way to run commands that needs no hold on this machine, so several run side by side
+    /// ([`crate::agent_proto::Commands`]). It is asked for as [`Machine::run`] is, through the
+    /// same checks, and wakes the machine the same way. `None` where the machine has none; then
+    /// [`Machine::run`] is the way.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn commands(
+        &mut self,
+        window: Window,
+    ) -> Result<Option<crate::agent_proto::Commands>, MachineError> {
+        let _ = window;
+        Ok(None)
+    }
     /// Type into the serial console.
     ///
     /// # Errors
@@ -351,4 +383,133 @@ pub trait Machine {
     ///
     /// [`MachineError::Refused`].
     fn stop(&mut self, window: Window) -> Result<(), MachineError>;
+    /// The screen: the rectangles that changed since this window last looked, and their pixels
+    /// (`whole`: all of it). A machine with no screen returns a frame of no size.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn look(&mut self, _window: Window, _whole: bool) -> Result<Frame, MachineError> {
+        Err(MachineError::Host("this backend has no screen".into()))
+    }
+    /// [`Machine::look`] with the changed tiles written into `out`, a buffer the caller keeps
+    /// and hands to every look, so the machine allocates nothing for one; the frame returned
+    /// has no rectangles and no pixels. The layout is that of
+    /// `hologram_hv::virtio::gpu::Display::look_tiles`.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn look_tiles(
+        &mut self,
+        _window: Window,
+        _whole: bool,
+        _out: &mut Vec<u8>,
+    ) -> Result<Frame, MachineError> {
+        Err(MachineError::Host("this backend has no screen".into()))
+    }
+    /// The pointer's image, 64 by 64 pixels of B8G8R8A8 (see [`Frame::pointer`]).
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn pointer_image(&mut self, _window: Window) -> Result<Vec<u8>, MachineError> {
+        Err(MachineError::Host("this backend has no screen".into()))
+    }
+    /// Set the screen's size; the guest lays itself out again.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`]; [`MachineError::Outside`] for a size the model does not offer.
+    fn screen(&mut self, _window: Window, _width: u32, _height: u32) -> Result<(), MachineError> {
+        Err(MachineError::Host("this backend has no screen".into()))
+    }
+    /// Deliver a key, pointer or wheel event now.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`]; [`MachineError::Outside`] for an event the model does not deliver.
+    fn input(&mut self, _window: Window, _input: Input) -> Result<(), MachineError> {
+        Err(MachineError::Host("this backend has no keyboard".into()))
+    }
+    /// Forward `127.0.0.1:host_port` (0: any free port) to the guest's `guest_port`; returns
+    /// the host port. Nothing is forwarded until this is called, and a forward ends with the
+    /// machine's sleep.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`]; [`MachineError::Outside`] for ports the model refuses.
+    fn forward(
+        &mut self,
+        _window: Window,
+        _guest_port: u16,
+        _host_port: u16,
+    ) -> Result<u16, MachineError> {
+        Err(MachineError::Host("this backend forwards no ports".into()))
+    }
+    /// Stop forwarding `host_port`; returns whether it was forwarded.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn unforward(&mut self, _window: Window, _host_port: u16) -> Result<bool, MachineError> {
+        Err(MachineError::Host("this backend forwards no ports".into()))
+    }
+}
+
+/// What a hypervisor backend gives the handle ([`crate::native::NativeMachine`]): a running
+/// machine, booted cold or woken from a snapshot. The handle asks the model before each call;
+/// an engine only carries the call out.
+pub trait Engine: Sized {
+    /// Boot `base` cold.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn boot(cfg: Config, base: &Base) -> Result<Self, MachineError>;
+    /// Wake the machine named by `snapshot`; its base disk's bytes are at `disk_path`.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn wake(cfg: Config, snapshot: &Snapshot, disk_path: &Path) -> Result<Self, MachineError>;
+    /// Run `cmd` in `cwd` through the guest agent.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError::Agent`] when the agent does not answer.
+    fn run_cmd(&mut self, cmd: &str, cwd: &str, timeout: Duration) -> Result<Output, MachineError>;
+    /// Commands through the guest agent that need no hold on the machine (see
+    /// [`crate::agent_proto::Commands`]); `None` where the engine has none.
+    fn commands(&self) -> Option<crate::agent_proto::Commands> {
+        None
+    }
+    /// Type into the serial console.
+    fn type_bytes(&self, bytes: &[u8]);
+    /// The console's recent output.
+    fn console_tail(&self) -> Vec<u8>;
+    /// The workspace.
+    fn workspace(&self) -> crate::virtio::fs::Workspace;
+    /// Replace the workspace with one saved in the emulator's encoding.
+    fn adopt_workspace(&self, saved: &[u8]);
+    /// Sleep now.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError`].
+    fn sleep_now(&mut self) -> Result<(Snapshot, Stats), MachineError>;
+    /// Power off now, keeping nothing.
+    fn power_off(&mut self);
+    /// The screen's host side.
+    fn display(&self) -> crate::virtio::gpu::Display;
+    /// The rectangles of the screen that changed since the last look (`whole`: all of it).
+    fn look(&self, whole: bool) -> Frame;
+    /// [`Engine::look`] with the changed tiles written into `out` (see [`Machine::look_tiles`]).
+    fn look_tiles(&self, whole: bool, out: &mut Vec<u8>) -> Frame;
+    /// Offer the guest a screen of another size.
+    fn resize(&self, width: u32, height: u32);
+    /// Deliver `input` now; `false` when the guest is taking none.
+    fn send_input(&self, input: Input) -> bool;
+    /// The ports forwarded to the guest.
+    fn forwards(&self) -> crate::virtio::net::Forwards;
 }
