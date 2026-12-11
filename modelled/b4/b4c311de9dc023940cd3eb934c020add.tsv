@@ -1,0 +1,1 @@
+b4c311de9dc023940cd3eb934c020add	d6944ba68ef06c98ed33996d74ae466c	seq_buf_print_seq	5	agrees, defect not caught	4096	2109	0	0	1987	0		calls=8 regions=2 kinds=argument0+argument1 width=0 stackless=2 width2=0	
