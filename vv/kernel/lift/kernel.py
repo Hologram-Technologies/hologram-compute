@@ -779,9 +779,39 @@ def tested(tree, out, size, limit, shard=0, of=1):
         r.update({"checked": "not run", "differential": "not run", "defect": "not run", "lockstep": "not run"})
         by_folder.setdefault(r["folder"], dict(r))
     order = list(by_folder)
+    # Structural classes (lane.structure): a class goes whole to one part, and only one of its
+    # functions goes through LexLean. Classes are dealt to the parts in a fixed order, the ones
+    # known to be heavy (the register, on any binary: over 6 GB or 600 s) last, so they run at
+    # the tail. Every part computes the same assignment from the same survey and register.
+    class_of = {}
+    for folder in order:
+        with open(os.path.join(work, folder, "parts.json"), encoding="utf-8") as handle:
+            class_of[folder] = hashlib.sha256(lane.structure(json.load(handle)).encode()).hexdigest()
+    heavy = {}
+    hints = (os.environ.get("LANE_REFUSED") or "") + ".heavy"
+    if os.path.isfile(hints) and os.environ.get("KAPPA_BIN"):
+        with open(hints, encoding="utf-8") as handle:
+            heavy_models = json.load(handle)
+        if heavy_models:
+            import keep
+            for folder in order:
+                cid = keep.kappa("of", os.path.join(work, folder, "parts.json")).stdout.strip()
+                if cid in heavy_models:
+                    heavy[class_of[folder]] = True
+    classes = {}
+    for folder in order:
+        classes.setdefault(class_of[folder], []).append(folder)
+    # Dicts keep insertion order: classes are already in the order of their first body.
+    dealt = [c for c in classes if c not in heavy] + [c for c in classes if c in heavy]
+    if int(os.environ.get("LANE_CLASSES") or 0):
+        # A slice: the first N classes in the dealt order (light ones first).
+        dealt = dealt[:int(os.environ["LANE_CLASSES"])]
+    print("structures: %d bodies in %d classes, %d heavy at the tail" % (len(order), len(dealt), len(heavy)), file=sys.stderr, flush=True)
     if of > 1:
-        # One runner of several: every body goes to exactly one of them, by its place in the fixed order.
-        order = [folder for at, folder in enumerate(order) if at % of == shard]
+        # One runner of several: every class goes to exactly one of them, by its place in the dealt order.
+        dealt = [c for at, c in enumerate(dealt) if at % of == shard]
+    order = [folder for c in dealt for folder in classes[c]]
+    if of > 1:
         mine = set(order)
         taken = [r for r in taken if r["folder"] in mine]
         by_folder = {folder: by_folder[folder] for folder in order}
@@ -823,14 +853,24 @@ def tested(tree, out, size, limit, shard=0, of=1):
     at_once = max(1, projects_at_once() if asked == "auto" else int(asked))
     project_size, size = size, size * at_once
     began, allowed, unreached = time.time(), float(os.environ.get("LIFT_SECONDS") or 0), 0
-    for start in range(0, len(todo), size):
-        group = todo[start:start + size]
+    # Groups of `size` classes, each class whole, so its members share its one check.
+    groups, current, seen = [], [], set()
+    for folder in todo:
+        if class_of[folder] not in seen and len(seen) == size:
+            groups.append(current)
+            current, seen = [], set()
+        current.append(folder)
+        seen.add(class_of[folder])
+    if current:
+        groups.append(current)
+    for start, group in enumerate(groups):
+        start *= size
         if allowed and time.time() - began > allowed:
             unreached += len(group)
             continue
         # Said as it goes, to the log and not the report: which project, and how long so far.
         print("project %d of %d begins at %d seconds; %d bodies kept from earlier runs"
-              % (start // size + 1, (len(todo) + size - 1) // size, time.time() - began, reused), file=sys.stderr, flush=True)
+              % (start // size + 1, len(groups), time.time() - began, reused), file=sys.stderr, flush=True)
         measured_bundles()
         lane.through(by_folder, group, work, project_size, os.cpu_count() or 2, at_once)
         for folder in group:

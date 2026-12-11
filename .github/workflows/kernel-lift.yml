@@ -46,6 +46,9 @@ on:
       part:
         description: "tested: run only this part of the shards (blank: every part). Its kept rows are read as before."
         default: ""
+      classes:
+        description: "files: take only the first this many structural classes (0: all)."
+        default: "0"
   push:
     branches: ["lane/**"]
     paths:
@@ -940,8 +943,8 @@ jobs:
     if: ${{ needs.queue.outputs.files == 'true' }}
     strategy:
       fail-fast: false
-      # 40 at most: the organisation's 60 runners, about 20 left for other work.
-      max-parallel: 40
+      # The repository variable KERNEL_HOSTED_JOBS (20 when unset, which any plan allows).
+      max-parallel: ${{ fromJSON(vars.KERNEL_HOSTED_JOBS || '20') }}
       matrix:
         shard: ${{ fromJSON(needs.queue.outputs.shards) }}
     runs-on: ubuntu-24.04
@@ -1031,13 +1034,14 @@ jobs:
       # LexLean's own process store (LEXLEAN_VERIFY_STORE), for a compiler that has one: on a
       # hosted runner GitHub's cache, by the compiler's SHA and the part. LexLean checks every
       # restored file's digest itself; a miss means the process runs.
+      # One entry a binary, by its sha256, shared by every part: the first part to finish saves it,
+      # the rest find it there. LexLean checks each restored file's digest itself.
       - uses: actions/cache/restore@v4
         if: inputs.lexlean_rev != ''
+        id: process-store
         with:
           path: /tmp/lexlean-verify-store
-          key: lexlean-verify-store-${{ inputs.lexlean_rev }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            lexlean-verify-store-${{ inputs.lexlean_rev }}-${{ matrix.shard }}-
+          key: lexlean-verify-store-bin-${{ env.LEXLEAN_BIN_SHA256 }}
       - name: LexLean's process store
         if: inputs.lexlean_rev != ''
         run: |
@@ -1102,6 +1106,7 @@ jobs:
           ASKED: ${{ inputs.batches }}
           LIMIT: ${{ inputs.limit }}
           LANE_ONLY: ${{ inputs.only }}
+          LANE_CLASSES: ${{ inputs.classes }}
           LIFT_SECONDS: "18000"
         run: |
           set -eu
@@ -1145,10 +1150,12 @@ jobs:
           [ -z "${LEXLEAN_VERIFY_STORE:-}" ] || echo "LexLean's process store now: $(du -sh "$LEXLEAN_VERIFY_STORE" | cut -f1)"
           exit "$status"
       - uses: actions/cache/save@v4
-        if: always() && inputs.lexlean_rev != ''
+        # Saved once: a part that found the entry, or finds it taken by another part, leaves it.
+        if: always() && inputs.lexlean_rev != '' && steps.process-store.outputs.cache-hit != 'true'
+        continue-on-error: true
         with:
           path: /tmp/lexlean-verify-store
-          key: lexlean-verify-store-${{ inputs.lexlean_rev }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: lexlean-verify-store-bin-${{ env.LEXLEAN_BIN_SHA256 }}
       - uses: actions/cache/save@v4
         if: always() && inputs.project_cache != 'off'
         with:

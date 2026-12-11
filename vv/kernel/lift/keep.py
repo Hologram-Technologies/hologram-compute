@@ -20,7 +20,8 @@ commits that wrote them; this form never reads them (their code keys can never m
     keep.py save STORE CODE TAG ROWSDIR RUN    settled rows in ROWSDIR written to the store; a row there stays
                                                (ROWSDIR/reuse.json must be the code key's inputs)
     keep.py refused-load STORE BINSHA OUT      the refused-models register for this LexLean binary, as
-                                               {model CID: entry} in OUT
+                                               {model CID: entry} in OUT; and in OUT.heavy, from any
+                                               binary, the models that passed 6 GB or 600 s (an order hint)
     keep.py refused-save STORE DIR RUN         new register entries in DIR (one JSON each) written to the store
 
 The refused-models register, beside the rows at `refused/<cid[7:9]>/<cid>.cbor`, shared by both
@@ -195,7 +196,7 @@ def main(argv):
         return 0
     if what == "refused-load":
         store, binary, out = argv[2:5]
-        known = {}
+        known, heavy = {}, {}
         for where, _, names in os.walk(os.path.join(store, REFUSED)):
             for name in sorted(names):
                 if not name.endswith(".cbor"):
@@ -207,8 +208,14 @@ def main(argv):
                 entry = json.loads(done.stdout)
                 if entry.get("spec") == REFUSED_SPEC and entry.get("lexlean_bin_sha256") == binary:
                     known[entry["model"]["/"]] = entry
+                # Heavy on any binary: a hint to run it alone and last on this one, never a verdict.
+                if entry.get("spec") == REFUSED_SPEC and (int(entry.get("peak_mb") or 0) > 6000 or int(entry.get("seconds") or 0) > 600):
+                    model = entry["model"]["/"]
+                    heavy[model] = max(heavy.get(model, 0), int(entry.get("peak_mb") or 0))
         with open(out, "w", encoding="utf-8") as handle:
             json.dump(known, handle, sort_keys=True)
+        with open(out + ".heavy", "w", encoding="utf-8") as handle:
+            json.dump(heavy, handle, sort_keys=True)
         print("refused-models register: %d for LexLean binary %s" % (len(known), binary[:12]))
         return 0
     if what == "refused-save":
