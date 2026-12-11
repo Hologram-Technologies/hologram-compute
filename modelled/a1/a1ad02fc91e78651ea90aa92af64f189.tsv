@@ -1,0 +1,1 @@
+a1ad02fc91e78651ea90aa92af64f189	79f42a604b36900e419b71cd8990e06d	bpf_skb_is_valid_access	65	modelled	4096	4063	0	0	33	4		calls=8 regions=1 kinds=argument0 width=4 stackless=1 width2=4	
