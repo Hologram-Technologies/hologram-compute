@@ -1,0 +1,1 @@
+40e8957144eff526c50b57d48ef0e054	3fc09b19fdaa017d11f7a34a97c4bda1	arch_prctl_spec_ctrl_get	13	not run							direct: calls or reads outside itself: boot_cpu_data, spectre_v2_user_ibpb, spectre_v2_user_stibp, ssb_mode, switch_mm_cond_l1d_		

@@ -1,0 +1,1 @@
+ed49c5d974dd5c41d85842d4c9a46f1b	92865ee597fd811add505bb505be6c2a	setup_sgl_buf	18	not run							direct: calls or reads outside itself: page_offset_base, phys_base, vmemmap_base		

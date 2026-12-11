@@ -1,0 +1,1 @@
+069b8dd988c4e3bdbf3802045fb70109	c6a43f162a73eec0b4a5bed6c2922f94	pcibios_align_resource	21	not run							direct: calls or reads outside itself: pci_min_window_alignment, pci_probe		

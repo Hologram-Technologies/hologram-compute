@@ -1,0 +1,1 @@
+e70a57dcd9e421efd0e0b035130a8b01	3a7219d5892d37f02a905983c6102300	quirk_hotplug_bridge	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

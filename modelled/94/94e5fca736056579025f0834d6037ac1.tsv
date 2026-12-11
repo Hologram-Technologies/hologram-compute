@@ -1,0 +1,1 @@
+94e5fca736056579025f0834d6037ac1	737d710bb1db8cc829902cb61185f41a	pcie_no_aspm	13	not run							direct: calls or reads outside itself: aspm_disabled, aspm_force, aspm_policy		

@@ -1,0 +1,1 @@
+81bffda9e612dd5890ffab4b32e141cf	b2fe4653c753496dc126ac8578729a1b	asus_hides_smbus_hostbridge	118	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

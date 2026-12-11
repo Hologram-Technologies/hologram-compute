@@ -1,0 +1,1 @@
+f4789e779943debb6ea7d42480170849	7e4a8bbea41827d39a9485c0662f403a	pci_register_set_vga_state	4	not run							direct: calls or reads outside itself: arch_set_vga_state		

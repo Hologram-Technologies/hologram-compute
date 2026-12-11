@@ -1,0 +1,1 @@
+30e4fcb88f3dbb1c7228e782ec272ee3	4a5e2b692b9008abfc426ac51fb77db1	amd_pmu_addr_offset	27	not run							direct: calls or reads outside itself: boot_cpu_data, count_offsets, event_offsets		

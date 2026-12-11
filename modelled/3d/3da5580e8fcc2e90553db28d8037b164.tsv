@@ -1,0 +1,1 @@
+3da5580e8fcc2e90553db28d8037b164	7dc6d74de34153e08b2b50d9d480fc49	acpi_irq_get_penalty	12	not run							direct: calls or reads outside itself: acpi_isa_irq_penalty, acpi_link_list, sci_irq, sci_penalty		

@@ -1,0 +1,1 @@
+435cac40c81587c0cc5d98bd57cb6e62	9529a70cbdb88f83c2d15a0ff2074a6b	quirk_intel_pcie_pm	5	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

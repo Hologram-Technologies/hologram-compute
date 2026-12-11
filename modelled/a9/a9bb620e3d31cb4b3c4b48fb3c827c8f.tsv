@@ -1,0 +1,1 @@
+a9bb620e3d31cb4b3c4b48fb3c827c8f	13707fc141606e5df7cb465d3f9f2d9f	pci_match_id	7	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:47:66: error: use of undefined metadata '!16'		

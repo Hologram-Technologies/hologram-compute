@@ -1,0 +1,1 @@
+bef933c98a3b1e71cc83856834b8741e	4ed26047c6bf658505f94bc5a4075473	mpc_ioapic_id	3	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:50:51: error: constant expression type mismatch: got t		

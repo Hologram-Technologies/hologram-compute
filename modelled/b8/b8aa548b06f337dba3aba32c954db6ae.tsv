@@ -1,0 +1,1 @@
+b8aa548b06f337dba3aba32c954db6ae	417f9df2d4b452afc7cab73224fc5229	find_bus_resource_of_type	20	not run							direct: calls or reads outside itself: iomem_resource, ioport_resource		

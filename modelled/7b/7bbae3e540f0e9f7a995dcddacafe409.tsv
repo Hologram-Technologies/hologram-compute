@@ -1,0 +1,1 @@
+7bbae3e540f0e9f7a995dcddacafe409	6bf1052647ebb0b1254bc5e27d39157b	quirk_pcie_aspm_write	10	not run							direct: calls or reads outside itself: quirk_aspm_offset, raw_pci_ext_ops, raw_pci_ops		

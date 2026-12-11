@@ -1,0 +1,1 @@
+79af2f4fddf5b1263457fab705d2decd	d27ee165068cae0e3fd21cf3ca6a1aa4	quirk_vt82c598_id	5	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

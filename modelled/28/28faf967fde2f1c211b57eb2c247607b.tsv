@@ -1,0 +1,1 @@
+28faf967fde2f1c211b57eb2c247607b	9856093799e05acb7bb8b3391ec705cf	x86_pmu_max_precise	26	not run							direct: calls or reads outside itself: perf_is_hybrid, x86_pmu		

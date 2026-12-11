@@ -1,0 +1,1 @@
+aff2667607059341721767e7b267b1a9	cceb39f64622a5a2979428d361c98c81	quirk_nvidia_no_bus_reset	5	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

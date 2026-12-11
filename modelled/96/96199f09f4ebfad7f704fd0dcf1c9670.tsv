@@ -1,0 +1,1 @@
+96199f09f4ebfad7f704fd0dcf1c9670	20ec9e10b9efd166e9ac16f63ae94bd3	apic_needs_pit	39	not run							direct: calls or reads outside itself: apic_intr_mode, apic_is_disabled, boot_cpu_data, cpu_khz, disable_apic_timer, lapic_timer		

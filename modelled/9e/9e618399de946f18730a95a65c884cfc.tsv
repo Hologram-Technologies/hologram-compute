@@ -1,0 +1,1 @@
+9e618399de946f18730a95a65c884cfc	73c6827190eb4ca4655e9fd5871d7dc6	quirk_cardbus_legacy	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		
