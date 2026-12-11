@@ -1,0 +1,1 @@
+a34025ca8ea9a4c9f060b601471b5946	a008d4cd2ff7f0012590b62751bdac8a	pcim_disable_device	9	not run							direct: calls or reads outside itself: pci_find_host_bridge, pci_read_config_word, pci_write_config_word		

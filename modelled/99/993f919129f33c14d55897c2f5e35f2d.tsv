@@ -1,0 +1,1 @@
+993f919129f33c14d55897c2f5e35f2d	459bd1c64efc2d6f61e590a3e3407dc3	parse_noapic	5	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:48:51: error: constant expression type mismatch: got t		

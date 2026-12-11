@@ -1,0 +1,1 @@
+8f21437e86e902c14465f6e7364fc68c	76d0b6234345d0b97fe35b537fe00b9b	vgacon_save_screen	21	not run							direct: calls or reads outside itself: vga_is_gfx, vga_si, vga_vram_size, vgacon_save_screen.vga_bootup_console		

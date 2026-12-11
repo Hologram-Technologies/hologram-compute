@@ -1,0 +1,1 @@
+cd25acd8f5b3d8ce9acdbaf9210f87dc	4f1d038f191cbb1d11a712408d99f09a	__alloc_bucket_spinlocks	33	not run							direct: its arguments are not plain numbers and pointers, six at most: it needs a written specification		

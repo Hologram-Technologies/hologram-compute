@@ -1,0 +1,1 @@
+2848fbb79ebb4815ac69668ea7797e16	04b0c0302b07f71b601cbf8b42cefeba	sock_diag_bind	15	not run							direct: calls or reads outside itself: net_families, sock_diag_handlers		

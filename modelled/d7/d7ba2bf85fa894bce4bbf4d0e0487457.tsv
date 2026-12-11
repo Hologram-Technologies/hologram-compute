@@ -1,0 +1,1 @@
+d7ba2bf85fa894bce4bbf4d0e0487457	bc7b660611eebea5ad05712bdb6f1f8f	setup_sgl	20	not run							direct: calls or reads outside itself: page_offset_base, phys_base, vmemmap_base		

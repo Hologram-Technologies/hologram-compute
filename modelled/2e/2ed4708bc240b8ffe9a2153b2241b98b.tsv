@@ -1,0 +1,1 @@
+2ed4708bc240b8ffe9a2153b2241b98b	d078d1058110afd5b0f6bca4b136a0a6	quirk_nfp6000	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

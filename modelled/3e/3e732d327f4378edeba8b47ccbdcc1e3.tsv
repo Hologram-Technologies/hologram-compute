@@ -1,0 +1,1 @@
+3e732d327f4378edeba8b47ccbdcc1e3	c94bdb3c4f1a5d7322f7caded4a0f7a5	quirk_no_aer_anfe	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

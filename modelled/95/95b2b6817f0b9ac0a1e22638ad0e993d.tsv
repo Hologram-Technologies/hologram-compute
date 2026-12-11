@@ -1,0 +1,1 @@
+95b2b6817f0b9ac0a1e22638ad0e993d	d733894380a0697cc9237c96e3c68eff	intel_pmu_lbr_init	35	not run							direct: calls or reads outside itself: boot_cpu_data, lbr_from_quirk_key, x86_lbr_cycles, x86_lbr_mispred, x86_pmu		

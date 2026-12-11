@@ -1,0 +1,1 @@
+87d11043660f3ffcb264e1de1ded959b	c9698805b36e6216682ea1ea50cdf7c7	rfds_select_mitigation	20	not run							direct: calls or reads outside itself: boot_cpu_data, rfds_mitigation, verw_clear_cpu_buf_mitigation_selected, x86_arch_cap_msr		

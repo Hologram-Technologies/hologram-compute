@@ -1,0 +1,1 @@
+79ea90c39d3557a5c1c10f89ed98f081	f040bc5d829c91fc1709a40e7d9433ba	acpi_ut_get_interface	15	not run							direct: calls or reads outside itself: acpi_gbl_supported_interfaces		

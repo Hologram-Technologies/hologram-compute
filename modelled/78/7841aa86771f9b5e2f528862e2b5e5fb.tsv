@@ -1,0 +1,1 @@
+7841aa86771f9b5e2f528862e2b5e5fb	be95c1432a01d8c157d13483f70c4036	acpi_isa_irq_to_gsi	10	not run							direct: calls or reads outside itself: isa_irq_to_gsi, legacy_pic		

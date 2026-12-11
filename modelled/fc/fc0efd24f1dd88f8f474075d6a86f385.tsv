@@ -1,0 +1,1 @@
+fc0efd24f1dd88f8f474075d6a86f385	2a2bee4f4ea80ac5d6393a99c59cfddd	check_system_tsc_reliable	31	not run							direct: calls or reads outside itself: __max_logical_packages, boot_cpu_data, clocksource_tsc, clocksource_tsc_early, tsc_clocks		

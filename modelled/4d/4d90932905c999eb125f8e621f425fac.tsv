@@ -1,0 +1,1 @@
+4d90932905c999eb125f8e621f425fac	c7bd79a4d936dcefbe0a563271451065	spectre_v2_user_select_mitigation	60	not run							direct: calls or reads outside itself: boot_cpu_data, spectre_v2_user_cmd, spectre_v2_user_ibpb, spectre_v2_user_stibp		

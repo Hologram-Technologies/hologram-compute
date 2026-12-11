@@ -1,0 +1,1 @@
+6a93b599d32c3c65568548565f005e36	c6760aa58b060a9338df980fcdf859dd	acpi_penalize_isa_irq	6	not run							direct: calls or reads outside itself: acpi_isa_irq_penalty		

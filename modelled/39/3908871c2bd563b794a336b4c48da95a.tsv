@@ -1,0 +1,1 @@
+3908871c2bd563b794a336b4c48da95a	b9e299ee21438affe4201d5c0879fac2	add_softcursor	21	not run							direct: calls or reads outside itself: console_blanked, console_locked, ignore_console_lock_warning, softcursor_original		

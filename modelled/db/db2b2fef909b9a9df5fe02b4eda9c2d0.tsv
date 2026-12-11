@@ -1,0 +1,1 @@
+db2b2fef909b9a9df5fe02b4eda9c2d0	016e04a53b7749d6cc02688abb7b8593	taa_select_mitigation	24	not run							direct: calls or reads outside itself: boot_cpu_data, taa_mitigation, verw_clear_cpu_buf_mitigation_selected		

@@ -1,0 +1,1 @@
+60cff34110260864e122c935ca88dfa3	7b970ef9b51531c614dc6eff0334e3ae	nbcon_allow_unsafe_takeover	3	not run							direct: calls or reads outside itself: panic_cpu, panic_nbcon_allow_unsafe_takeover		
