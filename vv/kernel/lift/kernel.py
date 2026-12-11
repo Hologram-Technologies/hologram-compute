@@ -593,7 +593,10 @@ def survey(tree, out, keep=None):
         # configuration, the compiler. Read once; the workers inherit it.
         # The tree as the shared layout names it: the kernel commit and the κ of its .config.
         commit = open(os.path.join(tree, ".hologram-commit")).read() if os.path.isfile(os.path.join(tree, ".hologram-commit")) else os.environ.get("LINUX_COMMIT", "")
-        compiler = subprocess.run(["clang", "--version"], stdout=subprocess.PIPE, text=True).stdout.splitlines()[0]
+        # The compiler the tree was built with (clang); a host without it names none, which only
+        # keys this run's intermediate code apart from a host that has it.
+        compiler = (subprocess.run(["clang", "--version"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout.splitlines()
+                    or [""])[0] if shutil.which("clang") else "no clang on this host"
         os.environ["KAPPA_COMPILER"] = compiler
         os.environ["KAPPA_TREE"] = kstore.of_bytes(json.dumps({"commit": commit.strip(), "config": kstore.of_file(os.path.join(tree, ".config"))},
                                                               sort_keys=True, separators=(",", ":")).encode()) or ""
