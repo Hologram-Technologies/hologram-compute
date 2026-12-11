@@ -8,6 +8,9 @@ One driver for every lifted function: `Table.lean`, written beside the lifted mo
 each function which arguments are pointers, how wide the value it returns is, and how to call
 its definition on six registers.
 
+`trap:unread` and `trap:unwritten` (with a `fault:r:ADDRESS` or `fault:w:ADDRESS` word) mean the
+original faulted outside every window: no claim.
+
 A line of a calls file: `address rdi rsi rdx <empty> ret e0 regs window...`, where `ret` is the
 value returned or `trap:ill`, `trap:fpe`, `trap:segv`; `regs` is the six argument registers;
 each window is `before>after` in hex for one pointer argument, in order; and a call made through
@@ -104,7 +107,7 @@ def judge (entry : Entry) (line : String) : Verdict := Id.run do
   let ret := w[4]!
   let regs := ((w[6]!.splitOn ",").map hexNat).toArray
   let rest := w.toList.drop 7
-  let windowWords := rest.filter (fun s => !s.startsWith "call:" && !s.startsWith "imp:" && !s.startsWith "ret-bytes:")
+  let windowWords := rest.filter (fun s => !s.startsWith "call:" && !s.startsWith "imp:" && !s.startsWith "ret-bytes:" && !s.startsWith "fault:" && !s.startsWith "read:")
   let recs := (rest.filter (·.startsWith "imp:")).filterMap parseImp
   if recs.any (·.outside) then return .noClaim
   let retBytes := (rest.find? (·.startsWith "ret-bytes:")).map (fun s => bytesFrom (String.mk (s.toList.drop 10)))
@@ -139,6 +142,9 @@ def judge (entry : Entry) (line : String) : Verdict := Id.run do
   let args : Array UInt64 := (Array.range 6).map (fun i => (regs.getD i 0).toUInt64)
   let imports : Imports := entry.imports.map (fun (sym, key, count) => (key, answerOf recs regs sym count))
   let answer := entry.run before callbacks imports fuel args
+  -- the original faulted on an address outside every window (agreed with Kernel units): the
+  -- recording does not hold what it would have read or written there, so no claim either way
+  if ret == "trap:unread" || ret == "trap:unwritten" then return .noClaim
   if ret == "trap:ill" then
     match answer with
     | none => return .noClaim

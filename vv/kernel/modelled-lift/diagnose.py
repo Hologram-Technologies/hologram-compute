@@ -45,7 +45,7 @@ def classify(texts, record, line):
     ret = words[4]
     registers = [int(part, 16) for part in words[6].split(",")]
     rest = words[7:]
-    windows = [word for word in rest if not word.startswith("call:")]
+    windows = [word for word in rest if not word.startswith(("call:", "imp:", "ret-bytes:", "fault:", "read:"))]
     called = any(word.startswith("call:") for word in rest)
     if len(windows) != len(record["pointers"]):
         return "the recording"
