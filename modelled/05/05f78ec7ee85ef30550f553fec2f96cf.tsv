@@ -1,0 +1,1 @@
+05f78ec7ee85ef30550f553fec2f96cf	4b6a60be85ce3a14084bf7384f90ce4b	fwnode_property_read_string_array	17	agrees, defect not caught	4096	1	0	0	4095	0		calls=1 regions=1 kinds=argument0 width=8 stackless=1 width2=8	
