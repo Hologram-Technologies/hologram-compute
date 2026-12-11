@@ -23,5 +23,13 @@ whole = {"spec": "hologram/alpine-root/1", "alpine": os.environ["ALPINE_VERSION"
          "index": {name: kappa(os.path.join(index, name)) for name in sorted(os.listdir(index))}}
 with open(os.path.join(d, "root.json"), "w", encoding="utf-8") as handle:
     json.dump(whole, handle, sort_keys=True, separators=(",", ":"))
+# Each member of the tree by its own BLAKE3, to the error stream: what to compare when two
+# builds give two κs.
+import hashlib, tarfile
+with tarfile.open(tree) as archive:
+    for member in archive:
+        data = archive.extractfile(member).read() if member.isfile() else (member.linkname or "").encode()
+        print("%s %o %d:%d %s %s" % (hashlib.sha256(data).hexdigest()[:16], member.mode, member.uid, member.gid,
+                                     member.type.decode(errors="replace"), member.name), file=sys.stderr)
 print(kappa(os.path.join(d, "root.json")))
 PY
