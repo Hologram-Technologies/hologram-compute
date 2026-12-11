@@ -1,0 +1,1 @@
+336c7989dcaf553efa8ec5a43277fdf9	2b79fb8334e72cca3fd4e1f881d6b268	fwnode_get_parent	3	agrees, defect not caught	4096	1	0	0	4095	0		calls=1 regions=1 kinds=argument0 width=8 stackless=1 width2=8	
