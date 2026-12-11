@@ -1,0 +1,1 @@
+d78bb2ac1c8b04754eaaf8ca84057331	5d1014de3745f56b33638aae87ad27d6	pci_fixup_transparent_bridge	5	agrees, defect not caught	4096	4080	0	0	16	0		calls=8 regions=1 kinds=argument0 width=2 stackless=1 width2=2	
