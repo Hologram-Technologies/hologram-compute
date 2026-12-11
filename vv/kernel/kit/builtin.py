@@ -1671,7 +1671,11 @@ def batch(queue, name, tree, work, register):
                 # is the only global one (run 48758615149: "duplicate symbol: hex_to_bin").
                 if set_aside and hand_object:
                     kernel.sh(["llvm-objcopy"] + ["--localize-symbol=" + s_ for s_ in set_aside] + [hand_object])
-                    print("the hand object keeps these to itself: " + ", ".join(set_aside), flush=True)
+                    # A local function still carries its name into the linked kernel, where each
+                    # function of the batch is found by name and must be found once (run
+                    # 48762553582: "2 functions named hex_to_bin"). So the kept one takes another name.
+                    kernel.sh(["llvm-objcopy"] + [f"--redefine-sym={s_}={s_}__hand_kept" for s_ in set_aside] + [hand_object])
+                    print("the hand object keeps these to itself: " + ", ".join(s_ + "__hand_kept" for s_ in set_aside), flush=True)
             # The modelled lifter's functions, translated as one object, where nothing above gave them.
             modelled_object = None
             shared_units = {}
