@@ -1,0 +1,1 @@
+f9bc3db1b144e43cc5338010387ff3a2	71c71284bd54aa1e0844f838649efcaf	fwnode_handle_get	7	agrees, defect not caught	4096	1	0	0	4095	0		calls=1 regions=1 kinds=argument0 width=8 stackless=1 width2=8	
