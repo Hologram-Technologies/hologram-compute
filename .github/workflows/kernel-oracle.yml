@@ -567,23 +567,39 @@ jobs:
   root:
     name: The distribution's root, unmodified
     runs-on: ubuntu-24.04
+    outputs:
+      root_key: ${{ steps.keys.outputs.root }}
     steps:
       - uses: actions/checkout@v6
+      # The root by its two κs (vv/kernel/alpine/root.kappa, the tree; disk.kappa, the disk),
+      # as kernel-units.yml builds and checks it.
+      - id: keys
+        run: echo "root=alpine-root-kappa-$(cat vv/kernel/alpine/root.kappa)-disk-$(cat vv/kernel/alpine/disk.kappa)" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         id: root
         with:
           path: |
             root/disk.img.zst
             root/packages.txt
-          key: alpine-root-${{ env.ALPINE_VERSION }}-${{ env.ALPINE_MINIROOTFS_SHA256 }}-${{ hashFiles('vv/kernel/alpine/root.sh') }}
+            root/index
+            root/tree.tar.zst
+          key: ${{ steps.keys.outputs.root }}
+      - run: sudo apt-get install -y -q zstd b3sum >/dev/null
       - name: Build Alpine from its mini root file system
         if: steps.root.outputs.cache-hit != 'true'
         run: |
           set -eu
-          sudo apt-get install -y -q zstd >/dev/null
           sh vv/kernel/alpine/root.sh "$PWD/root"
           zstd -q -T0 root/disk.img -o root/disk.img.zst
           ls -l root
+      - name: The root's two κs are the recorded ones
+        run: |
+          set -eu
+          got=$(sh vv/kernel/alpine/root-kappa.sh root)
+          echo "the root's κ: $got"; echo "the disk's κ: $(cat root/disk.kappa)"
+          test "$got" = "$(cat vv/kernel/alpine/root.kappa)" || { echo "::error::the root's κ is $got, not the recorded one"; diff vv/kernel/alpine/packages.txt root/packages.txt || true; exit 1; }
+          test "$(cat root/disk.kappa)" = "$(cat vv/kernel/alpine/disk.kappa)" || { echo "::error::the disk's κ is $(cat root/disk.kappa), not the recorded one"; exit 1; }
+          diff vv/kernel/alpine/packages.txt root/packages.txt
       - run: cat root/packages.txt
       - uses: actions/upload-artifact@v4
         with:
@@ -691,7 +707,9 @@ jobs:
           path: |
             root/disk.img.zst
             root/packages.txt
-          key: alpine-root-${{ env.ALPINE_VERSION }}-${{ env.ALPINE_MINIROOTFS_SHA256 }}-${{ hashFiles('vv/kernel/alpine/root.sh') }}
+            root/index
+            root/tree.tar.zst
+          key: ${{ needs.root.outputs.root_key }}
           fail-on-cache-miss: true
       - uses: actions/download-artifact@v4
         with:
