@@ -4,3 +4,5 @@ crates/hologram-hv-policy/src/gen/*.rs text eol=lf
 crates/hologram-hv-policy/provenance/*.json text eol=lf
 # LexLean refuses carriage returns in its sources and project files.
 crates/hologram-hv/model/** text eol=lf
+# The lockstep machine's first program and scripts run inside a Linux guest: LF on every checkout.
+vv/kernel/** text eol=lf

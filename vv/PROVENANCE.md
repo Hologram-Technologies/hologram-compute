@@ -80,3 +80,15 @@ CC-9's end state — *a real operating system boots and runs on the emulator* �
 | `CC-9.d` a real OS boots **on the substrate** | the **hologram `ContainerRuntime` contract** + the emulator-core boot (`CC-9.c`) as the oracle | the `emulator.wasm` codemodule (`CC-9.b`) + the pinned Linux kernel (`CC-9.c`) | `tests/cc9_emulator.rs::the_codemodule_boots_real_linux_on_the_substrate`: the host hands the container a small **boot descriptor** as its initial state (`b"HGOS"` + the kernel-image κ + the device-tree κ); the codemodule reads the kernel and DTB back out of the substrate by κ with `storage_get` (content, not a located file — Laws L1/L4), becomes the SBI firmware, and **boots Linux to userspace on the real Wasmtime `Runtime`**, emitting `[exit_code][console]` via `storage_put`. That record is **byte-identical to the one the emulator core produces** (`CC-9.c`, which matches QEMU), so its content address is the same κ — and a second boot yields the same container κ snapshot (the OS boot on the substrate is deterministic, Law L1). ADR-009 fully realized: an arbitrary OS boots *on the substrate*, its image delivered as content and its result content-addressed |
 
 The OS boots both on the emulator core (against the QEMU oracle, `CC-9.c`) and *through* the codemodule on the hologram runtime (`CC-9.d`); the operator drives it interactively as a workspace projection (`CC-11`). Every implemented surface is witnessed against an external authority.
+
+### The kernel oracle (lockstep harness) — fetched in CI, never committed
+
+The `Kernel oracle` workflow (`.github/workflows/kernel-oracle.yml`) builds and runs the reference kernel the lockstep harness (`spaces/holospaces/examples/lockstep.rs`) compares a kernel unit against. Nothing below is vendored: each input is fetched by the workflow at a pin, and what is built stays in the workflow's cache and artifacts (traces only).
+
+| Input | Source / pin | Used for |
+|---|---|---|
+| The Linux kernel, unpatched | `torvalds/linux` at `v6.12`, commit `adc218676eef25575469234709c2d87185ca223a`, fetched by commit | the oracle: `vmlinux` and the 17 units of `hologram-hv`'s `boot::MODULES` as modules |
+| Its configuration | upstream `x86_64_defconfig` + `kvm_guest.config`, then every option the `Kernel.Config` word of holo-linux's model states (asked with `prism-code eval`); the build fails if an option does not stand as stated | the oracle's `.config` |
+| The toolchain | Debian 13 packages `clang`, `lld`, `llvm`, `make` and the rest from `snapshot.debian.org/archive/debian/20261201T000000Z`, in `debian:trixie-slim` | building the oracle twice; the two builds are compared by BLAKE3 |
+| The first program's shell | `busybox-static` from the same snapshot | the initrd that loads the units in `boot::MODULES` order |
+| The distribution's root | Debian 13 built by the Hologram repository's `shell/machine/debian/root.sh` from the same snapshot | the unmodified root the oracle boots |

@@ -1,0 +1,349 @@
+name: Kernel census
+
+# The count of the kernel, on its own: the census of its functions and the ledger of lines that
+# come from a model. Both read the tree the Kernel oracle workflow keeps (the kernel's sources and
+# the command the build saved beside every object) and nothing else of that workflow: no lockstep
+# run, no speed run, no second build. A change to the census's script or to the ledger runs this
+# and not the oracle. If the kept tree is gone from the cache, it is built here by the oracle's own
+# recipe and kept under this workflow's own name, so the oracle's is never overwritten.
+# Nothing of the kernel is committed and nothing built is published: counts, keys, symbol names
+# and causes leave the jobs; no source and no intermediate code does.
+run-name: "Kernel census · ${{ github.ref_name }} · ${{ github.sha }}"
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: ["phase1/**"]
+    paths:
+      - ".github/workflows/kernel-census.yml"
+      - "vv/kernel/census/**"
+      - "vv/kernel/coverage/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-census-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The same inputs, by the same names, as the Kernel oracle workflow: the kept tree is named by them.
+  LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
+  APORTS_COMMIT: 7ba5de4f8939d233176ea71e74de166f78c13dcd
+  ALPINE_CONFIG_SHA256: 76cbddcb8ea40f95f7f64971d855c4cc40c6e15441c146a68cbe63ef8485fdd4
+  DEBIAN_SNAPSHOT: 20261201T000000Z
+  MODEL_REPOSITORY: ${{ github.repository_owner }}/holo-linux
+  MODEL_REF: phase1/crc32c-unit
+  PRISM_CODE: "0.11.14"
+  ORACLE_RECIPE: "8"
+
+jobs:
+  configuration:
+    name: Configuration from the model
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ env.MODEL_REPOSITORY }}
+          ref: ${{ env.MODEL_REF }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Ask the model for every option
+        run: |
+          set -eu
+          git rev-parse HEAD | tee model-commit.txt
+          npx --yes "prism-code@$PRISM_CODE" --version
+          # A question is the byte 8 and the option's number, counted from 1; the model answers
+          # `CONFIG_X=y|m|n`, and `invalid request` past the last option.
+          python3 - <<'PY'
+          import json, os, subprocess
+          lines = []
+          for number in range(1, 256):
+              out = subprocess.run(["npx", "--yes", "prism-code@" + os.environ["PRISM_CODE"], "eval", chr(8) + chr(number), "--json"],
+                                   capture_output=True, text=True, check=True).stdout
+              answer = json.loads(out)["summary"]["answers"][0]["response"]
+              if answer == "invalid request":
+                  break
+              assert answer.startswith("CONFIG_") and answer[-2:] in ("=y", "=m", "=n"), answer
+              lines.append(answer)
+          assert len(lines) > 17, lines
+          with open("fragment.config", "w") as out:
+              for line in lines:
+                  print(line, file=out)
+          print(len(lines), "options")
+          PY
+          cat fragment.config
+      - name: Alpine's virt configuration, by its bytes
+        run: |
+          set -eu
+          curl -fsSL --retry 5 -o alpine-virt.config "https://raw.githubusercontent.com/alpinelinux/aports/$APORTS_COMMIT/main/linux-lts/virt.x86_64.config"
+          echo "$ALPINE_CONFIG_SHA256  alpine-virt.config" | sha256sum -c -
+      - uses: actions/upload-artifact@v4
+        with:
+          name: configuration
+          path: |
+            fragment.config
+            alpine-virt.config
+            model-commit.txt
+
+  # Where the kept tree is: the oracle's, else this workflow's own, else built here and kept.
+  tree:
+    name: The kept tree, found or built
+    needs: configuration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    container: debian:trixie-slim
+    outputs:
+      key: ${{ steps.name.outputs.key }}
+    steps:
+      - name: Debian's archive at one instant
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends zstd tar ca-certificates
+      - uses: actions/download-artifact@v4
+        with:
+          name: configuration
+          path: configuration
+      - uses: actions/cache/restore@v4
+        id: oracle
+        with:
+          path: linux
+          key: tree-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
+          lookup-only: true
+      - uses: actions/cache/restore@v4
+        id: own
+        if: steps.oracle.outputs.cache-hit != 'true'
+        with:
+          path: linux
+          key: census-tree-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
+          lookup-only: true
+      - name: Which
+        id: where
+        run: |
+          set -eu
+          if [ "${{ steps.oracle.outputs.cache-hit }}" = true ]; then echo "key=tree-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}" >> "$GITHUB_OUTPUT"; echo "the oracle's kept tree"
+          elif [ "${{ steps.own.outputs.cache-hit }}" = true ]; then echo "key=census-tree-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}" >> "$GITHUB_OUTPUT"; echo "this workflow's kept tree"
+          else echo "key=" >> "$GITHUB_OUTPUT"; echo "no kept tree: building it here by the oracle's recipe"; fi
+      - name: Toolchain from Debian's snapshot
+        if: steps.where.outputs.key == ''
+        run: |
+          set -eu
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd tar
+          clang --version | head -1
+          ld.lld --version
+          dpkg-query -W -f '${Package} ${Version}\n' clang lld llvm make flex bison bc libelf-dev | tee /toolchain.txt
+          b3sum "$(readlink -f "$(command -v clang)")" "$(readlink -f "$(command -v ld.lld)")" | tee -a /toolchain.txt
+      - name: Fetch the kernel by commit
+        if: steps.where.outputs.key == ''
+        run: |
+          set -eu
+          mkdir linux && cd linux
+          git init -q
+          git fetch -q --depth 1 https://github.com/torvalds/linux.git "$LINUX_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$LINUX_COMMIT"
+          git status --porcelain | wc -l
+      - name: Configure
+        if: steps.where.outputs.key == ''
+        run: |
+          set -eu
+          cd linux
+          # Alpine's virt configuration is the start; the model's options go on top of it.
+          cp ../configuration/alpine-virt.config .config
+          make LLVM=1 LOCALVERSION= olddefconfig
+          while IFS='=' read -r option value; do
+            case "$value" in
+              y) scripts/config --file .config --enable "$option" ;;
+              m) scripts/config --file .config --module "$option" ;;
+              n) scripts/config --file .config --disable "$option" ;;
+              *) echo "the model stated $option=$value"; exit 1 ;;
+            esac
+          done < ../configuration/fragment.config
+          make LLVM=1 LOCALVERSION= olddefconfig
+          # Every option must stand as the model states it; a different value is a failure, not a note.
+          bad=0
+          while IFS='=' read -r option value; do
+            if [ "$value" = n ]; then
+              if grep -q "^$option=" .config; then echo "DIFFERS: $option is $(grep "^$option=" .config), the model states n"; bad=1; fi
+            else
+              if ! grep -q "^$option=$value\$" .config; then echo "DIFFERS: $option is '$(grep "^$option=" .config || echo unset)', the model states $value"; bad=1; fi
+            fi
+          done < ../configuration/fragment.config
+          test "$bad" = 0
+          b3sum .config
+      - name: Build
+        if: steps.where.outputs.key == ''
+        run: |
+          set -eu
+          cd linux
+          export KBUILD_BUILD_TIMESTAMP='Thu Jan  1 00:00:00 UTC 1970' KBUILD_BUILD_USER=hologram KBUILD_BUILD_HOST=oracle KBUILD_BUILD_VERSION=1
+          make LLVM=1 LOCALVERSION= -j"$(nproc)" vmlinux modules
+          ls -l vmlinux
+          find . -name '*.ko' | wc -l
+      - name: Keep the tree a unit is built in
+        if: steps.where.outputs.key == ''
+        run: |
+          set -eu
+          cd linux
+          rm -rf .git
+          find . \( -name '*.o' -o -name '*.ko' -o -name '*.mod.c' \) -not -path './scripts/*' -not -path './tools/*' -not -path './vmlinux.o' -delete
+          # Alpine's configuration gives every exported symbol a version, and a unit built later
+          # reads the kernel's from vmlinux.o and the command files beside it; so that one object
+          # stays, without its debugging information. The archives stay too: they only list
+          # object names, and the build reads the list of the kernel's objects from them.
+          llvm-strip --strip-debug vmlinux.o
+          ls -l vmlinux.o vmlinux.a lib/lib.a arch/x86/lib/lib.a .vmlinux.objs Module.symvers
+          rm -f vmlinux arch/x86/boot/bzImage arch/x86/boot/vmlinux.bin arch/x86/boot/compressed/vmlinux
+          du -sh .
+      - uses: actions/cache/save@v4
+        if: steps.where.outputs.key == ''
+        with:
+          path: linux
+          key: census-tree-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}
+      - name: Name it
+        id: name
+        run: |
+          set -eu
+          key="${{ steps.where.outputs.key }}"
+          if [ -z "$key" ]; then key="census-tree-${{ env.ORACLE_RECIPE }}-${{ env.LINUX_COMMIT }}-${{ env.DEBIAN_SNAPSHOT }}-${{ hashFiles('configuration/fragment.config') }}"; fi
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "$key"
+
+  coverage:
+    name: Lines of the kernel that come from a model
+    needs: [tree, configuration]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container: debian:trixie-slim
+    steps:
+      - name: Debian's archive at one instant
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends llvm python3 git ca-certificates zstd tar
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/download-artifact@v4
+        with:
+          name: configuration
+          path: configuration
+      - uses: actions/cache/restore@v4
+        with:
+          path: linux
+          key: ${{ needs.tree.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Count
+        run: |
+          set -eu
+          # The machine's modules are the native monitor's own list; one has another file name in this release.
+          sed -n '/pub const MODULES/,/^];/p' repo/crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > order
+          test "$(wc -l < order)" = 17
+          here=$(pwd)
+          (cd linux && python3 "$here/repo/vv/kernel/coverage/count.py" "$here/order" "$here/repo/vv/kernel/coverage/units.tsv" "$here/coverage.md")
+          { echo "torvalds/linux $LINUX_COMMIT, Alpine's virt configuration with this track's options."; echo; cat coverage.md; } >> "$GITHUB_STEP_SUMMARY"
+      - name: "Planted defect: a ledger row for a file that is not compiled"
+        run: |
+          set -eu
+          here=$(pwd)
+          { cat repo/vv/kernel/coverage/units.tsv; printf 'planted\tfs/btrfs/super.c\twhole\ttested\tnone\n'; } > planted.tsv
+          if (cd linux && python3 "$here/repo/vv/kernel/coverage/count.py" "$here/order" "$here/planted.tsv" "$here/planted.md") > planted.log 2>&1; then
+            echo "the count took a row for a file that is not compiled"; exit 1
+          fi
+          tail -n 2 planted.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.md
+
+  # The reader of the compiler's intermediate code, against a file whose answer is known. It
+  # needs nothing from the kernel, so it runs at once.
+  census-reader:
+    name: The function census's reader, on a known file
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container: debian:trixie-slim
+    steps:
+      - name: Debian's archive at one instant
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends clang python3 git ca-certificates
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - name: Every class, read as expected
+        run: |
+          set -eu
+          cd repo/vv/kernel/census
+          clang -O2 -S -emit-llvm -gline-tables-only -Xclang -discard-value-names -o /tmp/selftest.ll selftest.c
+          python3 census.py selftest selftest.json < /tmp/selftest.ll
+      - name: "Planted defect: a pure function expected to be stopped"
+        run: |
+          set -eu
+          cd repo/vv/kernel/census
+          python3 -c "import json; e = json.load(open('selftest.json')); e['add'] = ['stopped', 'loop']; json.dump(e, open('/tmp/planted.json', 'w'))"
+          if python3 census.py selftest /tmp/planted.json < /tmp/selftest.ll > /tmp/planted.log 2>&1; then
+            echo "the reader agreed with a wrong answer"; exit 1
+          fi
+          grep '^add: expected' /tmp/planted.log
+
+  # One record for every function compiled into vmlinux and the machine's modules: what stops
+  # each from being a model, and how many nothing stops. Every C source is compiled again, by
+  # the command the build saved, to the compiler's intermediate code, which is read and thrown
+  # away. Counts, keys, symbol names and causes leave the job; no source or intermediate code does.
+  census:
+    name: A census of the kernel's functions
+    needs: [tree, configuration, census-reader]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    container: debian:trixie-slim
+    steps:
+      - name: Debian's archive at one instant
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends clang llvm python3 git ca-certificates zstd tar
+          # The key is a blake3 hash where Debian has the library, and says so where it has not.
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends python3-blake3 || echo "no python3-blake3 in this archive: keys are sha256"
+          clang --version | head -1
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/download-artifact@v4
+        with:
+          name: configuration
+          path: configuration
+      - uses: actions/cache/restore@v4
+        with:
+          path: linux
+          key: ${{ needs.tree.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Census
+        run: |
+          set -eu
+          sed -n '/pub const MODULES/,/^];/p' repo/crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+\.ko' | sed -e 's/\.ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > order
+          test "$(wc -l < order)" = 17
+          here=$(pwd)
+          (cd linux && python3 "$here/repo/vv/kernel/census/census.py" run "$here/order" "$here/census.md" "$here/register.tsv")
+          { echo "torvalds/linux $LINUX_COMMIT, Alpine's virt configuration with this track's options."; echo; cat census.md; } >> "$GITHUB_STEP_SUMMARY"
+          wc -l register.tsv
+          echo "::group::The functions nothing stops (key, class, symbol, place, lines)"
+          awk -F'\t' '$2 != "stopped"' register.tsv
+          echo "::endgroup::"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: census
+          path: census.md

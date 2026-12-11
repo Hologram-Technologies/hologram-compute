@@ -1,0 +1,64 @@
+#!/bin/sh
+# Alpine for x86-64 as Alpine ships it: its mini root file system, by version and by its bytes,
+# and on top of it alpine-base (OpenRC, busybox, musl) and e2fsprogs, installed by Alpine's own
+# apk, which verifies each package with the keys the mini root file system carries. Written as
+# one ext4 disk the machine sees as /dev/vda. No kernel and no modules are in it: the kernel
+# under test brings its own.
+#
+#   sh vv/kernel/alpine/root.sh <out-folder>
+#
+# writes <out-folder>/disk.img and <out-folder>/packages.txt (every package and its version).
+# Needs docker, curl, sudo and mke2fs. ALPINE_VERSION and ALPINE_MINIROOTFS_SHA256 name the input.
+set -eu
+out=${1:?usage: root.sh <out-folder>}
+version=${ALPINE_VERSION:?ALPINE_VERSION names the release}
+sum=${ALPINE_MINIROOTFS_SHA256:?ALPINE_MINIROOTFS_SHA256 names its bytes}
+branch=v${version%.*}
+uuid=0f0e0d0c-0b0a-4908-8706-0504030201a1
+mkdir -p "$out"
+work=$(mktemp -d)
+
+curl -fsSL --retry 5 -o "$work/mini.tar.gz" \
+  "https://dl-cdn.alpinelinux.org/alpine/$branch/releases/x86_64/alpine-minirootfs-$version-x86_64.tar.gz"
+echo "$sum  $work/mini.tar.gz" | sha256sum -c -
+
+docker import "$work/mini.tar.gz" "alpine-root:$version" > /dev/null
+docker rm -f alpine-root > /dev/null 2>&1 || true
+docker run --name alpine-root "alpine-root:$version" /bin/sh -euc '
+  apk add --no-cache alpine-base e2fsprogs
+  # What a machine with a serial console needs of OpenRC, and no more.
+  rc-update add devfs sysinit
+  rc-update add dmesg sysinit
+  rc-update add mdev sysinit
+  rc-update add hostname boot
+  rc-update add bootmisc boot
+  rc-update add mount-ro shutdown
+  rc-update add killprocs shutdown
+  # A login on the serial console only; root has no password, as on Alpine before setup.
+  sed -i -e "/^tty[0-9]*::/d" -e "/ttyS0::/d" /etc/inittab
+  echo "ttyS0::respawn:/sbin/getty -L 0 ttyS0 vt100" >> /etc/inittab
+  passwd -d root
+  mkdir -p /boot
+  apk info -v | sort > /packages.txt
+'
+docker export alpine-root > "$work/root.tar"
+docker rm -f alpine-root > /dev/null
+
+mkdir "$work/root"
+sudo tar -xf "$work/root.tar" -C "$work/root"
+sudo rm -f "$work/root/.dockerenv"
+sudo mv "$work/root/packages.txt" "$out/packages.txt"
+sudo chown "$(id -u)" "$out/packages.txt"
+# The container's own name files are not Alpine's.
+printf 'localhost\n' | sudo tee "$work/root/etc/hostname" > /dev/null
+printf '127.0.0.1\tlocalhost\n' | sudo tee "$work/root/etc/hosts" > /dev/null
+sudo sh -c ": > '$work/root/etc/resolv.conf'"
+
+rm -f "$out/disk.img"
+truncate -s 512M "$out/disk.img"
+sudo env E2FSPROGS_FAKE_TIME=1764806400 mke2fs -q -F -t ext4 -L root -U "$uuid" -E "hash_seed=$uuid" \
+  -d "$work/root" "$out/disk.img"
+sudo chown "$(id -u)" "$out/disk.img"
+sudo rm -rf "$work"
+ls -l "$out"
+wc -l "$out/packages.txt"

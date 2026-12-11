@@ -1,0 +1,51 @@
+#!/bin/busybox sh
+# The first program of a lockstep machine: load the units in order, say where the watched one is,
+# wait to be told to go on, then hand over to the distribution's own init on its own disk.
+# Nothing here decides anything: the order and the watched unit are given to it.
+/bin/busybox mkdir -p /proc /sys /dev /newroot
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mount -t devtmpfs dev /dev
+watched=$(/bin/busybox cat /m/watched)
+# The kernel names a loaded unit with underscores where its file has dashes.
+loaded=$(echo "$watched" | /bin/busybox tr - _)
+for unit in $(/bin/busybox cat /m/order); do
+  if [ "$unit" = "$watched" ]; then
+    # The run holds the clocks from here until it has been told where the unit is: what the
+    # kernel does to load a unit depends on the unit's shape, and must cost no guest time.
+    echo UNIT-LOADING
+    [ -f /m/stop ] || read go < /dev/console
+    /bin/busybox insmod "/m/$unit.ko" || echo "UNIT-FAILED $unit"
+    /bin/busybox awk -v u="$loaded" '$1 == u { print "UNIT-TEXT " $6 " " $2 }' /proc/modules
+    for entry in $(/bin/busybox cat /m/entries); do
+      /bin/busybox awk -v e="$entry" -v u="[$loaded]" '$3 == e && $4 == u { print "UNIT-ENTRY 0x" $1 " " e }' /proc/kallsyms
+    done
+    echo UNIT-DESCRIBED
+    [ -f /m/stop ] || read go < /dev/console
+    # A unit nothing in this machine calls is given callers: each asks it and prints what it answered.
+    for caller in /m/callers/*.ko; do
+      [ -f "$caller" ] || continue
+      if /bin/busybox insmod "$caller"; then echo CALLER-LOADED; else echo "CALLER-FAILED $caller"; fi
+    done
+  else
+    /bin/busybox insmod "/m/$unit.ko" || echo "UNIT-FAILED $unit"
+  fi
+done
+# What is loaded once every unit is: a measurement that needs more than one of them.
+for after in /m/after/*.ko; do
+  [ -f "$after" ] || continue
+  if /bin/busybox insmod "$after"; then echo AFTER-LOADED; else echo "AFTER-FAILED $after"; fi
+done
+# A machine told to stop here has no root to go on to, and waits for no one on the way.
+if [ -f /m/stop ]; then
+  echo MACHINE-STOPPING
+  /bin/busybox poweroff -f
+fi
+until [ -b /dev/vda ]; do /bin/busybox sleep 0.05; done
+/bin/busybox mount -t ext4 /dev/vda /newroot
+# The kernel's configuration, where a distribution keeps it and where a node's check reads it.
+/bin/busybox cp /m/config "/newroot/boot/config-$(/bin/busybox uname -r)"
+# A root that mounts nothing of its own before its first program needs its console to exist.
+/bin/busybox mount -t devtmpfs dev /newroot/dev
+/bin/busybox umount /proc /sys
+exec /bin/busybox switch_root /newroot /sbin/init
