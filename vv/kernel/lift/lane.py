@@ -687,20 +687,26 @@ def through(rows, lifted, out, size=8, workers=4, at_once=1):
     if peaks_file() and os.path.isfile(peaks_file()):
         with open(peaks_file(), encoding="utf-8") as handle:
             known = json.load(handle)
-    slots = _threading.Semaphore(max(1, at_once))
+    # Free slots, taken all at once under one condition: a heavy project waits until every slot is
+    # free and takes them together, so two heavy projects never each hold one and wait forever.
+    width = max(1, at_once)
+    free = [width]
+    turn = _threading.Condition()
 
     def project(start):
         group = lifted[start:start + size]
         # Heavy by record: takes every slot, so it runs alone.
         heavy = any(known.get(model_hash(os.path.join(out, ident)), 0) > HEAVY_MB for ident in group)
-        taken = max(1, at_once) if heavy else 1
-        for _ in range(taken):
-            slots.acquire()
+        taken = width if heavy else 1
+        with turn:
+            turn.wait_for(lambda: free[0] >= taken)
+            free[0] -= taken
         try:
             run_project(start, group)
         finally:
-            for _ in range(taken):
-                slots.release()
+            with turn:
+                free[0] += taken
+                turn.notify_all()
 
     def run_project(start, group):
         members, log = [], []
