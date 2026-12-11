@@ -60,7 +60,10 @@ jobs:
           test "$(git -C uk rev-parse HEAD)" = "$UNIKRAFT_COMMIT"
           test "$(git -C lifter rev-parse HEAD)" = "$LIFTER_COMMIT"
           cd uk
-          make CC=clang defconfig > ../defconfig.log 2>&1 || { echo "defconfig: exit $?"; tail -20 ../defconfig.log; }
+          # Unikraft ships no default configuration: the platform and architecture are named, the
+          # rest is each option's own default.
+          printf 'CONFIG_ARCH_X86_64=y\nCONFIG_PLAT_KVM=y\n' > ../mini.config
+          make CC=clang UK_DEFCONFIG="$PWD/../mini.config" defconfig > ../defconfig.log 2>&1 || { echo "defconfig: exit $?"; tail -12 ../defconfig.log; }
           echo "libraries chosen: $(grep -c '^CONFIG_LIB[A-Z0-9_]*=y' .config || true)"
           grep -E '^CONFIG_(PLAT_[A-Z0-9]+|ARCH_[A-Z0-9_]+|LIBUKALLOC[A-Z]*|LIBUKBOOT|LIBUKSCHED[A-Z]*)=y' .config | tr '\n' ' ' || true
           echo
@@ -69,7 +72,8 @@ jobs:
           grep ' error: ' ../build.log | sed -E 's#[^ ]*/##g' | sort | uniq -c | sort -rn | head -8 || true
           echo "objects: $(find build -name '*.o' | wc -l); saved commands: $(find build -name '*.cmd' | wc -l)"
           find build -name '*.cmd' | head -3
-          f=$(find build -name '*.cmd' | head -1); [ -z "$f" ] || head -c 600 "$f"
+          f=$(find build -name '*.o.cmd' -not -path '*/kconfig/*' | head -1); [ -z "$f" ] || head -c 700 "$f"
+          tail -5 ../build.log | cut -c1-300
       - name: LexLean, pinned
         env:
           GH_TOKEN: ${{ github.token }}
