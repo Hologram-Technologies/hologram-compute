@@ -1,0 +1,1 @@
+5d0077d379852cb6610cece4ee3c2b08	0bf1c32803d907b72202e337db60f656	acpi_is_pnp_device	3	not run							direct: calls or reads outside itself: acpi_pnp_handler		

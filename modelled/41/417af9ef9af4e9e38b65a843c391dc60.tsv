@@ -1,0 +1,1 @@
+417af9ef9af4e9e38b65a843c391dc60	00378e016bfe962882a43a867c794041	acpi_processor_setup_cpuidle_dev	10	not run							direct: calls or reads outside itself: acpi_cstate, max_cstate		

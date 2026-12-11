@@ -1,0 +1,1 @@
+6e7a696cd0fe6549540f3035c3237f68	87652c7f7a7bf65ee18e50656061f5eb	acpi_pmtmr_register_suspend_resume_callback	5	not run							direct: calls or reads outside itself: suspend_resume_callback, suspend_resume_cb_data		

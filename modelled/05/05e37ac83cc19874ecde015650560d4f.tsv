@@ -1,0 +1,1 @@
+05e37ac83cc19874ecde015650560d4f	3b4efa26eb4f5d1f9bb66442f60ed998	umask2_show	12	not run							direct: calls or reads outside itself: perf_is_hybrid, x86_pmu		

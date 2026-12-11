@@ -1,0 +1,1 @@
+47f5fa2d1b485d49748ef27ccc0805fa	959d25fdf2862d9c2a309725159871ed	disable_ioapic_support	8	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:48:51: error: constant expression type mismatch: got t		

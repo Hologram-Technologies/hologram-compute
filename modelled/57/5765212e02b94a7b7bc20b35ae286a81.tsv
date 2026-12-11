@@ -1,0 +1,1 @@
+5765212e02b94a7b7bc20b35ae286a81	5c0d360c68743fe6349080ce24bb74e6	quirk_no_pm_reset	9	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

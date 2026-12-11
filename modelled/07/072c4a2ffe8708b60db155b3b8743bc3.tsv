@@ -1,0 +1,1 @@
+072c4a2ffe8708b60db155b3b8743bc3	cfc2662f9afe7c134ce02dc88c2e0b55	microcode_fini_cpu_amd	6	not run							direct: calls or reads outside itself: ucode_cpu_info		

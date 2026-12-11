@@ -1,0 +1,1 @@
+a39f72b6aabc53969b71a01befe39f9e	4ff2fa34e1a75875769046166087f989	quirk_remove_d3hot_delay	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

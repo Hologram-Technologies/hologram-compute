@@ -1,0 +1,1 @@
+dbc74ad90685cf967d57f345d36914d7	2eff8cedaa1f3d8a62219a85a53d4f06	quirk_no_ata_d3	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

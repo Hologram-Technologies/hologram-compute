@@ -1,0 +1,1 @@
+6df4c820732171ad01908553b9d9de42	43d8e97d300d846e7c160155811132fb	pci_quirk_loongson_acs	9	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

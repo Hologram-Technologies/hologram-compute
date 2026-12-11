@@ -1,0 +1,1 @@
+277767899ce80d3bc4756a79bcf839b3	588eb84b93607407d9fbe5a8fdcfdb11	driver_allows_async_probing	19	not run							direct: calls or reads outside itself: async_probe_default, async_probe_drv_names		

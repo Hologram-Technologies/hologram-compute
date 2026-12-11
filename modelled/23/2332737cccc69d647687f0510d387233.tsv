@@ -1,0 +1,1 @@
+2332737cccc69d647687f0510d387233	2b50a543bfadfbf23d8317415f90bdaa	__vga_tryget	151	not run							direct: calls or reads outside itself: arch_set_vga_state, pci_read_config_word, pci_write_config_word, vga_list		

@@ -1,0 +1,1 @@
+3a6df23c2ae04cb1ca5a203e55572c2c	a9c487a163852353a2a3dbc64a7f884e	pci_quirk_xgene_acs	8	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

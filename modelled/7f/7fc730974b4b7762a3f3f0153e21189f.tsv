@@ -1,0 +1,1 @@
+7fc730974b4b7762a3f3f0153e21189f	68ac765c64bb531e81c68ecadd2cff76	rdinit_setup	10	not run							direct: calls or reads outside itself: argv_init, ramdisk_execute_command, ramdisk_execute_command_set		

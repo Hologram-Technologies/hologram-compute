@@ -1,0 +1,1 @@
+1d195009e07ce664c0670c16c9ed1039	2dc4ef3c535a425a6a1b8995e30ed165	acpi_isa_irq_available	4	not run							direct: calls or reads outside itself: acpi_isa_irq_penalty, sci_irq, sci_penalty		

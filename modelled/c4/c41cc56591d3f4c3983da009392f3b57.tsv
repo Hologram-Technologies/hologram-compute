@@ -1,0 +1,1 @@
+c41cc56591d3f4c3983da009392f3b57	a612950e4a599b2c9a819e59d7715423	lnl_uncore_cpu_init	6	not run							direct: calls or reads outside itself: lnl_msr_uncores, lnl_uncore_msr_ops, mtl_uncore_cbox, uncore_msr_uncores		

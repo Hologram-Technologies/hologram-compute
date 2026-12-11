@@ -1,0 +1,1 @@
+766bab1751308237edba72f7aa784681	e03396f85fbdb3cd4ae7d091e815d880	vsock_loopback_seqpacket_allow	3	not run							direct: calls or reads outside itself: init_net		

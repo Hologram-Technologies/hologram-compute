@@ -1,0 +1,1 @@
+2a889a9433bdd67997732488a36b9ed4	45b913e7fdfe0a19e673aa54d4d28e31	ntp_get_skew_delta	3	not run							direct: calls or reads outside itself: tk_ntp_data		

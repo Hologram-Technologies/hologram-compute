@@ -1,0 +1,1 @@
+6c194c5b4a2fb4921781444a9e93f1f2	de81a7ca029e1344aa6f1a14d82a10a5	acpi_os_prepare_sleep	15	not run							direct: calls or reads outside itself: __acpi_os_prepare_sleep		

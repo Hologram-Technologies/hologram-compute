@@ -1,0 +1,1 @@
+6e7869ce4be9dc69b3e637eb06a21cd6	e6d435add417e9895be473b6c3ed3c4b	bpf_get_netns_cookie_sock_addr	1	not run							direct: calls or reads outside itself: init_net		

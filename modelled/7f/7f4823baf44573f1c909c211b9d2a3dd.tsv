@@ -1,0 +1,1 @@
+7f4823baf44573f1c909c211b9d2a3dd	050d1c3cf8c65682f1b9fa45b40cd02a	dev_get_min_mp_channel_count	13	not run							direct: calls or reads outside itself: mutex_is_locked, rtnl_mutex		

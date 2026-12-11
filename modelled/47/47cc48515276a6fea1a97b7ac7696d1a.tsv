@@ -1,0 +1,1 @@
+47cc48515276a6fea1a97b7ac7696d1a	650db337fd7c0f4f04205ba1791735ed	taa_apply_mitigation	18	not run							direct: calls or reads outside itself: boot_cpu_data, cpu_caps_set, taa_mitigation		

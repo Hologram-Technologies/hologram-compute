@@ -1,0 +1,1 @@
+927980c7108dee2fabb455248dcc7221	b0eae3aa3d2cafc024dd68f33d5d87bc	__kfifo_dma_out_prepare_r	13	not run							direct: calls or reads outside itself: page_offset_base, phys_base, vmemmap_base		
