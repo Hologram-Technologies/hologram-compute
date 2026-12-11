@@ -1049,6 +1049,18 @@ def modelled_part(spec, tree, work, eight_snapshot):
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "translate", "memory.json"), encoding="utf-8") as handle:
         memory = json.load(handle)
     kept, causes, object_of = {}, {}, {}
+    # One name for several functions (each private to its own file) cannot be one global entry:
+    # the object would define it twice (run 48870854407: two objects of 300 did not build).
+    times = {}
+    for entry in entries:
+        times[entry["symbol"]] = times.get(entry["symbol"], 0) + 1
+    shared_names = {symbol for symbol, count in times.items() if count > 1}
+    if shared_names:
+        causes["one name for several functions"] = sum(times[symbol] for symbol in shared_names)
+        entries = [entry for entry in entries if entry["symbol"] not in shared_names]
+        for symbol in shared_names:
+            rows.pop(symbol, None)
+            shapes.pop(symbol, None)
     rustc = os.path.join(os.environ.get("HOME", ""), ".cargo", "bin", "rustc")
     size = int(spec.get("chunk", 300))
     for start in range(0, len(entries), size):
