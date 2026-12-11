@@ -1,0 +1,1 @@
+4347a34abe2006f76388563061288701	b83d7277a5d3f7994a864f0cac25ec38	seq_escape_mem	10	not run							direct: calls or reads outside itself: _ctype, hex_asc, strchr		

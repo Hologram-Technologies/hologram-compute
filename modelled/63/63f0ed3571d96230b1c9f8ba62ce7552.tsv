@@ -1,0 +1,1 @@
+63f0ed3571d96230b1c9f8ba62ce7552	6cf6fc3d0dd00f2a5bec3a317d73c6f8	nonx32_setup	7	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:12:50: error: constant expression type mismatch: got t		

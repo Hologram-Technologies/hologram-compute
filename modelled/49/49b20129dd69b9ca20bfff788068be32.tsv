@@ -1,0 +1,1 @@
+49b20129dd69b9ca20bfff788068be32	b784771e14dd0ee1ee9a79e91b9e9e8c	func_ptr_is_kernel_text	8	not run							direct: calls or reads outside itself: _einittext, _etext, _sinittext, _stext, system_state		

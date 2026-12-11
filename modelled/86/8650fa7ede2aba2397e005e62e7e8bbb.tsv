@@ -1,0 +1,1 @@
+8650fa7ede2aba2397e005e62e7e8bbb	b96a5377e462a49fb562cb376e16a74a	quirk_svwks_csb5ide	11	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

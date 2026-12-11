@@ -1,0 +1,1 @@
+5a16acc44622cd8e8f8725d1455f1c52	5a7f5eb98d6501ffebc0871b82e45a1b	pci_cfg_space_size	41	not run							direct: calls or reads outside itself: pci_bus_read_config_byte, pci_bus_read_config_word		

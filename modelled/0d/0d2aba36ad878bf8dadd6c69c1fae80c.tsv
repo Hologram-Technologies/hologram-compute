@@ -1,0 +1,1 @@
+0d2aba36ad878bf8dadd6c69c1fae80c	6e77b965a99a6a8975c0255e44cad193	con_is_bound	14	not run							direct: calls or reads outside itself: con_driver_map, console_locked, ignore_console_lock_warning		

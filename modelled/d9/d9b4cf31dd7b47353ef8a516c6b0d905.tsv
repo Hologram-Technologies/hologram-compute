@@ -1,0 +1,1 @@
+d9b4cf31dd7b47353ef8a516c6b0d905	6283b5b7c6ff61e2b6ba8ea4ec19a7dd	disable_timer_pin_setup	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:45:51: error: constant expression type mismatch: got t		

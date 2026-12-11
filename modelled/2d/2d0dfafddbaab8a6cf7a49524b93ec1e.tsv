@@ -1,0 +1,1 @@
+2d0dfafddbaab8a6cf7a49524b93ec1e	176c5e08b06173b4b1d3d7fe5ac6f1ea	__pcim_clear_mwi	6	not run							direct: calls or reads outside itself: pci_read_config_word, pci_write_config_word		

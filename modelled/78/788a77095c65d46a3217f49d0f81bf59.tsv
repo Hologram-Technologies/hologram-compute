@@ -1,0 +1,1 @@
+788a77095c65d46a3217f49d0f81bf59	0ecd668f2b4526f480ca3f2a5d55d50b	quirk_use_pcie_bridge_dma_alias	8	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

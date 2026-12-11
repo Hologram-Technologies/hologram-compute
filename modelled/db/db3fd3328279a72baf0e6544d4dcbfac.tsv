@@ -1,0 +1,1 @@
+db3fd3328279a72baf0e6544d4dcbfac	7e28ba52fedd725cabafc7fcda433c9b	kernel_can_power_off	3	not run							direct: calls or reads outside itself: pm_power_off, power_off_handler_list		

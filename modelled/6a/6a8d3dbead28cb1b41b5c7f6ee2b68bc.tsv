@@ -1,0 +1,1 @@
+6a8d3dbead28cb1b41b5c7f6ee2b68bc	3365144ea16d8beb3fb7ae94d69bc3f4	calc_nr_kernel_pages	23	not run							direct: calls or reads outside itself: memblock, memblock_memory, nr_all_pages, nr_kernel_pages		

@@ -1,0 +1,1 @@
+5ef3cd7349c86ed403db431bfa607f18	fd39ff1ce792e292e4efe087fe225e29	spectre_v2_user_update_mitigation	44	not run							direct: calls or reads outside itself: boot_cpu_data, spectre_v2_cmd, spectre_v2_user_ibpb, spectre_v2_user_stibp		
