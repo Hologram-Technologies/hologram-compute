@@ -1744,6 +1744,7 @@ def batch(queue, name, tree, work, register):
                     modelled_objects, modelled_rows, modelled_shapes = {}, {}, {}
                 have = {symbol for _, symbol in good}
                 left = {}
+                strong_in = {}
                 init_text = init_stretch(os.environ.get("SHIPPED_VMLINUX", os.path.join(tree, "vmlinux")))
                 if init_text is None:
                     print("the shipped kernel does not say where its start-only code lies: none is left out for it", flush=True)
@@ -1768,6 +1769,18 @@ def batch(queue, name, tree, work, register):
                         continue
                     if times_defined(pristine[source], symbol) != 1:
                         left["not written out once in its unit"] = left.get("not written out once in its unit", 0) + 1
+                        continue
+                    # The kernel's one definition must be this unit's: a weak one that another
+                    # unit overrides is not the function the kernel runs, and taking its place
+                    # would give two (run 48878299049: "duplicate symbol", eleven of them).
+                    built = os.path.join(tree, os.path.splitext(source)[0] + ".o")
+                    if built not in strong_in:
+                        strong_in[built] = None
+                        if os.path.isfile(built):
+                            said_ = subprocess.run([os.environ.get("NM", "llvm-nm"), "--defined-only", built], capture_output=True, text=True).stdout
+                            strong_in[built] = {l_.split()[-1] for l_ in said_.splitlines() if len(l_.split()) >= 3 and l_.split()[-2] == "T"}
+                    if strong_in[built] is not None and symbol not in strong_in[built]:
+                        left["not the strong definition of its unit"] = left.get("not the strong definition of its unit", 0) + 1
                         continue
                     rows[symbol] = dict(row, original_bytes=where[0][1])
                     objects[symbol] = modelled_objects[symbol][0]
