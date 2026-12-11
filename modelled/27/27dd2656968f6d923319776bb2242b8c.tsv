@@ -1,0 +1,1 @@
+27dd2656968f6d923319776bb2242b8c	ad7bccdf4f315644f883c4dc6e668f43	pci_bus_read_config_word	1	agrees, defect not caught	4096	2062	0	0	2034	0		calls=8 regions=1 kinds=stack width=4 stackless=0 width2=0	
