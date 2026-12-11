@@ -1,0 +1,1 @@
+e8cd0b6e78305ab82f06019be3ec0ed3	5e18cebb82fc77205fa8d903e4b45527	fwnode_graph_get_port_parent	10	agrees, defect not caught	4096	1	0	0	4095	0		calls=1 regions=1 kinds=argument0 width=8 stackless=1 width2=8	
