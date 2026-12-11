@@ -90,7 +90,11 @@ def classify(texts, record, line, case=0):
     kind = ran[0].split(".")[-1]
     payload = ran[1:]
     if ret.startswith("trap:"):
-        return "evaluator agrees" if kind == "trapped" else f"trap: the kernel trapped ({ret[5:]}), the model returned"
+        if kind == "trapped":
+            # the judge took trap:ill alone as agreement; any other trap of the original with the
+            # model trapped is named, not called agreement (run 48696340924's four)
+            return "evaluator agrees" if ret == "trap:ill" else f"trap: both stopped, the kernel by {ret[5:]}, the model at a trap"
+        return f"trap: the kernel trapped ({ret[5:]}), the model returned"
     if kind == "trapped":
         return "trap: the model trapped, the kernel returned"
     got_memory, value = payload

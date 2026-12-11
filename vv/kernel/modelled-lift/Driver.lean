@@ -176,6 +176,8 @@ def judge (entry : Entry) (case : Nat) (line : String) : Verdict := Id.run do
   if ret.startsWith "trap:" then
     match answer with
     | none => return .trapped
+    -- a segmentation fault of the original is a harness limit whether the model returned or
+    -- stopped at a trap of its own: the original never ran to where the model stopped
     | some _ => return (if ret == "trap:segv" then .harness else .differ)
   match answer with
   | none => return .noClaim
