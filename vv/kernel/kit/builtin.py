@@ -1448,6 +1448,9 @@ def translated(b, name, tree, work):
 
 
 def batch(queue, name, tree, work, register):
+    # Absolute from here on: the lane, the lifters and git all run in folders of their own, so a
+    # relative WORK lands somewhere else (run 48758615149: work/modelled-order not found).
+    work = os.path.abspath(work)
     entries = [b for b in queue_of(queue) if b["name"] == name]
     if len(entries) != 1:
         sys.exit(f"{queue}: {len(entries)} batches are named {name}")
@@ -1645,10 +1648,12 @@ def batch(queue, name, tree, work, register):
                 project = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))), b["hand"])
                 hand_object, hand_rs, hand_entries, hand_rows = hand_part(project, work, "translated_hand")
                 have = {symbol for _, symbol in good}
+                set_aside = []
                 for entry in hand_entries:
                     symbol = entry["symbol"]
                     if symbol in have:
                         print(f"{symbol}: the lane's certified model is used; the hand model is not linked", flush=True)
+                        set_aside.append(symbol)
                         continue
                     if entry["source"] not in pristine:
                         with open(os.path.join(tree, entry["source"]), encoding="utf-8") as handle:
@@ -1661,6 +1666,12 @@ def batch(queue, name, tree, work, register):
                     objects[symbol] = hand_object
                     shapes[symbol] = entry["shape"]
                     good.append((entry["source"], symbol))
+                # One definition of each function in the kernel: what the hand object no longer gives
+                # is made local to it (its own calls inside still reach it), so the certified object's
+                # is the only global one (run 48758615149: "duplicate symbol: hex_to_bin").
+                if set_aside and hand_object:
+                    kernel.sh(["llvm-objcopy"] + ["--localize-symbol=" + s_ for s_ in set_aside] + [hand_object])
+                    print("the hand object keeps these to itself: " + ", ".join(set_aside), flush=True)
             # The modelled lifter's functions, translated as one object, where nothing above gave them.
             modelled_object = None
             shared_units = {}
