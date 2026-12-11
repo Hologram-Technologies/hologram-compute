@@ -1,0 +1,141 @@
+name: Kernel signatures
+
+# A trial: UORC's `signatures` (C source read through clang's AST) over configuration B's built
+# tree. It measures time per translation unit and how many units and functions it reads. What it
+# reads is a machine extraction from the kernel: it stays in this job. Counts, seconds and the
+# names of refused files leave it; no table, no artifact.
+run-name: "Kernel signatures · ${{ github.ref_name }} · ${{ github.sha }}"
+
+on:
+  push:
+    branches: ["lane/core-b"]
+    paths:
+      - ".github/workflows/kernel-signatures.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-signatures-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEBIAN_SNAPSHOT: 20261201T000000Z
+  LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
+  CONFIGURATION_COMMIT: f68f0578c718219e5c9c0343522971813859368a
+  UORC_COMMIT: 05f58e20643d35d1af43dc06cec9617ee651d60f
+
+jobs:
+  trial:
+    name: Signatures from source, timed
+    runs-on: ubuntu-24.04
+    container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
+    timeout-minutes: 120
+    steps:
+      - name: Debian's archive at one instant, and the toolchain
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd tar curl libc6-dev
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/checkout@v6
+        with:
+          repository: UOR-Foundation/UORC
+          ref: ${{ env.UORC_COMMIT }}
+          path: uorc
+      - id: key
+        run: echo "key=kernel-b-tree-$LINUX_COMMIT-$CONFIGURATION_COMMIT-$DEBIAN_SNAPSHOT-boot-${{ hashFiles('repo/vv/kernel/lift/tree.sh') }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        with:
+          path: built
+          key: ${{ steps.key.outputs.key }}
+          fail-on-cache-miss: true
+      - name: The built tree with its source by commit
+        run: |
+          set -eu
+          test "$(git -C uorc rev-parse HEAD)" = "$UORC_COMMIT"
+          mv built linux
+          git config --global --add safe.directory "$PWD/linux"
+          sh repo/vv/kernel/lift/tree.sh join linux
+          find linux -name '.*.o.cmd' | LC_ALL=C sort > all.cmds
+          # A unit of C: its saved command compiles a .c file.
+          : > c.cmds
+          while read -r f; do
+            if head -1 "$f" | grep -q -E ' -c -o [^ ]+ [^ ]+\.c( |$)'; then echo "$PWD/$f" >> c.cmds; fi
+          done < all.cmds
+          echo "saved commands: $(wc -l < all.cmds); of C units: $(wc -l < c.cmds)"
+      - name: Time per unit, on a sample, in both modes
+        run: |
+          set -eu
+          export PYTHONPATH="$PWD/uorc/src"
+          total=$(wc -l < c.cmds)
+          [ "$total" -gt 0 ] || { echo "no C unit found: the pattern for saved commands is wrong"; exit 1; }
+          step=$(( total / 24 + 1 ))
+          awk -v s="$step" 'NR % s == 1' c.cmds > sample.cmds
+          echo "sample: $(wc -l < sample.cmds) units of $total"
+          for mode in declared full; do
+            flag=""; [ "$mode" = declared ] && flag="--declared"
+            ok=0; bad=0; late=0; fn=0; bytes=0; start=$(date +%s); worst=0
+            while read -r cmd; do
+              t0=$(date +%s)
+              code=0
+              timeout 600 python3 -m uorc signatures --cmd "$cmd" --root "$PWD/linux" --layouts $flag > one.jsonl 2> one.err || code=$?
+              t=$(( $(date +%s) - t0 )); [ "$t" -gt "$worst" ] && worst=$t
+              if [ "$code" = 0 ]; then
+                ok=$((ok+1)); fn=$(( fn + $(grep -c '"row": *"function"' one.jsonl || true) )); bytes=$(( bytes + $(wc -c < one.jsonl) ))
+              elif [ "$code" = 124 ]; then late=$((late+1))
+              else bad=$((bad+1)); fi
+            done < sample.cmds
+            echo "$mode: $ok read, $bad refused, $late past 600 s; $fn function rows, $bytes bytes; $(( $(date +%s) - start )) s in all, slowest unit $worst s"
+          done
+          rm -f one.jsonl one.err
+      - name: Every unit, declared mode, four at once
+        run: |
+          set -eu
+          export PYTHONPATH="$PWD/uorc/src"
+          mkdir -p out parts
+          split -n l/4 -d c.cmds parts/p
+          start=$(date +%s)
+          for p in parts/p*; do
+            ( timeout 5400 python3 -m uorc signatures --cmds "$p" --root "$PWD/linux" --layouts --declared --out "out/$(basename "$p")" > /dev/null 2> "$p.err" || true ) &
+          done
+          wait
+          echo "every unit: $(( $(date +%s) - start )) s"
+          python3 - <<'EOF'
+          import glob, json, os
+          units = refused = functions = structs = 0
+          names = set()
+          refused_files = []
+          keys = set()
+          for summary in glob.glob("out/*/summary.jsonl"):
+              for line in open(summary, encoding="utf-8"):
+                  row = json.loads(line)
+                  keys.update(row)
+                  units += 1
+                  if not row.get("ok"):
+                      refused += 1
+                      refused_files.append(str(row.get("cmd") or "?").split("/linux/", 1)[-1])
+          for path in glob.glob("out/*/**/*.sig.jsonl", recursive=True):
+              for line in open(path, encoding="utf-8"):
+                  row = json.loads(line)
+                  if row.get("row") == "function" and row.get("in_main_file"):
+                      functions += 1
+                      names.add((row.get("name"), row.get("file")))
+                  elif row.get("row") == "struct":
+                      structs += 1
+          print("summary keys: " + " ".join(sorted(keys)))
+          print("units in the summaries: %d; refused: %d" % (units, refused))
+          print("function rows in main files: %d; distinct by name and file: %d; struct rows: %d" % (functions, len(names), structs))
+          for name in sorted(refused_files)[:60]:
+              print("refused: " + name)
+          print("table size here: %d MiB (it stays in this job)" % (sum(os.path.getsize(p) for p in glob.glob("out/*/**/*.sig.jsonl", recursive=True)) // 1048576))
+          EOF
+      - name: Nothing of the table is kept
+        if: always()
+        run: rm -rf out parts linux built one.jsonl one.err
