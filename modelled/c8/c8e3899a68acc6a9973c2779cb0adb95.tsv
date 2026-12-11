@@ -1,0 +1,1 @@
+c8e3899a68acc6a9973c2779cb0adb95	beaef71d4fd88c79b09257a434ed7897	serial8250_set_isa_configurator	4	not run							direct: calls or reads outside itself: serial8250_isa_config		

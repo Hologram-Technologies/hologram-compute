@@ -1,0 +1,1 @@
+f9387b23286a42024b38938e399a6848	46d023e1dc3132e4e03125cf1362854b	hpet_disable	21	not run							direct: calls or reads outside itself: boot_hpet_disable, hpet_address, hpet_base.0, hpet_base.2, hpet_base.3, hpet_virt_address		

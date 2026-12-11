@@ -1,0 +1,1 @@
+69124da132c5cc66e1ac1c7fcfdb8d1a	f8953ef4d8b3d28603875af0a5a03661	quirk_tc86c001_ide	9	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

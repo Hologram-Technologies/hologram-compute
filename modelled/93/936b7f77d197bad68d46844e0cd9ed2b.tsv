@@ -1,0 +1,1 @@
+936b7f77d197bad68d46844e0cd9ed2b	ce990f232ca1e6395840ea24c4d8bd4b	mmio_apply_mitigation	27	not run							direct: calls or reads outside itself: boot_cpu_data, cpu_buf_idle_clear, cpu_caps_set, mmio_mitigation, verw_clear_cpu_buf_miti		

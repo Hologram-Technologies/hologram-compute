@@ -1,0 +1,1 @@
+201469beb94b5ba6debc840abd83224d	e84ea543cf77940d886c19ae7e730976	quirk_no_flr_snet	5	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

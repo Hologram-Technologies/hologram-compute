@@ -1,0 +1,1 @@
+990643f97835c75c8fc13ad39a967c2b	f2ed93134abd80a2cfea7016829ca05a	amd_get_subcaches	12	not run							direct: calls or reads outside itself: amd_northbridges.0, amd_northbridges.1, amd_northbridges.2, cpu_info		

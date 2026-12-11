@@ -1,0 +1,1 @@
+13bfdfa13f222288155520439e5cd853	f3eacac46a47db51c0a3a3b1e13a1d55	quirk_aspeed_pci_bridge_no_alias	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

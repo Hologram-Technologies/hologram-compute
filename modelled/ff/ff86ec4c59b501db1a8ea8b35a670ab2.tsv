@@ -1,0 +1,1 @@
+ff86ec4c59b501db1a8ea8b35a670ab2	13450860b7f8c84eaca1c9d54a93c31a	__find_governor	13	not run							direct: calls or reads outside itself: _ctype, def_governor, thermal_governor_list		

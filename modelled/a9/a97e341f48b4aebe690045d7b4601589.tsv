@@ -1,0 +1,1 @@
+a97e341f48b4aebe690045d7b4601589	1ea16ef4bb3e3cf52da8f01c7dfe0176	nvidia_ion_ahci_fixup	4	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

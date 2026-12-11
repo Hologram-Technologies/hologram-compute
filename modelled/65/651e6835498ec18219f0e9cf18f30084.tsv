@@ -1,0 +1,1 @@
+651e6835498ec18219f0e9cf18f30084	4e3609dd5b484dfb82b7b893ae66d364	snb_uncore_cpu_init	6	not run							direct: calls or reads outside itself: __num_cores_per_package, snb_msr_uncores, snb_uncore_cbox, uncore_msr_uncores		

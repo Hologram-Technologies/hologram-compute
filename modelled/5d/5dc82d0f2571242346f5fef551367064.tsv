@@ -1,0 +1,1 @@
+5dc82d0f2571242346f5fef551367064	82def13e86aa1ee8c7c1bfea94b48c24	bpf_get_socket_cookie	1	not run							direct: calls or reads outside itself: sock_cookie		

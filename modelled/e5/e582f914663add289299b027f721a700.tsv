@@ -1,0 +1,1 @@
+e582f914663add289299b027f721a700	bcd46583da1681d3f212aab75e503166	quirk_fsl_no_msi	5	not run							direct: not valid once the kernel's attributes were dropped: opt: <stdin>:72:51: error: constant expression type mismatch: got t		

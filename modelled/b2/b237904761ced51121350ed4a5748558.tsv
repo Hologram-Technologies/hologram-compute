@@ -1,0 +1,1 @@
+b237904761ced51121350ed4a5748558	b38d322217f215b2cf88755d3372f8c4	acpi_os_enter_sleep	13	not run							direct: calls or reads outside itself: __acpi_os_prepare_sleep, acpi_gbl_reduced_hardware		

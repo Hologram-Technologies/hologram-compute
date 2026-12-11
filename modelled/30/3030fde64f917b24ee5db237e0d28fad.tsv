@@ -1,0 +1,1 @@
+3030fde64f917b24ee5db237e0d28fad	2c1b71cc1130457eed8aa2d7e480a63b	skl_uncore_cpu_init	7	not run							direct: calls or reads outside itself: __num_cores_per_package, skl_msr_uncores, skl_uncore_cbox, skl_uncore_msr_ops, snb_uncore		

@@ -1,0 +1,1 @@
+77ea7a271791518fe927e9f8dcf23c98	a030fe7513f4f0e1a9fc93179809c279	recalibrate_cpu_khz	18	not run							direct: calls or reads outside itself: boot_cpu_data, cpu_info, cpu_khz, tsc_khz, x86_platform		
