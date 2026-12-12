@@ -96,16 +96,31 @@ first `count` arguments by value, or for a `*HEX` argument by the bytes the mode
 points at), its writes laid on the memory (a window's at the tested function's argument, an
 `aK` write at the model's own argument K), its value returned. A call the recording does not
 have is answered `trapped`, so the line is judged differ: the model made a call the kernel did
-not. Pure: two identical calls get one answer. -/
+not. Where a recorded call could be the same but a `*HEX` span covers bytes the model's memory
+does not hold (an out-parameter the caller never wrote), the answer is `none`: no claim, never
+a match on bytes the model did not give. Pure: two identical calls get one answer. -/
 def answerOf (recs : List ImpRec) (regs : Array Nat) (sym : String) (count : Nat) : Import :=
   fun m a b c d e f =>
     let args := #[a.toNat, b.toNat, c.toNat, d.toNat, e.toNat, f.toNat]
-    let same (r : ImpRec) (k : Nat) : Bool :=
-      match r.pointed.lookup k with
-      | some want => bytesAt m args[k]! want
-      | none => r.args.getD k 0 == args[k]!
-    match recs.find? (fun r => r.sym == sym && (List.range count).all (same r)) with
-    | none => some Ran.trapped
+    -- some true: asked the same; some false: asked something else; none: not known, because
+    -- a span holds bytes the model's memory does not
+    let span (base : Nat) (want : Array Nat) : Option Bool :=
+      let held := (List.range want.size).map fun k => LexLeanCollections.mapLookup m (base + k).toUInt64
+      if (List.range want.size).any (fun k => match held[k]! with | some v => v != want[k]!.toUInt8 | none => false) then some false
+      else if held.any (·.isNone) then none else some true
+    let same (r : ImpRec) : Option Bool :=
+      (List.range count).foldl (fun acc k =>
+        let here := match r.pointed.lookup k with
+          | some want => span args[k]! want
+          | none => some (r.args.getD k 0 == args[k]!)
+        match acc, here with
+        | some false, _ => some false
+        | _, some false => some false
+        | some true, x => x
+        | none, _ => none) (some true)
+    let ours := recs.filter (·.sym == sym)
+    match ours.find? (fun r => same r == some true) with
+    | none => if ours.any (fun r => (same r).isNone) then none else some Ran.trapped
     | some r =>
       let laid := r.writes.foldl (fun acc (w, o, bs) => insertAll acc (regs.getD w 0 + o) bs) m
       let after := r.argWrites.foldl (fun acc (k, o, bs) => insertAll acc (args.getD k 0 + o) bs) laid
