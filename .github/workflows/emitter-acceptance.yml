@@ -20,7 +20,7 @@ concurrency:
 
 env:
   DEBIAN_SNAPSHOT: 20261201T000000Z
-  UORC_COMMIT: 6c239f948d415fedea7af588e3d4ac18da400ee1
+  UORC_COMMIT: 21469a7597a609a5151bc219addf38c5d37cb33b
   LIFTER_COMMIT: f6470306c0b00c135a251489877db65bc2243072
   DRIVER_COMMIT: 95b8e02d93a993932f4516408c170e7e72ac69d5
   LEXLEAN_REPOSITORY: UOR-Foundation/LexLean
@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        file: [memory, calls, frame]
+        file: [memory, calls, frame, loops, exprs, globals, switch, pointers]
     env:
       MODELLED_BOUNDARY: "1"  # imports.lex in the prelude: the calls file's models take imports
     steps:
@@ -100,7 +100,7 @@ jobs:
       - name: Lean, pinned by version
         run: |
           set -eu
-          curl -sSfL --retry 5 --retry-all-errors https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
+          curl -sSfL --retry 5 --retry-all-errors https://raw.githubusercontent.com/leanprover/elan/a39a93da45933cf1244b1cda1a300b5804366a15/elan-init.sh -o /tmp/elan-init.sh
           sh /tmp/elan-init.sh -y --default-toolchain none
           "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
           "$HOME/.elan/bin/elan" default "$LEAN_TOOLCHAIN"
