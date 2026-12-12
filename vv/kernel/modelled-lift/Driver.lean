@@ -49,13 +49,18 @@ def windowsMatch (m : Memory) (windows : List (Nat × Array Nat)) : Bool :=
 
 /-- One call the function made across a call boundary, as the direct step recorded it:
 `imp:S:kind:a0,..,a5:writes:ret`. kind is `real` (the original in the unit answered) or `stub`
-(a generated answer); writes are `w+offset=hex` (w the tested function's argument register
-whose window the bytes land in, offset in hex), comma-separated, empty, or `outside` (a write
-outside every window: the line makes no claim). -/
+(a generated answer). An argument is its value in hex, or `*HEX` for a pointer into memory no
+window holds (the caller's own frame, an arena): the bytes it pointed at before the call, so
+that it is matched by what it points at, never by where. writes are comma-separated, empty, or
+`outside` (a write the record cannot place: the line makes no claim); each is `w+offset=hex`
+(w the tested function's argument register whose window the bytes land in) or `aK+offset=hex`
+(at the callee's own argument K, the bytes it left there). Offsets are hex. -/
 structure ImpRec where
   sym : String
   args : Array Nat
+  pointed : List (Nat × Array Nat)
   writes : List (Nat × Nat × Array Nat)
+  argWrites : List (Nat × Nat × Array Nat)
   ret : Nat
   outside : Bool
   stub : Bool
@@ -64,7 +69,7 @@ def parseWrite (part : String) : Option (Nat × Nat × Array Nat) :=
   match part.splitOn "=" with
   | [place, hex] =>
     match place.splitOn "+" with
-    | [w, o] => some (w.toNat!, hexNat o, bytesFrom hex)
+    | [w, o] => some ((if w.startsWith "a" then String.mk (w.toList.drop 1) else w).toNat!, hexNat o, bytesFrom hex)
     | _ => none
   | _ => none
 
@@ -72,26 +77,40 @@ def parseImp (word : String) : Option ImpRec :=
   match (String.mk (word.toList.drop 4)).splitOn ":" with
   | [sym, kind, args, writes, ret] =>
     let outside := writes == "outside"
-    let ws := if outside || writes == "" then [] else (writes.splitOn ",").filterMap parseWrite
-    some { sym := sym, args := ((args.splitOn ",").map hexNat).toArray, writes := ws,
+    let parts := if outside || writes == "" then [] else writes.splitOn ","
+    let ws := (parts.filter (fun p => !p.startsWith "a")).filterMap parseWrite
+    let aws := (parts.filter (·.startsWith "a")).filterMap parseWrite
+    let words := args.splitOn ","
+    let pointed := ((List.range words.length).zip words).filterMap fun (k, a) =>
+      if a.startsWith "*" then some (k, bytesFrom (String.mk (a.toList.drop 1))) else none
+    let values := (words.map fun a => if a.startsWith "*" then 0 else hexNat a).toArray
+    some { sym := sym, args := values, pointed := pointed, writes := ws, argWrites := aws,
            ret := hexNat ret, outside := outside, stub := kind == "stub" }
   | _ => none
 
-/-- The answer to an import: the recorded call of the same function with the same arguments
-(the first `count` registers), its writes laid on the memory, its value returned. A call the
-recording does not have is answered `trapped`, so the line is judged differ: the model made a
-call the kernel did not. Pure: two identical calls get one answer. -/
+def bytesAt (m : Memory) (base : Nat) (want : Array Nat) : Bool :=
+  (List.range want.size).all fun k => LexLeanCollections.mapLookup m (base + k).toUInt64 == some want[k]!.toUInt8
+
+/-- The answer to an import: the recorded call of the same function asked the same (each of the
+first `count` arguments by value, or for a `*HEX` argument by the bytes the model's argument
+points at), its writes laid on the memory (a window's at the tested function's argument, an
+`aK` write at the model's own argument K), its value returned. A call the recording does not
+have is answered `trapped`, so the line is judged differ: the model made a call the kernel did
+not. Pure: two identical calls get one answer. -/
 def answerOf (recs : List ImpRec) (regs : Array Nat) (sym : String) (count : Nat) : Import :=
   fun m a b c d e f =>
     let args := #[a.toNat, b.toNat, c.toNat, d.toNat, e.toNat, f.toNat]
-    match recs.find? (fun r => r.sym == sym && (List.range count).all (fun k => r.args.getD k 0 == args[k]!)) with
+    let same (r : ImpRec) (k : Nat) : Bool :=
+      match r.pointed.lookup k with
+      | some want => bytesAt m args[k]! want
+      | none => r.args.getD k 0 == args[k]!
+    match recs.find? (fun r => r.sym == sym && (List.range count).all (same r)) with
     | none => some Ran.trapped
     | some r =>
-      let after := r.writes.foldl (fun acc (w, o, bs) => insertAll acc (regs.getD w 0 + o) bs) m
+      let laid := r.writes.foldl (fun acc (w, o, bs) => insertAll acc (regs.getD w 0 + o) bs) m
+      let after := r.argWrites.foldl (fun acc (k, o, bs) => insertAll acc (args.getD k 0 + o) bs) laid
       some (Ran.returned after r.ret.toUInt64)
 
-def bytesAt (m : Memory) (base : Nat) (want : Array Nat) : Bool :=
-  (List.range want.size).all fun k => LexLeanCollections.mapLookup m (base + k).toUInt64 == some want[k]!.toUInt8
 
 -- harness: the original took a segmentation fault where the model returned. Until the
 -- recording names every byte the original read, that is a limit of the harness (most likely a
