@@ -16,7 +16,7 @@ permissions:
   actions: read
 
 env:
-  FROM_RUN: "48884470049"
+  FROM_RUN: "48991662509"
 
 jobs:
   read:
@@ -35,35 +35,56 @@ jobs:
           path: described
           run-id: ${{ env.FROM_RUN }}
           github-token: ${{ github.token }}
-      - name: Counts
+      - name: Each function's calls, by what was asked
         run: |
           set -eu
-          ls -la calls | head; find described -maxdepth 3 | head -20
           python3 - <<'EOF'
-          import glob, json, os, re
-          names = []
-          for path in glob.glob("described/**/batch.json", recursive=True):
-              names = json.load(open(path))["entries"]
-              print("batch.json:", path, len(names), "entries")
-          def name(index):
-              return names[index] if 0 <= index < len(names) else "e%d" % index
-          for path in sorted(glob.glob("calls/**/*.calls", recursive=True)):
-              leg = os.path.basename(path)[:-6]
-              depth, unreturned, lines = {}, [], 0
-              first = []
-              for at, line in enumerate(open(path, errors="replace")):
-                  words = line.rstrip("\n").split(" ")
-                  lines += 1
-                  d = int(words[-1][1:]) if words and re.fullmatch(r"d\d+", words[-1]) else -1
-                  depth[d] = depth.get(d, 0) + 1
-                  e = next((int(w[1:]) for w in words if re.fullmatch(r"e\d+", w)), -1)
-                  returned = len(words) > 5 and words[5] != "-"
-                  if not returned:
-                      unreturned.append((at, e, d))
-                  if at < 14:
-                      first.append("%d:%s d%d %s" % (at, name(e), d, "ret" if returned else "OPEN"))
-              print("%s: %d calls; by depth %s; never returned %d" % (leg, lines, sorted(depth.items())[:12], len(unreturned)))
-              for at, e, d in unreturned[:12]:
-                  print("   never returned: call %d, %s, d%d" % (at, name(e), d))
-              print("   first: " + "; ".join(first))
+          import collections, glob, json, re
+          names = json.load(open(glob.glob("described/**/batch.json", recursive=True)[0]))["entries"]
+          def read(leg):
+              # top-level calls only; the key is what was asked, the value what came back
+              calls = collections.defaultdict(list)
+              for line in open(glob.glob("calls/**/%s.calls" % leg, recursive=True)[0], errors="replace"):
+                  w = line.rstrip("\n").split(" ")
+                  if not w or w[-1] != "d0":
+                      continue
+                  at = next(i for i, x in enumerate(w) if re.fullmatch(r"e\d+", x))
+                  windows = w[at + 2:-1]
+                  asked = (w[at + 1], w[4], tuple(x.split(">")[0] for x in windows))
+                  answer = (w[5], tuple(x.split(">")[-1] for x in windows))
+                  calls[int(w[at][1:])].append((asked, answer))
+              return calls
+          original, model = read("original"), read("model")
+          kinds = collections.Counter()
+          wrong, examples = [], {}
+          for e in sorted(set(original) | set(model)):
+              o, m = original.get(e, []), model.get(e, [])
+              said = collections.defaultdict(set)
+              for asked, answer in o:
+                  said[asked].add(answer)
+              shared = differ = 0
+              for asked, answer in m:
+                  if asked in said:
+                      shared += 1
+                      if answer not in said[asked]:
+                          differ += 1
+              if not o or not m:
+                  kind = "called in one run only"
+              elif differ:
+                  kind = "a different answer to the same question"
+                  wrong.append((names[e], differ, shared, len(o), len(m)))
+              elif shared == len(m) and len(o) == len(m):
+                  kind = "same questions, same answers"
+              elif shared:
+                  kind = "every shared question answered alike, some asked in one run only"
+              else:
+                  kind = "no question asked in both runs"
+              kinds[kind] += 1
+              examples.setdefault(kind, []).append(names[e])
+          print("functions called in either run: %d" % sum(kinds.values()))
+          for kind, count in kinds.most_common():
+              print("%5d  %s  e.g. %s" % (count, kind, ", ".join(examples[kind][:6])))
+          print("a different answer to the same question (function: differing, shared, original calls, model calls):")
+          for name, differ, shared, no, nm in sorted(wrong, key=lambda r: -r[1]):
+              print("   %s: %d of %d shared; %d, %d" % (name, differ, shared, no, nm))
           EOF
