@@ -377,7 +377,7 @@ def matched(ours, theirs):
 
 
 
-def lockstep(work, runs):
+def lockstep(work, runs, judge=True):
     with open(os.path.join(work, "batch.json"), encoding="utf-8") as handle:
         b = json.load(handle)
     rows = {}
@@ -494,9 +494,13 @@ def lockstep(work, runs):
     for note in notes:
         print("- " + note[0].upper() + note[1:] + ".")
     print("- Agreement is on the calls this exercise made. It is a test, not a proof.")
-    bad = [s for s in entries if not rows[s]["lockstep"].endswith("distinct)") and not rows[s]["lockstep"].startswith("not exercised")]
-    if bad or not twice or not whole:
+    # A function fails where it differs on a call asked the same, or where its calls could not
+    # all be read or a run did not finish; one never called, or never asked the same thing in
+    # both runs, shows nothing either way.
+    bad = [s for s in entries if rows[s]["lockstep"].startswith(("DIFFERS", "a run", "NOT DECIDED: compared"))]
+    if (bad or not twice or not whole) and judge:
         sys.exit(1)
+    return not (bad or not twice or not whole)
 
 
 FIELDS = ["key", "symbol", "source", "form", "lift", "causes", "checked", "differential", "defect", "lockstep",

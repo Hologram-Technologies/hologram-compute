@@ -2118,7 +2118,8 @@ def verdict(work, runs):
           "compute them inline): " + ", ".join(f"{leg} {count}" for leg, count in sorted(nested.items())) + "." + NL)
     runs = top
     sys.stdout.flush()
-    kernel.lockstep(work, runs)
+    # The table only: this verdict's own assertions, below, decide the job.
+    kernel.lockstep(work, runs, judge=False)
     print()
     # Where the original and the model were asked different things (randomness in the guest
     # parts the runs), each recorded call is put to the original's own code, compiled for this
