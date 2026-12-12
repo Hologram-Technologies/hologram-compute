@@ -43,6 +43,7 @@ struct Args {
     unit: Option<(u64, u64)>,
     entries: Vec<u64>,
     own: Vec<std::ops::Range<u64>>,
+    data_limit: usize,
     record: Option<UnitRecord>,
     watches: Vec<UnitWatch>,
     slice: u64,
@@ -67,6 +68,7 @@ fn args() -> Args {
         unit: None,
         entries: Vec::new(),
         own: Vec::new(),
+        data_limit: 1 << 16,
         record: None,
         watches: Vec::new(),
         slice: 2_000_000,
@@ -90,6 +92,8 @@ fn args() -> Args {
                 a.unit = Some((hex(lo), hex(hi)));
             }
             "--entry" => a.entries.push(hex(&value())),
+            // How many bytes at the second argument each call records (64 KiB unless said).
+            "--data-limit" => a.data_limit = value().parse().expect("--data-limit is a number"),
             // LO:HI, again for each: the clocks stand still only inside these, not the whole unit.
             "--own" => {
                 let v = value();
@@ -155,7 +159,7 @@ fn main() {
     }
     cpu.trace_block_requests();
     if let Some((lo, hi)) = a.unit {
-        cpu.probe_unit(lo..hi, &a.entries, 1 << 16);
+        cpu.probe_unit(lo..hi, &a.entries, a.data_limit);
         if !a.own.is_empty() {
             cpu.probe_own(a.own.clone());
         }
@@ -271,7 +275,7 @@ fn main() {
                     break 'script;
                 };
                 eprintln!("lockstep: probing {lo:#x}..{hi:#x}, entries {entries:x?}");
-                cpu.probe_unit(lo..hi, &entries, 1 << 16);
+                cpu.probe_unit(lo..hi, &entries, a.data_limit);
                 if let Some(record) = a.record {
                     cpu.probe_record(record);
                 }
