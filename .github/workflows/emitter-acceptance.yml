@@ -1,0 +1,128 @@
+name: Emitter acceptance
+
+# The source lifter's memory emitter (UORC), on its own test C: nothing of the kernel. Its text is
+# wrapped in the modelled prelude, checked by LexLean, built by Lean, and run by the modelled
+# driver on calls recorded from the compiled originals.
+run-name: "Emitter acceptance · ${{ github.ref_name }} · ${{ github.sha }}"
+
+on:
+  push:
+    branches: ["lane/core-b"]
+    paths:
+      - ".github/workflows/emitter-acceptance.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emitter-acceptance-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEBIAN_SNAPSHOT: 20261201T000000Z
+  UORC_COMMIT: 3fc9f7e317d7f83e9bd925e49e83295c34c6efec
+  LIFTER_COMMIT: f6470306c0b00c135a251489877db65bc2243072
+  LEXLEAN_REPOSITORY: UOR-Foundation/LexLean
+  LEXLEAN_TAG: v0.4.6
+  LEXLEAN_BINARIES: lexlean-0.4.6-binaries.tar.gz
+  LEXLEAN_BINARIES_SHA256: 1d95d6c135ff3a992e036cb4fa9919bd556113c52f3c9e2fb1014fa6f1d18c16
+  LEXLEAN_BIN_SHA256: f3792df5f7c302742c4ee5ebb4104d40316afca645eb66da5a14859b9360c862
+
+  LEAN_TOOLCHAIN: leanprover/lean4:v4.32.2
+
+jobs:
+  acceptance:
+    name: The memory emitter's own test text, held to LexLean · ${{ matrix.file }}
+    runs-on: ubuntu-24.04
+    container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        file: [memory, calls]
+    env:
+      MODELLED_BOUNDARY: "1"  # imports.lex in the prelude: the calls file's models take imports
+    steps:
+      - name: Debian's archive at one instant, and the toolchain
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make git ca-certificates python3 tar curl libc6-dev gh
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.LIFTER_COMMIT }}
+          path: lifter
+      - uses: actions/checkout@v6
+        with:
+          repository: UOR-Foundation/UORC
+          ref: ${{ env.UORC_COMMIT }}
+          path: uorc
+      - name: LexLean, pinned
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p /tmp/lexlean && cd /tmp/lexlean
+          gh release download --clobber "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          mkdir x && tar -xzf "$LEXLEAN_BINARIES" -C x
+          bin=$(find x -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          install -m 755 "$bin" /usr/local/bin/lexlean
+      - name: Emit, wrap in the prelude, check
+        run: |
+          set -eu
+          test "$(git -C uorc rev-parse HEAD)" = "$UORC_COMMIT"
+          test "$(git -C lifter rev-parse HEAD)" = "$LIFTER_COMMIT"
+          here=$PWD
+          ( cd uorc && PYTHONPATH=src python3 -m uorc modelled tests/c/${{ matrix.file }}.c --records "$here/lifted.json" > "$here/emitted.lex" 2> "$here/emitted.err" ) || echo "modelled: exit $?"
+          echo "emitted: $(grep -c '^definition{' emitted.lex || true) definitions, $(wc -c < emitted.lex) bytes; stderr lines: $(wc -l < emitted.err)"
+          head -5 emitted.err | cut -c1-200
+          cp -r lifter/vv/kernel/modelled-lift/project p
+          rm -rf p/.lexlean p/.lake; mkdir -p p/src
+          python3 lifter/vv/kernel/modelled-lift/module.py p/src/Lifted.lex.tex emitted.lex
+          ( cd p && lexlean check ) > check.out 2>&1 || { echo "lexlean check: refused"; head -c 2000 check.out; exit 1; }
+          tail -1 check.out | cut -c1-200
+          ( cd p && lexlean lean-modules ) > lean-modules.json
+          echo "records: $(python3 -c "import json;print(len(json.load(open('lifted.json'))['lifted']))")"
+      - name: The calls, from the compiled originals
+        run: |
+          set -eu
+          here=$PWD
+          code=0
+          ( cd uorc && UORC_MODELLED="$here/lifter/vv/kernel/modelled-lift" PYTHONPATH=src python3 -m uorc agree tests/c/${{ matrix.file }}.c --calls "$here/calls" ) > agree.out 2>&1 || code=$?
+          echo "agree: exit $code"; tail -4 agree.out | cut -c1-300
+          echo "calls files: $(ls calls | wc -l); lines: $(cat calls/*.calls | wc -l)"
+      - name: Lean, pinned by version
+        run: |
+          set -eu
+          curl -sSfL --retry 5 --retry-all-errors https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
+          sh /tmp/elan-init.sh -y --default-toolchain none
+          "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          "$HOME/.elan/bin/elan" default "$LEAN_TOOLCHAIN"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: The driver, built, on every function's calls
+        run: |
+          set -eu
+          python3 lifter/vv/kernel/modelled-lift/workspace.py lean-modules.json lifted.json w
+          start=$(date +%s)
+          ( cd w && lake build modelled ) > lake.out 2>&1 || { echo "lake build: failed"; grep -m5 -E "error" lake.out | cut -c1-400; tail -5 lake.out | cut -c1-300; exit 1; }
+          echo "lake build: $(( $(date +%s) - start )) s"
+          bin=$(find w -path '*/.lake/build/bin/modelled' -type f | head -1)
+          : > verdicts
+          for f in calls/*.calls; do
+            name=$(basename "$f" .calls)
+            printf '%s: ' "$name" | tee -a verdicts
+            "$bin" "$name" "$f" 2>&1 | tail -1 | cut -c1-200 | tee -a verdicts || true
+          done
+          python3 - <<'EOF'
+          import re
+          total = {}
+          for line in open("verdicts"):
+              for key, value in re.findall(r"(calls|agree|differ|no-claim|trapped|harness-segv) (\d+)", line):
+                  total[key] = total.get(key, 0) + int(value)
+          print("in all: " + " ".join("%s %d" % kv for kv in total.items()))
+          EOF
