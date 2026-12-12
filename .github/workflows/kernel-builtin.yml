@@ -13,6 +13,10 @@ run-name: "Kernel built-in swap · ${{ inputs.batches || 'all' }} · ${{ github.
 on:
   workflow_dispatch:
     inputs:
+      place:
+        description: "hosted runs this dispatch on GitHub's machines; empty follows the KERNEL_PLACE variable"
+        required: false
+        default: ""
       batches:
         description: "Batches of the queue (vv/kernel/builtin/queue.toml) to run, separated by spaces. Empty: all."
         default: ""
@@ -48,7 +52,7 @@ env:
 jobs:
   queue:
     name: Which batches
-    runs-on: ${{ vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (inputs.place || vars.KERNEL_PLACE) != 'hosted' && vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     outputs:
       batches: ${{ steps.which.outputs.batches }}
     steps:
@@ -103,21 +107,21 @@ jobs:
     name: Lift and link · ${{ matrix.batch }}
     needs: [base, queue]
     if: ${{ needs.queue.outputs.batches != '[]' }}
-    runs-on: ${{ vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (inputs.place || vars.KERNEL_PLACE) != 'hosted' && vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     container:
       # By digest, the same image as the kit's jobs, so the kept packages are one set.
       # On the owner's machine, the kit's toolchain image from its local registry when set.
-      image: ${{ vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER && vars.KERNEL_TOOLCHAIN_IMAGE || 'debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0' }}
+      image: ${{ (inputs.place || vars.KERNEL_PLACE) != 'hosted' && vars.KERNEL_LOCAL_RUNNER && vars.KERNEL_TOOLCHAIN_IMAGE || 'debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0' }}
       # On the owner's machine a memory limit makes an overrun fail this job instead of stopping
       # the whole Linux layer. Its size is a variable (KERNEL_LOCAL_MEMORY, KERNEL_LOCAL_SWAP),
       # so a larger WSL cap needs no change here; the lane reads the limit it finds, never a number.
-      options: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && format('--memory={0} --memory-swap={1}', vars.KERNEL_LOCAL_MEMORY || '6g', vars.KERNEL_LOCAL_SWAP || '7g') || '' }}
+      options: ${{ ((inputs.place || vars.KERNEL_PLACE) != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && format('--memory={0} --memory-swap={1}', vars.KERNEL_LOCAL_MEMORY || '6g', vars.KERNEL_LOCAL_SWAP || '7g') || '' }}
     env:
-      KERNEL_JOBS: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && '4' || '' }}
+      KERNEL_JOBS: ${{ ((inputs.place || vars.KERNEL_PLACE) != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && '4' || '' }}
       # The job's own limit, read by the lane, which ends its work 15 minutes before it so the
       # rows already made are kept: the local runner's day, or GitHub's 350 minutes (of its 360).
-      JOB_MINUTES: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && '1440' || '350' }}
-      ON_LOCAL: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 'true' || 'false' }}
+      JOB_MINUTES: ${{ ((inputs.place || vars.KERNEL_PLACE) != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && '1440' || '350' }}
+      ON_LOCAL: ${{ ((inputs.place || vars.KERNEL_PLACE) != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 'true' || 'false' }}
       # The owner's machine fetches GitHub's cache at well under 1 MB/s; the default 10 minutes
       # per segment gave up on the 200 MB tree at 17% (run 48564490984).
       SEGMENT_DOWNLOAD_TIMEOUT_MINS: 90
@@ -127,7 +131,7 @@ jobs:
       ON_B: ${{ matrix.batch == 'core-b' }}
       LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
       CONFIGURATION_COMMIT: f68f0578c718219e5c9c0343522971813859368a
-    timeout-minutes: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 1440 || 350 }}
+    timeout-minutes: ${{ ((inputs.place || vars.KERNEL_PLACE) != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 1440 || 350 }}
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -546,8 +550,8 @@ jobs:
     name: Lockstep · ${{ matrix.batch }}
     needs: [base, queue, link]
     if: ${{ needs.queue.outputs.batches != '[]' }}
-    runs-on: ${{ vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 1440 || 350 }}
+    runs-on: ${{ (inputs.place || vars.KERNEL_PLACE) != 'hosted' && vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ ((inputs.place || vars.KERNEL_PLACE) != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 1440 || 350 }}
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -555,7 +559,7 @@ jobs:
         batch: ${{ fromJSON(needs.queue.outputs.batches) }}
     env:
       SEGMENT_DOWNLOAD_TIMEOUT_MINS: 90
-      ON_LOCAL: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 'true' || 'false' }}
+      ON_LOCAL: ${{ ((inputs.place || vars.KERNEL_PLACE) != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 'true' || 'false' }}
     steps:
       # The job folder outlives the job on the owner's runner, and the link job's container wrote
       # parts of it as root: emptied by a container, so no earlier run's files are read here.
