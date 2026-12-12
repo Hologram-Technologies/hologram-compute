@@ -1766,6 +1766,31 @@ def batch(queue, name, tree, work, register):
                 have = {symbol for _, symbol in good}
                 left = {}
                 strong_in = {}
+                reach_said = {}
+
+                def modelled_reach(source, symbol):
+                    """The shape of a call, with the extent its pointer arguments reach, from the
+                    unit's intermediate code; or why it cannot be read."""
+                    if source not in modules:
+                        folder, base = os.path.dirname(source), os.path.splitext(os.path.basename(source))[0]
+                        command = os.path.join(tree, folder, "." + base + ".o.cmd")
+                        if not os.path.isfile(command):
+                            return "no build command"
+                        with open(command, encoding="utf-8") as handle:
+                            saved = handle.readline().split(":=", 1)[1].strip()
+                        done = subprocess.run(kernel.as_text_command(saved), shell=True, cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                        if done.returncode != 0:
+                            modules[source] = None
+                        else:
+                            modules[source] = os.path.join(work, "module-%d.ll" % len(modules))
+                            with open(modules[source], "wb") as handle:
+                                handle.write(done.stdout)
+                    if modules.get(source) is None:
+                        return "its unit did not compile to intermediate code"
+                    try:
+                        return shape(modules[source], symbol)
+                    except Exception as why:  # the reader's refusal, of whatever kind, is the cause
+                        return "its reach is not read: " + type(why).__name__
                 init_text = init_stretch(os.environ.get("SHIPPED_VMLINUX", os.path.join(tree, "vmlinux")))
                 if init_text is None:
                     print("the shipped kernel does not say where its start-only code lies: none is left out for it", flush=True)
@@ -1813,6 +1838,17 @@ def batch(queue, name, tree, work, register):
                     objects[symbol] = modelled_objects[symbol][0]
                     shared_units[modelled_objects[symbol][0]] = (modelled_objects[symbol][2], modelled_objects[symbol][1])
                     shapes[symbol] = modelled_shapes[symbol]
+                    # The memory its pointer arguments reach, read from the kernel's own code as for
+                    # the batch's other functions, so that it is watched; where that reading
+                    # refuses, it stays compared on its return value only, and is said to be.
+                    if row.get("unwatched_pointers"):
+                        reach = modelled_reach(source, symbol)
+                        if isinstance(reach, dict):
+                            shapes[symbol] = reach
+                            rows[symbol]["unwatched_pointers"] = False
+                            reach_said["watched"] = reach_said.get("watched", 0) + 1
+                        else:
+                            reach_said[reach] = reach_said.get(reach, 0) + 1
                     good.append((source, symbol))
                 # One definition of each function in the kernel: an object holds every function of
                 # its chunk, and those left as C are still in the kernel's own code (run
@@ -1828,6 +1864,7 @@ def batch(queue, name, tree, work, register):
                         kernel.sh(["llvm-objcopy"] + [f"--redefine-sym={s_}={s_}__modelled_kept" for s_ in part] + [object_])
                     set_aside_modelled += len(extra)
                 print("the modelled objects keep to themselves: %d functions left as C" % set_aside_modelled, flush=True)
+                print("the modelled functions' pointer memory: " + json.dumps(reach_said), flush=True)
                 print("the modelled functions linked: %d; left as C: %s" % (sum(1 for s in objects.values() if s in shared_units), json.dumps(left)), flush=True)
             for source, symbol in good:
                 rows[symbol]["body_lines"] = body_lines(pristine[source], symbol)
