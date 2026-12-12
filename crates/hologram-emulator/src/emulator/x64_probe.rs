@@ -85,6 +85,9 @@ pub struct UnitRecord {
 /// What a machine is asked to watch: see the module's own words.
 pub(super) struct UnitProbe {
     text: Range<u64>,
+    /// Where given, the clocks stand still only inside these (each watched function's own
+    /// code), not across the whole of `text`, which may hold other functions too.
+    own: Vec<Range<u64>>,
     entries: Vec<u64>,
     data_limit: usize,
     /// Calls not yet returned: the call's index, its return address, and the
@@ -108,6 +111,7 @@ impl Cpu {
     pub fn probe_unit(&mut self, text: Range<u64>, entries: &[u64], data_limit: usize) {
         self.probe = Some(Box::new(UnitProbe {
             text,
+            own: Vec::new(),
             entries: entries.to_vec(),
             data_limit,
             open: Vec::new(),
@@ -125,6 +129,14 @@ impl Cpu {
     pub fn probe_record(&mut self, record: UnitRecord) {
         if let Some(p) = self.probe.as_mut() {
             p.record = Some(record);
+        }
+    }
+
+    /// Stand the clocks still only inside these ranges (each watched function's own code), not
+    /// across the whole unit. Call after [`Cpu::probe_unit`].
+    pub fn probe_own(&mut self, own: Vec<Range<u64>>) {
+        if let Some(p) = self.probe.as_mut() {
+            p.own = own;
         }
     }
 
@@ -241,7 +253,7 @@ impl Cpu {
                 p.open.pop();
             }
         }
-        let inside = p.text.contains(&rip);
+        let inside = p.text.contains(&rip) && (p.own.is_empty() || p.own.iter().any(|r| r.contains(&rip)));
         if inside {
             p.steps += 1;
             if !p.open.is_empty() || p.entries.contains(&rip) {

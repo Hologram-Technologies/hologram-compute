@@ -2010,7 +2010,11 @@ def places(work, leg, vmlinux):
         json.dump({"leg": leg, "span_bytes": hi - lo, "own_bytes": sum(size for _, size, _ in at),
                    "functions_inside": inside, "entries": len(at)}, handle)
     watches = [w for w in b["watches"] if int(w.split(":")[0]) < len(at)]
-    print("--unit %x:%x " % (lo, hi) + " ".join("--entry %x" % a for a, _, _ in at) + "".join(" --watch " + w for w in watches))
+    # The clocks stand still only inside the batch's own functions: the stretch may hold
+    # thousands of others (in the original's kernel, all of the kernel between them), and a
+    # loop there that waits on the clock would never end (run 48956949824).
+    print("--unit %x:%x " % (lo, hi) + " ".join("--entry %x" % a for a, _, _ in at)
+          + "".join(" --own %x:%x" % (a, a + size) for a, size, _ in at) + "".join(" --watch " + w for w in watches))
 
 
 def verdict(work, runs):

@@ -42,6 +42,7 @@ struct Args {
     out: PathBuf,
     unit: Option<(u64, u64)>,
     entries: Vec<u64>,
+    own: Vec<std::ops::Range<u64>>,
     record: Option<UnitRecord>,
     watches: Vec<UnitWatch>,
     slice: u64,
@@ -65,6 +66,7 @@ fn args() -> Args {
         out: PathBuf::from("lockstep"),
         unit: None,
         entries: Vec::new(),
+        own: Vec::new(),
         record: None,
         watches: Vec::new(),
         slice: 2_000_000,
@@ -88,6 +90,12 @@ fn args() -> Args {
                 a.unit = Some((hex(lo), hex(hi)));
             }
             "--entry" => a.entries.push(hex(&value())),
+            // LO:HI, again for each: the clocks stand still only inside these, not the whole unit.
+            "--own" => {
+                let v = value();
+                let (lo, hi) = v.split_once(':').expect("--own is LO:HI");
+                a.own.push(hex(lo)..hex(hi));
+            }
             // ARGUMENT:SIZE[:OFFSET:LENGTH]: with each call, the structure the argument
             // points at, before and after, and what the pointer at OFFSET in it points at.
             "--record" => {
@@ -148,6 +156,9 @@ fn main() {
     cpu.trace_block_requests();
     if let Some((lo, hi)) = a.unit {
         cpu.probe_unit(lo..hi, &a.entries, 1 << 16);
+        if !a.own.is_empty() {
+            cpu.probe_own(a.own.clone());
+        }
         if let Some(record) = a.record {
             cpu.probe_record(record);
         }
