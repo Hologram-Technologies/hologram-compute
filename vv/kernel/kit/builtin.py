@@ -1680,7 +1680,12 @@ def batch(queue, name, tree, work, register):
                 flawed = flawed_translation[0]
                 shutil.copy(flawed_translation[2], os.path.join(work, flawed, "defect_model.rs"))
             else:
-                flawed = next((s for _, s in good if os.path.isfile(os.path.join(work, s, "defect_model.rs"))), None)
+                # The defect is planted on a function the exercise calls, where the batch names
+                # some, so that the test can show it.
+                planted_on = [s for _, s in good if os.path.isfile(os.path.join(work, s, "defect_model.rs"))]
+                preferred = [s for s in b.get("defect_on", []) if s in planted_on]
+                flawed = (preferred + planted_on + [None])[0]
+                print(f"planted defect on: {flawed} (asked for, and possible: {preferred})", flush=True)
             # The kernel-units session's certified functions, its lane run again here.
             if b.get("certified"):
                 certified, kit_rows = kit_certified(b["certified"], tree, work)
@@ -2193,7 +2198,7 @@ def verdict(work, runs):
                   f"{len(shipped_calls) - absent} are also among the original's {len(read['original'][symbol])}, {absent} are not.")
             if absent:
                 failures.append(f"{symbol}: {absent} of the shipped kernel's calls are not among the original's")
-    agreed, idle, compared = [], [], 0
+    agreed, idle, undecided, compared = [], [], [], 0
     returns_only, compared_returns = [], 0
     for symbol in entries:
         with open(os.path.join(work, "rows", "row-" + symbol + ".json"), encoding="utf-8") as handle:
@@ -2209,6 +2214,9 @@ def verdict(work, runs):
         elif row.get("lockstep", "").startswith("not exercised"):
             # In the kernel and linked, but this exercise never called it: nothing is shown of it.
             idle.append(symbol)
+        elif row.get("lockstep", "").startswith("NOT DECIDED: no call was asked the same"):
+            # Called in both runs, but never asked the same thing: nothing is shown of it either.
+            undecided.append(symbol)
         else:
             failures.append(f"{symbol}: {row.get('lockstep')}")
         if symbol == b.get("defect") and not row.get("defect_in_kernel", "").startswith("caught"):
@@ -2221,8 +2229,12 @@ def verdict(work, runs):
               + (" (compared on return value only, memory not watched)" if row.get("unwatched_pointers") else "")
               + (f"; planted defect {row.get('defect_in_kernel')}" if symbol == b.get("defect") else "") + ".")
     print(f"- Of the {len(entries)} functions linked from their models: {len(agreed)} were called and agree on every call "
-          f"({compared} calls compared, 0 differ); {len(idle)} were never called by this exercise, so nothing is shown of them"
+          f"asked the same in both runs ({compared} calls compared, 0 differ); {len(idle)} were never called by this exercise, "
+          f"so nothing is shown of them"
           + (" (" + ", ".join("`%s`" % s for s in idle) + ")." if idle else "."))
+    if undecided:
+        print(f"- Called in both runs but never asked the same thing, so nothing is shown of them: {len(undecided)} ("
+              + ", ".join("`%s`" % s for s in undecided) + ").")
     if returns_only:
         print(f"- Compared on return value only, memory not watched: {len(returns_only)} functions with pointer arguments "
               f"({compared_returns} calls, 0 differ in what they returned). They are not in the count above.")

@@ -118,6 +118,9 @@ boot = "shell"
 workload = "core-b"
 core = true
 functions_in_kernel = 21540
+# The planted defect goes on the first of these that has one: each was called, with the same
+# questions and answers in both runs, by core-b's exercise in run 48991662509.
+defect_on = ["hex_to_bin", "_bcd2bin", "x86_family", "hex2bin", "cpu_detect"]
 translate = "lane"
 hand = "vv/kernel/translate/hand"
 # The modelled lifter's functions (Phase 1): its list is made in the run (the path is under the

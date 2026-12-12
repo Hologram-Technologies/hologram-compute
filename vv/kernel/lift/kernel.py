@@ -322,6 +322,61 @@ def calls_of(path, shapes, entries):
     return found, recorded, unread
 
 
+def is_address(value):
+    """A kernel address: the top 17 bits set. The original's kernel and the model's place their
+    objects at different addresses by design, so an address is compared as an address."""
+    return value >> 47 == 0x1ffff
+
+
+def unplaced(hexed):
+    """Recorded memory with every 8-byte word that holds a kernel address made the same word."""
+    whole = len(hexed) - len(hexed) % 16
+    words = []
+    for at in range(0, whole, 16):
+        try:
+            word = int.from_bytes(bytes.fromhex(hexed[at:at + 16]), "little")
+        except ValueError:
+            return hexed
+        words.append("ADDR" if is_address(word) else hexed[at:at + 16])
+    return "".join(words) + hexed[whole:]
+
+
+def question_and_answer(call):
+    """A recorded call as what it was asked (its number arguments and the memory it was given)
+    and what it answered (its result and the memory it left), addresses made the same."""
+    given, windows, returned = call
+    asked = tuple("ADDR" if is_address(v) else v for v in given)
+    before = tuple(unplaced(w.split(">")[0]) for w in windows)
+    after = tuple(unplaced(w.split(">")[-1]) for w in windows)
+    if returned not in ("-", "") and not returned.startswith("trap"):
+        try:
+            returned = "ADDR" if is_address(int(returned, 16)) else returned
+        except ValueError:
+            pass
+    return (asked, before), (returned, after)
+
+
+def matched(ours, theirs):
+    """The other run's calls put beside the original's by what they were asked, not by when.
+    Returns (calls of theirs asked the same as some call of ours, of those answered differently,
+    the first such call's index)."""
+    said = {}
+    for call in ours:
+        question, answer = question_and_answer(call)
+        said.setdefault(question, set()).add(answer)
+    shared = differ = 0
+    first = None
+    for at, call in enumerate(theirs):
+        question, answer = question_and_answer(call)
+        if question in said:
+            shared += 1
+            if answer not in said[question]:
+                differ += 1
+                first = at if first is None else first
+    return shared, differ, first
+
+
+
 def lockstep(work, runs):
     with open(os.path.join(work, "batch.json"), encoding="utf-8") as handle:
         b = json.load(handle)
@@ -382,15 +437,32 @@ def lockstep(work, runs):
             row["lockstep"] = "%d calls agree (%d distinct)" % (len(ours), len(set(ours)))
             row["calls_recorded"], row["calls_compared"] = original_recorded, original_recorded - original_unread
         else:
-            at = next((i for i, (x, y) in enumerate(zip(ours, theirs)) if x != y), min(len(ours), len(theirs)))
-            row["lockstep"] = "DIFFERS at call %d of %d (the model's module made %d)" % (at, len(ours), len(theirs))
+            # The runs were not asked the same things in the same order (the guest's randomness
+            # and timing part them): each of the model's calls is put beside an original call
+            # asked the same, and only those are compared.
+            shared, differ, first = matched(ours, theirs)
+            as_run = "in order: %d of the original's calls, %d of the model's" % (len(ours), len(theirs))
+            if differ:
+                row["lockstep"] = "DIFFERS: %d of %d calls asked the same in both runs answered differently, first at the model's call %d (%s)" % (
+                    differ, shared, first, as_run)
+            elif shared:
+                row["lockstep"] = "%d calls agree with an original call asked the same (%s; the rest were asked in one run only)" % (shared, as_run)
+                row["calls_recorded"], row["calls_compared"] = original_recorded, original_recorded - original_unread
+            else:
+                row["lockstep"] = "NOT DECIDED: no call was asked the same in both runs (%s)" % as_run
         if symbol == b.get("defect"):
             if defect is None:
                 row["defect_in_kernel"] = "no run"
-            elif defect[symbol] != ours or not finished["defect"]:
-                row["defect_in_kernel"] = "caught: its calls differ from the original's" if defect[symbol] != ours else "caught: the exercise did not finish"
+            elif not ours:
+                row["defect_in_kernel"] = "NOT caught: the original was never called"
             else:
-                row["defect_in_kernel"] = "NOT caught"
+                shared, differ, _ = matched(ours, defect[symbol])
+                if differ:
+                    row["defect_in_kernel"] = "caught: %d of %d calls asked the same as the original's answered differently" % (differ, shared)
+                elif not finished["defect"]:
+                    row["defect_in_kernel"] = "caught: the exercise did not finish"
+                else:
+                    row["defect_in_kernel"] = "NOT caught: %d calls asked the same as the original's, all answered alike" % shared
         # The cost of a call, where both were called: instructions inside the recorded calls.
         cost = {}
         for leg in ("original", "model"):
