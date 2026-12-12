@@ -81,7 +81,7 @@ jobs:
           def name(e):
               return names[e] if e < len(names) else "e%d" % e
           kinds = collections.Counter()
-          wrong, examples = [], {}
+          wrong, examples, where = [], {}, {}
           for e in sorted(set(original) | set(model)):
               o, m = original.get(e, []), model.get(e, [])
               said = collections.defaultdict(set)
@@ -93,6 +93,20 @@ jobs:
                       shared += 1
                       if answer not in said[asked]:
                           differ += 1
+              if differ:
+                  # where the first differing answer differs: the result, or which bytes of which window
+                  for asked, answer in m:
+                      if asked in said and answer not in said[asked]:
+                          other = next(iter(said[asked]))
+                          parts = []
+                          if answer[0] != other[0]:
+                              parts.append("result")
+                          for k, (x, y) in enumerate(zip(answer[1], other[1])):
+                              if x != y:
+                                  offs = [i // 2 for i in range(0, min(len(x), len(y)), 2) if x[i:i + 2] != y[i:i + 2]]
+                                  parts.append("window %d bytes %s of %d" % (k, ",".join(map(str, offs[:8])), len(y) // 2))
+                          where.setdefault(name(e), "; ".join(parts) or "lengths")
+                          break
               if not o or not m:
                   kind = "called in one run only"
               elif differ:
@@ -111,5 +125,5 @@ jobs:
               print("%5d  %s  e.g. %s" % (count, kind, ", ".join(examples[kind][:6])))
           print("a different answer to the same question (function: differing, shared, original calls, model calls):")
           for name, differ, shared, no, nm in sorted(wrong, key=lambda r: -r[1]):
-              print("   %s: %d of %d shared; %d, %d" % (name, differ, shared, no, nm))
+              print("   %s: %d of %d shared; %d, %d; first at: %s" % (name, differ, shared, no, nm, where.get(name, "?")))
           EOF
