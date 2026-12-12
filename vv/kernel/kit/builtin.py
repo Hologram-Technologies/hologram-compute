@@ -1312,6 +1312,10 @@ def shape(module_ll, symbol):
     with open(module_ll, encoding="utf-8", errors="replace") as handle:
         lifted = lift.Lift(lift.Function(lift.Module(handle.read()), symbol))
     lifted.check()
+    # The reader notes what it does not follow (a read at a computed offset, a pointer it lost)
+    # and goes on: an extent from such a reading is short, so there is none.
+    if lifted.f.causes:
+        raise ValueError("the reader stopped: " + ", ".join(sorted(lifted.f.causes)))
     extent = {}
     for _, kind, param, offset, width in lifted.inputs:
         if kind == "load":
@@ -1790,6 +1794,9 @@ def batch(queue, name, tree, work, register):
                     try:
                         return shape(modules[source], symbol)
                     except Exception as why:  # the reader's refusal, of whatever kind, is the cause
+                        said = str(why)
+                        if said.startswith("the reader stopped: "):
+                            return "its reach is not read: " + said.split(": ", 1)[1].split(",")[0].split(":")[0]
                         return "its reach is not read: " + type(why).__name__
                 init_text = init_stretch(os.environ.get("SHIPPED_VMLINUX", os.path.join(tree, "vmlinux")))
                 if init_text is None:
