@@ -472,7 +472,9 @@ jobs:
         if: steps.harness.outputs.cache-hit != 'true'
         run: |
           set -eu
-          cargo build --release -p holospaces --example lockstep
+          # Two compilers at a time on the local runner: its WSL shares this machine's memory, and a
+          # build at full width ran Windows out of commit and restarted WSL (runs 49015845587, 49024958784).
+          cargo build --release -j "${{ (inputs.hosted != true && vars.KERNEL_LOCAL_RUNNER) && '2' || '4' }}" -p holospaces --example lockstep
           mkdir -p harness && cp target/release/examples/lockstep harness/lockstep
       - run: sha256sum harness/lockstep
       - uses: actions/upload-artifact@v4
