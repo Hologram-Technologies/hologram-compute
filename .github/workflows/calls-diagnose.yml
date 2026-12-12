@@ -40,7 +40,10 @@ jobs:
           set -eu
           python3 - <<'EOF'
           import collections, glob, json, re
-          names = json.load(open(glob.glob("described/**/batch.json", recursive=True)[0]))["entries"]
+          batch = json.load(open(glob.glob("described/**/batch.json", recursive=True)[0]))
+          names, shapes = batch["entries"], batch["shapes"]
+          def cut(text, width):
+              return int(text, 16) & ((1 << width) - 1) if width and text not in ("-", "") and not text.startswith("trap") else text
           def read(leg):
               # top-level calls only; the key is what was asked, the value what came back
               calls = collections.defaultdict(list)
@@ -49,10 +52,16 @@ jobs:
                   if not w or w[-1] != "d0":
                       continue
                   at = next(i for i, x in enumerate(w) if i > 5 and re.fullmatch(r"e\d+", x))
+                  e = int(w[at][1:])
+                  shape = shapes[names[e]]
+                  regs = w[at + 1].split(",")
                   windows = w[at + 2:-1]
-                  asked = (w[at + 1], w[4], tuple(x.split(">")[0] for x in windows))
-                  answer = (w[5], tuple(x.split(">")[-1] for x in windows))
-                  calls[int(w[at][1:])].append((asked, answer))
+                  # what was asked: the number arguments cut to their widths and the bytes at each
+                  # pointer argument; not the pointers themselves, which differ between the kernels
+                  scalars = tuple(cut(regs[n], width) for n, width in shape["scalars"] if n < len(regs))
+                  asked = (scalars, tuple(x.split(">")[0] for x in windows))
+                  answer = (cut(w[5], shape["result"]), tuple(x.split(">")[-1] for x in windows))
+                  calls[e].append((asked, answer))
               return calls
           original, model = read("original"), read("model")
           print("names %d (from %s); largest index: original %d, model %d" % (len(names), glob.glob("described/**/batch.json", recursive=True), max(original), max(model)))
