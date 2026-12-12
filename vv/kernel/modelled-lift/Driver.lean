@@ -163,7 +163,10 @@ def judge (entry : Entry) (case : Nat) (line : String) : Verdict := Id.run do
   let keys := (targets.qsort (· < ·)).toList.eraseDups
   let callbacks : Callbacks := keys.map (fun v => (v.toUInt64, standIn))
   let args : Array UInt64 := (Array.range 6).map (fun i => (regs.getD i 0).toUInt64)
-  let imports : Imports := entry.imports.map (fun (sym, key, count) => (key, answerOf recs regs sym count))
+  -- LexLean's map lookup walks keys in ascending order and stops at the first greater one:
+  -- the imports are put in that order, as the callbacks are (records list them by symbol).
+  let byKey := (entry.imports.toArray.qsort (fun a b => a.2.1 < b.2.1)).toList
+  let imports : Imports := byKey.map (fun (sym, key, count) => (key, answerOf recs regs sym count))
   let answer := entry.run before callbacks imports fuel args
   -- the original faulted on an address outside every window (agreed with Kernel units): the
   -- recording does not hold what it would have read or written there, so no claim either way
