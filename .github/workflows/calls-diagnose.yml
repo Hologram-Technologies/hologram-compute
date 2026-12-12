@@ -1,0 +1,69 @@
+name: Calls diagnose
+
+# Reads the call recordings of one finished built-in run (the track's own CI output) and prints
+# counts only: calls by depth, calls that never returned, and the first calls in order. It finds
+# which call stayed open, so every later call of the batch was counted as nested.
+run-name: "Calls diagnose · ${{ github.ref_name }} · ${{ github.sha }}"
+
+on:
+  push:
+    branches: ["lane/core-b"]
+    paths:
+      - ".github/workflows/calls-diagnose.yml"
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  FROM_RUN: "48884470049"
+
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: calls-core-b
+          path: calls
+          run-id: ${{ env.FROM_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: described-core-b
+          path: described
+          run-id: ${{ env.FROM_RUN }}
+          github-token: ${{ github.token }}
+      - name: Counts
+        run: |
+          set -eu
+          ls -la calls | head; find described -maxdepth 3 | head -20
+          python3 - <<'EOF'
+          import glob, json, os, re
+          names = []
+          for path in glob.glob("described/**/batch.json", recursive=True):
+              names = json.load(open(path))["entries"]
+              print("batch.json:", path, len(names), "entries")
+          def name(index):
+              return names[index] if 0 <= index < len(names) else "e%d" % index
+          for path in sorted(glob.glob("calls/**/*.calls", recursive=True)):
+              leg = os.path.basename(path)[:-6]
+              depth, unreturned, lines = {}, [], 0
+              first = []
+              for at, line in enumerate(open(path, errors="replace")):
+                  words = line.rstrip("\n").split(" ")
+                  lines += 1
+                  d = int(words[-1][1:]) if words and re.fullmatch(r"d\d+", words[-1]) else -1
+                  depth[d] = depth.get(d, 0) + 1
+                  e = next((int(w[1:]) for w in words if re.fullmatch(r"e\d+", w)), -1)
+                  returned = len(words) > 5 and words[5] != "-"
+                  if not returned:
+                      unreturned.append((at, e, d))
+                  if at < 14:
+                      first.append("%d:%s d%d %s" % (at, name(e), d, "ret" if returned else "OPEN"))
+              print("%s: %d calls; by depth %s; never returned %d" % (leg, lines, sorted(depth.items())[:12], len(unreturned)))
+              for at, e, d in unreturned[:12]:
+                  print("   never returned: call %d, %s, d%d" % (at, name(e), d))
+              print("   first: " + "; ".join(first))
+          EOF
