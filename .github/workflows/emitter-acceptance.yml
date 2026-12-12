@@ -131,4 +131,7 @@ jobs:
               for key, value in re.findall(r"(calls|agree|differ|no-claim|trapped|harness-segv) (\d+)", line):
                   total[key] = total.get(key, 0) + int(value)
           print("in all: " + " ".join("%s %d" % kv for kv in total.items()))
+          shown = open("verdicts").read()
+          if total.get("differ", 0) or "first differing call" in shown:
+              raise SystemExit("a call differs from the compiled original")
           EOF
