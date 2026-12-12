@@ -102,6 +102,7 @@ jobs:
     uses: ./.github/workflows/kernel-units.yml
     with:
       units: none
+      hosted: ${{ inputs.place == 'hosted' }}
 
   link:
     name: Lift and link · ${{ matrix.batch }}

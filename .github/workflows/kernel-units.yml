@@ -20,6 +20,11 @@ on:
   # The lane (Kernel lift) asks for the oracle, the root and the harness, and for no unit.
   workflow_call:
     inputs:
+      hosted:
+        description: "Run on GitHub's machines even where a local runner is set"
+        type: boolean
+        required: false
+        default: false
       units:
         description: "Units to run, separated by spaces; `none` for the oracle alone."
         type: string
@@ -76,7 +81,7 @@ env:
 jobs:
   discover:
     name: Which units
-    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (inputs.hosted != true && vars.KERNEL_LOCAL_RUNNER) || 'ubuntu-24.04' }}
     outputs:
       units: ${{ steps.which.outputs.units }}
       keys: ${{ steps.which.outputs.keys }}
@@ -113,7 +118,7 @@ jobs:
 
   configuration:
     name: Configuration from the model
-    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (inputs.hosted != true && vars.KERNEL_LOCAL_RUNNER) || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -164,9 +169,9 @@ jobs:
     needs: configuration
     # The owner's own machine when the repository names it (one job at a time, about 7 GB of
     # memory, 26 GB of disk); GitHub's runner otherwise.
-    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (inputs.hosted != true && vars.KERNEL_LOCAL_RUNNER) || 'ubuntu-24.04' }}
     # The toolchain image by digest on the owner's runner (KERNEL_TOOLCHAIN_IMAGE), Debian's otherwise.
-    container: ${{ vars.KERNEL_LOCAL_RUNNER && vars.KERNEL_TOOLCHAIN_IMAGE || 'debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0' }}
+    container: ${{ (inputs.hosted != true && vars.KERNEL_LOCAL_RUNNER) && vars.KERNEL_TOOLCHAIN_IMAGE || 'debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0' }}
     outputs:
       oracle_key: ${{ steps.keys.outputs.oracle }}
       tree_key: ${{ steps.keys.outputs.tree }}
@@ -420,7 +425,7 @@ jobs:
 
   root:
     name: The distribution's root, unmodified
-    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (inputs.hosted != true && vars.KERNEL_LOCAL_RUNNER) || 'ubuntu-24.04' }}
     outputs:
       root_key: ${{ steps.keys.outputs.root }}
     steps:
@@ -449,7 +454,7 @@ jobs:
 
   harness:
     name: The lockstep harness, built once
-    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (inputs.hosted != true && vars.KERNEL_LOCAL_RUNNER) || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v6
       # Named by what it is built from: the lock file and every source file of the workspace.
@@ -499,7 +504,7 @@ jobs:
     name: Every unit, one table
     needs: [discover, unit]
     if: ${{ !cancelled() && needs.discover.outputs.units != '[]' }}
-    runs-on: ${{ vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (inputs.hosted != true && vars.KERNEL_LOCAL_RUNNER) || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
