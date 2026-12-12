@@ -1,0 +1,8 @@
+# Lists and lifted or translated text made from the kernel stay inside runs.
+kernel-*.tsv
+*.lex.tex
+*.ll
+translated*.rs
+snapshot.json
+records.json
+entries.tsv

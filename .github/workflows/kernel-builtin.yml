@@ -17,7 +17,7 @@ on:
         description: "Batches of the queue (vv/kernel/builtin/queue.toml) to run, separated by spaces. Empty: all."
         default: ""
   push:
-    branches: ["lane/builtin-swap", "lane/translator"]
+    branches: ["lane/builtin-swap", "lane/translator", "lane/core-b"]
     paths:
       - ".github/workflows/kernel-builtin.yml"
       - "vv/kernel/kit/builtin.py"
@@ -48,7 +48,7 @@ env:
 jobs:
   queue:
     name: Which batches
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
     outputs:
       batches: ${{ steps.which.outputs.batches }}
     steps:
@@ -59,8 +59,23 @@ jobs:
         run: |
           set -eu
           # A mistake in the tools or the workload costs a kernel link and a boot: find it here.
-          python3 -m py_compile vv/kernel/kit/builtin.py vv/kernel/lift/kernel.py vv/kernel/lift/lane.py vv/kernel/lift/lift.py vv/kernel/translate/translate.py
+          python3 -m py_compile vv/kernel/kit/builtin.py vv/kernel/kit/step_store.py vv/kernel/kit/procwatch.py vv/kernel/lift/kernel.py vv/kernel/lift/lane.py vv/kernel/lift/lift.py vv/kernel/translate/translate.py
           sh -n vv/kernel/kit/init
+          # A function's translator hash is the same from a bundle as from its own project.
+          python3 vv/kernel/translate/bundle_hash_test.py
+          # Reuse of a certified function: one changed input (LexLean, Lean, Rust, clang's snapshot,
+          # the .config, the lifter, the lane, or the model, program or original) means a re-check.
+          command -v b3sum > /dev/null || sudo apt-get install -y -q b3sum > /dev/null
+          # Keys and addresses are made only by kappa (UOR Containers forms): built here, in a
+          # store of the job's own, for this check alone.
+          if ! command -v cargo > /dev/null && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+            curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+            sh "$RUNNER_TEMP/rustup-init.sh" -y --profile minimal --default-toolchain "$RUST_VERSION"
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mkdir -p "$RUNNER_TEMP/kappa"
+          GITHUB_ENV="$RUNNER_TEMP/kappa.env" KAPPA_ROOT="$RUNNER_TEMP/kappa" sh vv/kernel/lift/kappa.sh setup .
+          KAPPA_BIN=$(sed -n 's/^KAPPA_BIN=//p' "$RUNNER_TEMP/kappa.env") python3 vv/kernel/kit/builtin.py planted
           all=$(python3 vv/kernel/kit/builtin.py names vv/kernel/builtin/queue.toml)
           if [ -n "${ASKED:-}" ]; then all=$(python3 -c 'import json,os; print(json.dumps(os.environ["ASKED"].split()))'); fi
           # A push runs the queue's last batch alone: one kernel link and one set of boots at a time.
@@ -73,7 +88,7 @@ jobs:
               script = f"vv/kernel/builtin/{b['workload']}.script"
               words = {line.split()[0] for line in open(script) if line.strip() and not line.startswith("#")}
               assert words <= {"expect", "send", "halt", "stop", "hold", "probe"}, (script, words)
-              names = [f["symbol"] for f in b["functions"]]
+              names = [f["symbol"] for f in b.get("functions", [])]
               assert len(names) == len(set(names)), "a function is named twice in " + name
           PY
           echo "batches=$all" | tee -a "$GITHUB_OUTPUT"
@@ -88,20 +103,56 @@ jobs:
     name: Lift and link · ${{ matrix.batch }}
     needs: [base, queue]
     if: ${{ needs.queue.outputs.batches != '[]' }}
-    runs-on: ubuntu-24.04
-    container: debian:trixie-slim
-    timeout-minutes: 240
+    runs-on: ${{ vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    container:
+      # By digest, the same image as the kit's jobs, so the kept packages are one set.
+      # On the owner's machine, the kit's toolchain image from its local registry when set.
+      image: ${{ vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER && vars.KERNEL_TOOLCHAIN_IMAGE || 'debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0' }}
+      # On the owner's machine a memory limit makes an overrun fail this job instead of stopping
+      # the whole Linux layer. Its size is a variable (KERNEL_LOCAL_MEMORY, KERNEL_LOCAL_SWAP),
+      # so a larger WSL cap needs no change here; the lane reads the limit it finds, never a number.
+      options: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && format('--memory={0} --memory-swap={1}', vars.KERNEL_LOCAL_MEMORY || '6g', vars.KERNEL_LOCAL_SWAP || '7g') || '' }}
+    env:
+      KERNEL_JOBS: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && '4' || '' }}
+      # The job's own limit, read by the lane, which ends its work 15 minutes before it so the
+      # rows already made are kept: the local runner's day, or GitHub's 350 minutes (of its 360).
+      JOB_MINUTES: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && '1440' || '350' }}
+      ON_LOCAL: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 'true' || 'false' }}
+      # The owner's machine fetches GitHub's cache at well under 1 MB/s; the default 10 minutes
+      # per segment gave up on the 200 MB tree at 17% (run 48564490984).
+      SEGMENT_DOWNLOAD_TIMEOUT_MINS: 90
+      # core-b is defined on configuration B (tinyconfig and hologram-smallest, 21,540
+      # functions): it links and boots B's own tree, built by Kernel units' files-tree job, not
+      # the oracle's. The pins are theirs (kernel-lift.yml, files-tree).
+      ON_B: ${{ matrix.batch == 'core-b' }}
+      LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
+      CONFIGURATION_COMMIT: f68f0578c718219e5c9c0343522971813859368a
+    timeout-minutes: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 1440 || 350 }}
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
         batch: ${{ fromJSON(needs.queue.outputs.batches) }}
     steps:
+      # On the owner's runner the job folder outlives the job: everything an earlier run left in it
+      # (its work, its clones, its trees, its worktrees) goes first, so nothing of it is read,
+      # reused or uploaded by this one.
+      - name: An empty job folder
+        run: |
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          echo "job folder emptied: $GITHUB_WORKSPACE"
       - name: Debian's archive at one instant, and the toolchain
         run: |
           set -eu
+          echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+          # The toolchain image already holds every package from this snapshot.
+          if [ "$(cat /etc/hologram-toolchain 2>/dev/null)" = "$DEBIAN_SNAPSHOT" ]; then exit 0; fi
           rm -f /etc/apt/sources.list.d/*
           echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          # Packages kept beside the job folders, shared with the kit's jobs: fetched once over
+          # the owner's slow line, checked by apt against the signed index on every install.
+          mkdir -p /__w/_apt/archives/partial && rm -f /etc/apt/apt.conf.d/docker-clean
+          echo 'Dir::Cache::Archives "/__w/_apt/archives/";' > /etc/apt/apt.conf.d/90hologram-archives
           apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
           DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
@@ -109,49 +160,312 @@ jobs:
       - uses: actions/checkout@v6
         with:
           path: repo
-      - uses: actions/cache/restore@v4
-        with:
-          path: linux
-          key: ${{ needs.base.outputs.tree_key }}
-          fail-on-cache-miss: true
+      - name: LexLean by name, Lean and Rust by version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP_TOOLS: ${{ env.ON_LOCAL == 'true' && vars.KERNEL_LOCAL_RUNNER || '' }}
+        run: |
+          set -eu
+          # On the owner's runner the three are kept in one folder between jobs (the line is slow:
+          # about ten minutes to fetch them). Each is pinned by version, and the LexLean archive and
+          # binary by SHA-256, checked on every use; elsewhere the folder is the job's own.
+          tools=/tmp/tools; if [ -n "${KEEP_TOOLS:-}" ]; then tools=/__w/_tools; fi
+          mkdir -p "$tools/lexlean" "$tools/elan" "$tools/cargo" "$tools/rustup"
+          for d in elan cargo rustup; do rm -rf "$HOME/.$d"; ln -s "$tools/$d" "$HOME/.$d"; done
+          exec 9> "$tools/.lock"; flock 9
+          # The owner's line drops for moments (run 48598653671): every download is retried.
+          again() { n=0; until "$@"; do n=$((n+1)); [ $n -lt 5 ] || return 1; echo "retry $n: $*"; sleep $((10*n)); done; }
+          cd "$tools/lexlean"
+          if ! echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c - > /dev/null 2>&1; then
+            rm -rf ./*
+            again gh release download --clobber "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+            echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          fi
+          rm -rf x && mkdir x && tar -xzf "$LEXLEAN_BINARIES" -C x
+          bin=$(find x -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          install -m 755 "$bin" /usr/local/bin/lexlean
+          rm -rf x
+          if [ ! -x "$HOME/.elan/bin/elan" ]; then
+            curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o /tmp/elan-init.sh
+            again sh /tmp/elan-init.sh -y --default-toolchain none
+          fi
+          again "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+            curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 https://sh.rustup.rs -o /tmp/rustup-init.sh
+            again sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain none
+          fi
+          again "$HOME/.cargo/bin/rustup" toolchain install "$RUST_VERSION" --profile minimal --target x86_64-unknown-none
+          "$HOME/.cargo/bin/rustup" default "$RUST_VERSION"
+          # Only the pinned versions stay; the folder counts against the job disk (about 2 GB).
+          "$HOME/.elan/bin/elan" toolchain list | sed 's/ .*//' | grep -vxF -e "$LEAN_TOOLCHAIN" -e "$(echo "$LEAN_TOOLCHAIN" | sed 's#/#--#g;s#:#---#g')" -e no -e "installed" | while read -r t; do "$HOME/.elan/bin/elan" toolchain uninstall "$t" || true; done
+          "$HOME/.cargo/bin/rustup" toolchain list | sed 's/ .*//' | grep -v "^$RUST_VERSION-" | while read -r t; do "$HOME/.cargo/bin/rustup" toolchain uninstall "$t" || true; done
+          echo "tools kept in $tools: $(du -sh "$tools" | cut -f1)"
+          exec 9>&-
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: The kernel track's κ store, where the runner keeps one
+        # The store only saves time: if it cannot be set up, every step runs.
+        continue-on-error: true
+        run: sh repo/vv/kernel/lift/kappa.sh setup repo
+      # The oracle's files and the distribution's root: on the local runner from its κ store
+      # (each read checks the bytes' κ), GitHub's cache only on a miss, then into the store, so a
+      # cache entry crosses the owner's slow line once. On GitHub's runners, the cache as before.
+      - name: The oracle's files and the root from the κ store
+        id: kept
+        continue-on-error: true
+        env:
+          ORACLE_KEY: ${{ needs.base.outputs.oracle_key }}
+          ROOT_KEY: ${{ needs.base.outputs.root_key }}
+        run: |
+          [ "$ON_LOCAL" = true ] && [ -n "${KAPPA_BIN:-}" ] || { echo "no κ store here: GitHub's cache follows"; exit 0; }
+          if [ "$ON_B" != true ] && key=$(sh repo/vv/kernel/lift/kappa.sh step-key cache-copy "$ORACLE_KEY") && [ -n "$key" ] \
+             && sh repo/vv/kernel/lift/kappa.sh dirs-get "$key" out=out; then echo "oracle=true" >> "$GITHUB_OUTPUT"; fi
+          if key=$(sh repo/vv/kernel/lift/kappa.sh step-key cache-copy "$ROOT_KEY") && [ -n "$key" ] \
+             && sh repo/vv/kernel/lift/kappa.sh dirs-get "$key" root=root; then echo "root=true" >> "$GITHUB_OUTPUT"; fi
       # The shipped kernel: which functions it has, where, and how long each is.
+      # On the owner's slow line a download can stall and time out (run 48598653671, 41 MB at
+      # 0.1 MB/s): one more try before the job gives up.
+      - id: oracle-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        if: ${{ env.ON_B != 'true' && steps.kept.outputs.oracle != 'true' }}
+        with:
+          path: out
+          key: ${{ needs.base.outputs.oracle_key }}
+          fail-on-cache-miss: true
       - uses: actions/cache/restore@v4
+        if: ${{ env.ON_B != 'true' && steps.kept.outputs.oracle != 'true' && steps.oracle-cache.outcome == 'failure' }}
         with:
           path: out
           key: ${{ needs.base.outputs.oracle_key }}
           fail-on-cache-miss: true
       # The distribution's root, to hand on to the boots with what is linked here.
       - uses: actions/cache/restore@v4
+        if: ${{ steps.kept.outputs.root != 'true' }}
         with:
           path: |
             root/disk.img.zst
             root/packages.txt
           key: ${{ needs.base.outputs.root_key }}
-      - name: LexLean by name, Lean and Rust by version
+      - name: The oracle's files and the root into the κ store
+        if: ${{ env.ON_LOCAL == 'true' && (steps.kept.outputs.oracle != 'true' || steps.kept.outputs.root != 'true') }}
+        continue-on-error: true
         env:
-          GH_TOKEN: ${{ github.token }}
+          ORACLE_KEY: ${{ needs.base.outputs.oracle_key }}
+          ROOT_KEY: ${{ needs.base.outputs.root_key }}
+          HAD_ORACLE: ${{ steps.kept.outputs.oracle }}
+          HAD_ROOT: ${{ steps.kept.outputs.root }}
+        run: |
+          [ -n "${KAPPA_BIN:-}" ] || exit 0
+          if [ "$ON_B" != true ] && [ "$HAD_ORACLE" != true ] && [ -d out ]; then
+            sh repo/vv/kernel/lift/kappa.sh dirs-put "$(sh repo/vv/kernel/lift/kappa.sh step-key cache-copy "$ORACLE_KEY")" out=out || true
+          fi
+          if [ "$HAD_ROOT" != true ] && [ -f root/disk.img.zst ]; then
+            sh repo/vv/kernel/lift/kappa.sh dirs-put "$(sh repo/vv/kernel/lift/kappa.sh step-key cache-copy "$ROOT_KEY")" root=root || true
+          fi
+      # The built tree: from the store on this machine when the oracle put it there (every read
+      # checks the bytes' κ), else from GitHub's cache.
+      - name: The built tree from the κ store
+        id: tree
+        continue-on-error: true
+        if: ${{ env.ON_B != 'true' }}
+        env:
+          TREE_KAPPA: ${{ needs.base.outputs.tree_kappa }}
+        run: |
+          if [ -n "${KAPPA_BIN:-}" ] && [ -n "$TREE_KAPPA" ] && mkdir -p linux && sh repo/vv/kernel/lift/kappa.sh tree-get "$TREE_KAPPA" linux; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"; echo "the built tree from the κ store: $TREE_KAPPA"
+          else
+            rm -rf linux; echo "the built tree is not in the κ store; GitHub's cache follows"
+          fi
+      - id: tree-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        if: ${{ env.ON_B != 'true' && steps.tree.outputs.hit != 'true' }}
+        with:
+          path: linux
+          key: ${{ needs.base.outputs.tree_key }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        if: ${{ env.ON_B != 'true' && steps.tree-cache.outcome == 'failure' }}
+        with:
+          path: linux
+          key: ${{ needs.base.outputs.tree_key }}
+          fail-on-cache-miss: true
+      # The files of functions Kernel units certified on GitHub's runners: a κ store of the same
+      # layout, saved by their run as kernel-certified-files-b-b2-<run id> at this exact path (the
+      # path is part of the cache's version). Absent until a run certifies one; then every
+      # function goes through the lane.
+      - uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: /tmp/kernel-certified
+          key: kernel-certified-files-b-none
+          restore-keys: kernel-certified-files-b-
+      # The cache holds only what the build made; the source comes back by commit. tree-get joins
+      # it itself, so this runs only after GitHub's cache.
+      - name: The kernel's source by commit, under what the build made
+        if: ${{ env.ON_B != 'true' && steps.tree.outputs.hit != 'true' }}
+        run: sh repo/vv/kernel/lift/tree.sh join linux
+      # Configuration B's kept tree, as Kernel units' files-tree job saved it: its key, its path
+      # ("built", part of the cache's version) and its κ in a one-line file of its own. A tree
+      # whose κ is not that one is refused.
+      - id: b-key
+        if: ${{ env.ON_B == 'true' }}
+        run: echo "key=kernel-b-tree-$LINUX_COMMIT-$CONFIGURATION_COMMIT-$DEBIAN_SNAPSHOT-boot-${{ hashFiles('repo/vv/kernel/lift/tree.sh') }}" | tee -a "$GITHUB_OUTPUT"
+      # This runner's κ store first (every read checks the bytes' κ, and only a tree whose κ was
+      # checked against the saved one is put there); GitHub's cache, a slow download here, on a miss.
+      # The kernel's source at the pinned commit, which tree.sh join lays under a kept tree: from
+      # this runner's κ store (a one-commit repository, each read checked), and from GitHub only on
+      # a miss, one shallow commit with retries and a time limit (run 48688558109 lost its job to
+      # one hung fetch of torvalds/linux). It stays in the store; nothing of it leaves the runner.
+      - name: The kernel's source by commit, from the κ store first
+        if: ${{ env.ON_B == 'true' }}
         run: |
           set -eu
-          mkdir -p /tmp/lexlean && cd /tmp/lexlean
-          gh release download "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
-          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
-          tar -xzf "$LEXLEAN_BINARIES"
-          bin=$(find . -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
-          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
-          install -m 755 "$bin" /usr/local/bin/lexlean
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
-          sh elan-init.sh -y --default-toolchain none
-          "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
-          curl -sSfL https://sh.rustup.rs -o rustup-init.sh
-          sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          src=$RUNNER_TEMP/linux-source.git
+          key=
+          if [ -n "${KAPPA_BIN:-}" ]; then key=$(sh repo/vv/kernel/lift/kappa.sh step-key kernel-source "$LINUX_COMMIT") || key=; fi
+          if [ -n "$key" ] && sh repo/vv/kernel/lift/kappa.sh dirs-get "$key" source="$src" \
+             && [ "$(git -C "$src" rev-parse --verify -q "$LINUX_COMMIT^{commit}")" = "$LINUX_COMMIT" ]; then
+            echo "the source at $LINUX_COMMIT from the κ store"
+          else
+            rm -rf "$src" && git init -q --bare "$src"
+            n=0
+            until timeout 900 git -C "$src" -c http.lowSpeedLimit=10000 -c http.lowSpeedTime=120 \
+                  fetch -q --depth 1 https://github.com/torvalds/linux.git "$LINUX_COMMIT"; do
+              n=$((n+1)); [ $n -lt 5 ] || { echo "the source could not be fetched after $n tries"; exit 1; }
+              echo "fetch of the source: try $n failed; again in $((30*n)) s"; sleep $((30*n))
+            done
+            git -C "$src" update-ref refs/heads/pinned FETCH_HEAD
+            test "$(git -C "$src" rev-parse pinned)" = "$LINUX_COMMIT"
+            if [ -n "$key" ]; then sh repo/vv/kernel/lift/kappa.sh dirs-put "$key" source="$src" || echo "the source was not stored"; fi
+          fi
+          # tree.sh join fetches from TREE_SOURCE: this repository, on this machine.
+          echo "TREE_SOURCE=$src" >> "$GITHUB_ENV"
+      - name: Configuration B's tree from the κ store
+        id: b-store
+        if: ${{ env.ON_B == 'true' }}
+        continue-on-error: true
+        env:
+          B_KEY: ${{ steps.b-key.outputs.key }}
+        run: |
+          if [ -n "${KAPPA_BIN:-}" ] && key=$(sh repo/vv/kernel/lift/kappa.sh step-key b-tree "$B_KEY") && [ -n "$key" ] \
+             && rm -rf linux && sh repo/vv/kernel/lift/kappa.sh tree-get "$key" linux; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"; echo "B's tree from the κ store"
+          else
+            rm -rf linux; echo "B's tree is not in the κ store; GitHub's cache follows"
+          fi
+      - id: b-cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        if: ${{ env.ON_B == 'true' && steps.b-store.outputs.hit != 'true' }}
+        with:
+          path: built
+          key: ${{ steps.b-key.outputs.key }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        if: ${{ env.ON_B == 'true' && steps.b-store.outputs.hit != 'true' && steps.b-cache.outcome == 'failure' }}
+        with:
+          path: built
+          key: ${{ steps.b-key.outputs.key }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        if: ${{ env.ON_B == 'true' && steps.b-store.outputs.hit != 'true' }}
+        with:
+          path: /tmp/kernel-b-tree-kappa
+          key: ${{ steps.b-key.outputs.key }}-kappa
+          fail-on-cache-miss: true
+      - name: Configuration B's tree, its κ checked, its source by commit, then into the κ store
+        if: ${{ env.ON_B == 'true' && steps.b-store.outputs.hit != 'true' }}
+        env:
+          B_KEY: ${{ steps.b-key.outputs.key }}
+        run: |
+          set -eu
+          want=$(tr -d ' \n' < /tmp/kernel-b-tree-kappa)
+          got=$(sh repo/vv/kernel/lift/tree.sh kappa built)
+          echo "B's kept tree: κ $got (saved as $want)"
+          if [ "$got" != "$want" ]; then echo "B's tree is not the one saved: refused"; exit 1; fi
+          rm -rf linux && mv built linux
+          sh repo/vv/kernel/lift/tree.sh join linux
+          # Kept on this runner for the next run; a failure here only costs the next run a download.
+          if [ -n "${KAPPA_BIN:-}" ] && key=$(sh repo/vv/kernel/lift/kappa.sh step-key b-tree "$B_KEY") && [ -n "$key" ]; then
+            sh repo/vv/kernel/lift/kappa.sh tree-put "$key" linux || echo "B's tree was not stored; the next run downloads it again"
+          fi
+      # For the record (configuration C will need them): what B settled on for the options a
+      # distribution's own start and login use. Printed, never judged.
+      - name: B's settled options, for the record
+        if: ${{ env.ON_B == 'true' }}
+        continue-on-error: true
+        run: |
+          echo "B: $(grep -c '^CONFIG_' linux/.config) options set; sha256 $(sha256sum linux/.config | cut -d' ' -f1)"
+          for o in MULTIUSER FUTEX EPOLL SIGNALFD TIMERFD EVENTFD INOTIFY_USER FANOTIFY POSIX_TIMERS UNIX UNIX98_PTYS \
+                   RTC_CLASS RTC_DRV_CMOS INET IPV6 CGROUPS NAMESPACES FHANDLE AUTOFS_FS SYSVIPC POSIX_MQUEUE \
+                   BPF_SYSCALL SECCOMP AIO IO_URING SHMEM TMPFS DEVTMPFS PROC_FS SYSFS BINFMT_ELF BLK_DEV_INITRD \
+                   SERIAL_8250_CONSOLE VIRTIO_BLK EXT4_FS VIRTIO_VSOCKETS MODULES SMP PCI; do
+            line=$(grep -E "^CONFIG_$o=|^# CONFIG_$o is not set" linux/.config || echo "CONFIG_$o: not offered")
+            echo "$line"
+          done
       - name: Each function through the lane, and the kernel linked with the lifted objects
+        # A limit of its own, so no one stuck step holds the owner's runner for the job's whole day.
+        timeout-minutes: 300
         env:
           SHIPPED_VMLINUX: out/oracle/vmlinux
+          # The track's limits: a LexLean step 40 minutes, a compiled run 10, a function 40 in all.
+          LANE_STEP_SECONDS: "2400"
+          LANE_RUN_SECONDS: "600"
+          LANE_FUNCTION_SECONDS: "2400"
+          # Shards of 8 distinct models. A bundle's production build uses one processor (run
+          # 48648477993: 1,572 of 1,587 s in that build), so at most one bundle per two processors;
+          # how many of those run together is decided by memory: the container's limit less 1 GiB,
+          # over each bundle's recorded peak (peaks.json), or LANE_PROJECT_PEAK_MIB where none is
+          # recorded. 1,700 MiB is measured: run 48673097936's procwatch, one Lean process at most
+          # 1,667 MiB (all at once 3,219 MiB with two bundles). A refused model is not tried.
+          LANE_BUNDLE: "8"
+          LANE_BUNDLES_AT_ONCE: auto
+          LANE_PROJECT_PEAK_MIB: "1700"
+          # Each answering project's LexLean snapshot, kept beside it before its build is cleared:
+          # the translated functions are translated from it (lane.py, LANE_SNAPSHOTS).
+          LANE_SNAPSHOTS: "1"
+          ORACLE_KEY: ${{ needs.base.outputs.oracle_key }}
         run: |
           set -eu
-          before=$(b3sum < out/oracle/vmlinux | cut -d' ' -f1)
+          # The disk used, every 15 seconds, for the peak the last step reports.
+          ( while :; do df -B1M --output=used . | tail -1; sleep 15; done ) > /tmp/disk.samples 2>/dev/null &
+          # Each Lean process's peak memory and lifetime, for how many shards can run at once.
+          python3 repo/vv/kernel/kit/procwatch.py watch /tmp/lean.processes 2 > /dev/null 2>&1 &
+          # The shipped kernel: B's own when the batch is on B, else the oracle's.
+          if [ "$ON_B" = true ]; then mkdir -p shipped && cp linux/vmlinux shipped/vmlinux && export SHIPPED_VMLINUX=shipped/vmlinux; fi
+          before=$(b3sum < "$SHIPPED_VMLINUX" | cut -d' ' -f1)
+          # Functions Kernel units certified: their rows (verdicts of CI runs) from results/kernel-rows,
+          # read with the same code key that wrote them; their files come from the κ store by step
+          # "certify", each read checked. A function with no row or no files goes through the lane.
+          export LANE_CONFIG_SHA256=$(sha256sum linux/.config | cut -d' ' -f1)
+          # The code key is the CID of a block kappa writes; without kappa there is no reuse.
+          LANE_CODE=$(python3 repo/vv/kernel/lift/keep.py code repo/vv/kernel/lift) || LANE_CODE=
+          export LANE_CODE
+          if [ -n "$LANE_CODE" ]; then export LANE_TOOLS="lane:$LANE_CODE"; else echo "no code key (kappa missing): every function goes through the lane"; fi
+          code=$LANE_CODE
+          echo "code key: $LANE_CODE; LexLean $LEXLEAN_TAG; configuration $LANE_CONFIG_SHA256"
+          if git clone -q --depth 1 --branch results/kernel-rows "https://github.com/$GITHUB_REPOSITORY.git" kernel-rows; then
+            if [ -n "$code" ]; then
+              python3 repo/vv/kernel/lift/keep.py load kernel-rows "$code" "$LEXLEAN_TAG" work/certified-rows || true
+              export CERTIFIED_ROWS="$PWD/work/certified-rows"
+            fi
+            # Phase 1's comparison rows: the modelled survey drops every function that differs.
+            if [ -d kernel-rows/modelled ]; then export MODELLED_ROWS="$PWD/kernel-rows/modelled"; fi
+            # The shared refused-models register (Kernel units' keep.py, results/kernel-rows/refused):
+            # models LexLean refused with this binary are not tried again.
+            if [ -d kernel-rows/refused ] && python3 repo/vv/kernel/lift/keep.py refused-load kernel-rows "$LEXLEAN_BIN_SHA256" work/refused.json; then
+              export LANE_REFUSED="$PWD/work/refused.json"
+            fi
+          fi
+          # Restored stores of the same layout, from GitHub's cache, when Kernel units save them there.
+          if [ -d /tmp/kernel-certified/memo ]; then export CERTIFIED_STORES=/tmp/kernel-certified; fi
+          # Checked LexLean projects by κ of every file in them, in this runner's κ store; each restore
+          # is checked by LexLean's verify-artifact before use (lane.py, LANE_PROJECT_ROOTS).
+          if [ -n "${KAPPA_ROOT:-}" ] && [ -d "$KAPPA_ROOT" ]; then export LANE_PROJECT_ROOTS="$KAPPA_ROOT"; fi
+          export LANE_REFUSED_OUT="$PWD/work/refused-out"
           df -h . | tail -1
           python3 repo/vv/kernel/kit/builtin.py batch repo/vv/kernel/builtin/queue.toml "${{ matrix.batch }}" linux work repo/vv/kernel/lift/register.tsv
           # Content addresses of what was linked: the kernel before, and each kernel made here.
@@ -163,19 +477,67 @@ jobs:
           # the cache this job saves, minutes before the boots: the oracle's own cache may be
           # hours old by then, and this repository's caches are pushed out when it is full.
           mkdir -p work/unit-out/oracle/m work/unit-out/root
-          cp out/oracle/vmlinux out/oracle/.config work/unit-out/oracle/
-          cp out/oracle/m/*.ko work/unit-out/oracle/m/
+          if [ "$ON_B" = true ]; then
+            # B: everything built in, no module.
+            cp "$SHIPPED_VMLINUX" work/unit-out/oracle/vmlinux && cp linux/.config work/unit-out/oracle/.config
+          else
+            cp out/oracle/vmlinux out/oracle/.config work/unit-out/oracle/
+            cp out/oracle/m/*.ko work/unit-out/oracle/m/
+          fi
           zstd -q -19 -T0 --rm work/unit-out/oracle/vmlinux
           if [ -e root/disk.img.zst ]; then cp root/disk.img.zst root/packages.txt work/unit-out/root/; fi
           ls -l work/unit-out || true
-          mkdir -p described && cp work/batch.json work/linked.addresses described/ && cp -r work/rows described/rows
+          mkdir -p described && cp work/batch.json work/linked.addresses described/ && python3 repo/vv/kernel/kit/builtin.py masked-rows work/rows described/rows
+          # The proof of concept's record: hashes and counts only.
+          if [ -e work/provenance.json ]; then cp work/provenance.json described/; fi
+          if [ -e work/provenance.cbor ]; then cp work/provenance.cbor described/; fi
       # Names, hashes, counts, causes and verdicts. No model, no intermediate code, no object.
+      - name: Disk and memory, as measured here
+        if: always()
+        run: |
+          # What this job used: the folder's disk, and the most memory its processes held at once.
+          df -h . / 2>/dev/null || true
+          if [ -s /tmp/disk.samples ]; then echo "peak disk used on this folder's filesystem: $(sort -n /tmp/disk.samples | tail -1) MiB"; fi
+          python3 repo/vv/kernel/kit/procwatch.py report /tmp/lean.processes || true
+          du -sh "$GITHUB_WORKSPACE" 2>/dev/null || true
+          for f in /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory/memory.max_usage_in_bytes; do
+            [ -r "$f" ] && echo "peak memory: $(( $(cat "$f") / 1048576 )) MiB ($f)"
+          done
+          free -m 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         with:
           name: described-${{ matrix.batch }}
           path: described
-      # What was built stays in this workflow's cache: it is not published.
+      # New refusals for the register, written by Kernel units' job alone (one writer): only the
+      # entries' JSON (model CID, symbol, LexLean's verdict line, peak, seconds), kept a day.
+      - name: Whether there are new refused models
+        id: refused
+        if: always()
+        run: if ls work/refused-out/*.json > /dev/null 2>&1; then echo "any=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.refused.outputs.any == 'true' }}
+        with:
+          name: refused-entries
+          path: work/refused-out/*.json
+          retention-days: 1
+      # What was built goes to the boots: on the local runner through a folder beside the job
+      # folders (never published; each file's BLAKE3 checked on the other side); between GitHub's
+      # runners through this workflow's cache. Neither publishes it.
+      - name: What was built, handed to the boots on this runner
+        if: ${{ env.ON_LOCAL == 'true' }}
+        run: |
+          set -eu
+          # Under _tools: the runner clears every other folder between jobs (attempt 2 of run 48783533171).
+          hand=/__w/_tools/_handoff/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.batch }}
+          rm -rf "$hand" && mkdir -p "$hand/unit-out" "$hand/root"
+          cp -a work/unit-out/. "$hand/unit-out/"
+          cp -a root/disk.img.zst root/packages.txt "$hand/root/"
+          list=$(mktemp)
+          ( cd "$hand" && find unit-out root -type f -print0 | sort -z | xargs -0 b3sum > "$list" )
+          mv "$list" "$hand/files.b3" && chmod -R a+rX "$hand"
+          echo "handed on: $(du -sh "$hand" | cut -f1)"
       - uses: actions/cache/save@v4
+        if: ${{ env.ON_LOCAL != 'true' }}
         with:
           path: work/unit-out
           key: builtin-${{ matrix.batch }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -184,26 +546,64 @@ jobs:
     name: Lockstep · ${{ matrix.batch }}
     needs: [base, queue, link]
     if: ${{ needs.queue.outputs.batches != '[]' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    runs-on: ${{ vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 1440 || 350 }}
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
         batch: ${{ fromJSON(needs.queue.outputs.batches) }}
+    env:
+      SEGMENT_DOWNLOAD_TIMEOUT_MINS: 90
+      ON_LOCAL: ${{ (vars.KERNEL_PLACE != 'hosted' && vars.KERNEL_LOCAL_RUNNER) && 'true' || 'false' }}
     steps:
+      # The job folder outlives the job on the owner's runner, and the link job's container wrote
+      # parts of it as root: emptied by a container, so no earlier run's files are read here.
+      - name: An empty job folder
+        if: ${{ env.ON_LOCAL == 'true' }}
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/w" debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
+            find /w -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          echo "job folder emptied"
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
         with:
           name: described-${{ matrix.batch }}
           path: work
-      - uses: actions/cache/restore@v4
+      # On the local runner: what the link job handed on, every file's BLAKE3 checked, then removed.
+      - name: What was built, from the link job on this runner
+        id: handed
+        if: ${{ env.ON_LOCAL == 'true' }}
+        run: |
+          set -eu
+          hand="$(dirname "$(dirname "$GITHUB_WORKSPACE")")/_tools/_handoff/${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.batch }}"
+          [ -f "$hand/files.b3" ] || { echo "nothing handed on at $hand"; exit 1; }
+          command -v b3sum > /dev/null || sudo apt-get install -y -q b3sum > /dev/null
+          ( cd "$hand" && b3sum --check --quiet files.b3 )
+          mkdir -p work/unit-out root
+          cp -a "$hand/unit-out/." work/unit-out/
+          cp -a "$hand/root/." root/
+          # Written by the link job's container as root: removed by a container too.
+          docker run --rm -v "$(dirname "$hand"):/h" debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 rm -rf "/h/$(basename "$hand")" || true
+          echo "hit=true" >> "$GITHUB_OUTPUT"
+      - id: linked-cache
+        if: ${{ steps.handed.outputs.hit != 'true' }}
+        uses: actions/cache/restore@v4
+        continue-on-error: true
         with:
           path: work/unit-out
           key: builtin-${{ matrix.batch }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: builtin-${{ matrix.batch }}-${{ github.run_id }}-
           fail-on-cache-miss: true
       - uses: actions/cache/restore@v4
+        if: ${{ steps.handed.outputs.hit != 'true' && steps.linked-cache.outcome == 'failure' }}
+        with:
+          path: work/unit-out
+          key: builtin-${{ matrix.batch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: builtin-${{ matrix.batch }}-${{ github.run_id }}-
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        if: ${{ steps.handed.outputs.hit != 'true' }}
         with:
           path: |
             root/disk.img.zst
@@ -216,7 +616,7 @@ jobs:
       - name: The first program's shell, from Debian's snapshot
         run: |
           set -eu
-          docker run --rm -v "$PWD/busybox:/out" -e DEBIAN_SNAPSHOT debian:trixie-slim sh -euc '
+          docker run --rm -v "$PWD/busybox:/out" -e DEBIAN_SNAPSHOT debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 sh -euc '
             rm -f /etc/apt/sources.list.d/*
             echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
             apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update -q
@@ -231,7 +631,7 @@ jobs:
           set -eu
           chmod +x target/release/examples/lockstep
           ln -s work/unit-out/oracle oracle
-          sudo apt-get install -y -q b3sum zstd > /dev/null
+          sudo apt-get install -y -q b3sum zstd cpio > /dev/null
           zstd -q -d oracle/vmlinux.zst -o oracle/vmlinux
           value() { python3 -c 'import json,sys; v=json.load(open("work/batch.json"))[sys.argv[1]]; print(" ".join(v) if isinstance(v, list) else v)' "$1"; }
           workload=$(value workload)
@@ -246,9 +646,16 @@ jobs:
           mkdir -p initrd/bin initrd/m
           cp busybox/busybox initrd/bin/busybox
           install -m 755 vv/kernel/kit/init initrd/init
-          cp oracle/m/*.ko initrd/m/
           cp oracle/.config initrd/m/config
-          sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+[.]ko' | sed -e 's/[.]ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
+          if ls oracle/m/*.ko > /dev/null 2>&1; then
+            cp oracle/m/*.ko initrd/m/
+            sed -n '/pub const MODULES/,/^];/p' crates/hologram-hv/src/boot.rs | grep -oE '[a-z0-9_]+[.]ko' | sed -e 's/[.]ko$//' -e 's/^crc32c_generic$/crc32c-cryptoapi/' > initrd/m/order
+          else
+            : > initrd/m/order  # a kernel with everything built in (configuration B): nothing to load
+          fi
+          # The machine's first program hands over to a shell on the root instead of the
+          # distribution's own start and login, where the batch says so (configuration B).
+          if [ "$(value boot 2> /dev/null)" = shell ]; then : > initrd/m/shell; fi
           # No module is watched: what is watched is in the kernel from its first instruction.
           echo none > initrd/m/watched
           : > initrd/m/entries
@@ -270,7 +677,7 @@ jobs:
             cp pristine.img disk.img
             budget=60000000000; if [ "$run" = defect ]; then budget=20000000000; fi
             status=0
-            target/release/examples/lockstep --kernel "$kernel" --initrd initrd.cpio --disk disk.img --ram-mib 1024 --cmdline "console=ttyS0 root=/dev/vda rw rdinit=/init nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0 init_on_free=1 systemd.default_device_timeout_sec=600 systemd.default_timeout_start_sec=600" --budget "$budget" $where --script "vv/kernel/builtin/$workload.script" --out "runs/$run" || status=$?
+            target/release/examples/lockstep --data-limit 256 --touch 1024 --kernel "$kernel" --initrd initrd.cpio --disk disk.img --ram-mib 1024 --cmdline "console=ttyS0 root=/dev/vda rw rdinit=/init nokaslr random.trust_cpu=on pci=noacpi nmi_watchdog=0 init_on_free=1 systemd.default_device_timeout_sec=600 systemd.default_timeout_start_sec=600" --budget "$budget" $where --script "vv/kernel/builtin/$workload.script" --out "runs/$run" || status=$?
             echo "$status" > "runs/$run.status"
             { echo "console $(b3sum < "runs/$run.console" | cut -d' ' -f1)"; echo "calls $(b3sum < "runs/$run.calls" | cut -d' ' -f1)"; echo "record $(b3sum < "runs/$run.record" | cut -d' ' -f1)"; } >> "runs/$run.addresses" || true
             grep -a -e 'UNIT-' -e 'Linux version' -e 'PARSED-' "runs/$run.console" | head -12 || true
@@ -318,6 +725,16 @@ jobs:
           fi
           exit "$status"
       # What the machine recorded of the calls it made, as its own small artifact.
+      - name: Disk and memory, as measured here
+        if: always()
+        run: |
+          # What this job used: the folder's disk, and the most memory its processes held at once.
+          df -h . / 2>/dev/null || true
+          du -sh "$GITHUB_WORKSPACE" 2>/dev/null || true
+          for f in /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory/memory.max_usage_in_bytes; do
+            [ -r "$f" ] && echo "peak memory: $(( $(cat "$f") / 1048576 )) MiB ($f)"
+          done
+          free -m 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -1,0 +1,91 @@
+name: Calls diagnose
+
+# Reads the call recordings of one finished built-in run (the track's own CI output) and prints
+# counts only: calls by depth, calls that never returned, and the first calls in order. It finds
+# which call stayed open, so every later call of the batch was counted as nested.
+run-name: "Calls diagnose · ${{ github.ref_name }} · ${{ github.sha }}"
+
+on:
+  push:
+    branches: ["lane/core-b"]
+    paths:
+      - ".github/workflows/calls-diagnose.yml"
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  FROM_RUN: "49007546363"
+
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: calls-core-b
+          path: calls
+          run-id: ${{ env.FROM_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: described-core-b
+          path: described
+          run-id: ${{ env.FROM_RUN }}
+          github-token: ${{ github.token }}
+      - name: One function's differing calls, word by word
+        run: |
+          set -eu
+          python3 - <<'EOF'
+          import glob, json, re, sys
+          sys.path.insert(0, "vv/kernel/lift")
+          import kernel
+          batch = json.load(open(glob.glob("described/**/batch.json", recursive=True)[0]))
+          names, shapes = batch["entries"], batch["shapes"]
+          want = "pid_nr_ns"
+          e = names.index(want)
+          print(want, "shape", shapes[want])
+          def calls(leg):
+              out = []
+              for line in open(glob.glob("calls/**/%s.calls" % leg, recursive=True)[0], errors="replace"):
+                  w = line.rstrip("\n").split(" ")
+                  if len(w) >= 8 and w[6] == "e%d" % e:
+                      out.append(w)
+              return out
+          def call_of(w):
+              regs = [int(r, 16) for r in w[7].split(",")]
+              given = tuple(regs[n] & ((1 << width) - 1) for n, width in shapes[want]["scalars"])
+              return (given, tuple(w[8:]), w[5]), regs
+          def words(hexed, regs):
+              out = []
+              for at in range(0, len(hexed) - 15, 16):
+                  v = int.from_bytes(bytes.fromhex(hexed[at:at + 16]), "little")
+                  tag = next(("=arg%d" % k for k, r in enumerate(regs) if v == r and r), "ADDR" if kernel.is_address(v) else "%x" % v)
+                  out.append(tag)
+              return " ".join(out)
+          o = [call_of(w) for w in calls("original")]
+          m = [call_of(w) for w in calls("model")]
+          said = {}
+          for call, regs in o:
+              q, a = kernel.question_and_answer(call)
+              said.setdefault(q, []).append((a, call, regs))
+          shown = 0
+          for call, regs in m:
+              q, a = kernel.question_and_answer(call)
+              if q in said and a not in [x[0] for x in said[q]]:
+                  def show(label, call, regs):
+                      print(label, "returned", call[2], "| windows:")
+                      for k, win in enumerate(call[1]):
+                          before, after = win.split(">")[0], win.split(">")[-1]
+                          print("   window", k, "before:", words(before, regs))
+                          print("   window", k, "after: ", words(after, regs))
+                  show("model", call, regs)
+                  for a2, c2, r2 in said[q][:3]:
+                      show("original", c2, r2)
+                  shown += 1
+                  if shown == 2:
+                      break
+          EOF

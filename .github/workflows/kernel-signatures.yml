@@ -1,0 +1,294 @@
+name: Kernel signatures
+
+# A trial: UORC's `signatures` (C source read through clang's AST) over configuration B's built
+# tree. It measures time per translation unit and how many units and functions it reads. What it
+# reads is a machine extraction from the kernel: it stays in this job. Counts, seconds and the
+# names of refused files leave it; no table, no artifact.
+run-name: "Kernel signatures · ${{ github.ref_name }} · ${{ github.sha }}"
+
+on:
+  push:
+    branches: ["lane/core-b"]
+    paths:
+      - ".github/workflows/kernel-signatures.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-signatures-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEBIAN_SNAPSHOT: 20261201T000000Z
+  LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
+  CONFIGURATION_COMMIT: f68f0578c718219e5c9c0343522971813859368a
+  UORC_COMMIT: 3fc9f7e317d7f83e9bd925e49e83295c34c6efec
+  LIFTER_COMMIT: f6470306c0b00c135a251489877db65bc2243072
+  LEXLEAN_REPOSITORY: UOR-Foundation/LexLean
+  LEXLEAN_TAG: v0.4.6
+  LEXLEAN_BINARIES: lexlean-0.4.6-binaries.tar.gz
+  LEXLEAN_BINARIES_SHA256: 1d95d6c135ff3a992e036cb4fa9919bd556113c52f3c9e2fb1014fa6f1d18c16
+  LEXLEAN_BIN_SHA256: f3792df5f7c302742c4ee5ebb4104d40316afca645eb66da5a14859b9360c862
+
+jobs:
+  trial:
+    name: Signatures from source, timed
+    runs-on: ubuntu-24.04
+    container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
+    timeout-minutes: 300
+    steps:
+      - name: Debian's archive at one instant, and the toolchain
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd tar curl libc6-dev
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/checkout@v6
+        with:
+          repository: UOR-Foundation/UORC
+          ref: ${{ env.UORC_COMMIT }}
+          path: uorc
+      - id: key
+        run: echo "key=kernel-b-tree-$LINUX_COMMIT-$CONFIGURATION_COMMIT-$DEBIAN_SNAPSHOT-boot-${{ hashFiles('repo/vv/kernel/lift/tree.sh') }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        with:
+          path: built
+          key: ${{ steps.key.outputs.key }}
+          fail-on-cache-miss: true
+      - name: The built tree with its source by commit
+        run: |
+          set -eu
+          test "$(git -C uorc rev-parse HEAD)" = "$UORC_COMMIT"
+          mv built linux
+          git config --global --add safe.directory "$PWD/linux"
+          sh repo/vv/kernel/lift/tree.sh join linux
+          find linux -name '.*.o.cmd' | LC_ALL=C sort > all.cmds
+          # A unit of C: its saved command compiles a .c file.
+          : > c.cmds
+          while read -r f; do
+            if head -1 "$f" | grep -q -E ' -c -o [^ ]+ [^ ]+\.c( |$)'; then echo "$PWD/$f" >> c.cmds; fi
+          done < all.cmds
+          echo "saved commands: $(wc -l < all.cmds); of C units: $(wc -l < c.cmds)"
+      - name: Time per unit, on a sample, in both modes
+        if: false  # measured in run 48889524386; this run is the register alone
+        run: |
+          set -eu
+          export PYTHONPATH="$PWD/uorc/src"
+          total=$(wc -l < c.cmds)
+          [ "$total" -gt 0 ] || { echo "no C unit found: the pattern for saved commands is wrong"; exit 1; }
+          step=$(( total / 24 + 1 ))
+          awk -v s="$step" 'NR % s == 1' c.cmds > sample.cmds
+          echo "sample: $(wc -l < sample.cmds) units of $total"
+          # clang 19 has no declared mode: the sample is timed with and without layouts, in the
+          # full mode. (At 05f58e20 the layout reader stopped on unnamed bit-fields; 524677d reads them.)
+          for mode in layouts plain; do
+            flag=""; [ "$mode" = layouts ] && flag="--layouts"
+            ok=0; bad=0; late=0; fn=0; bytes=0; start=$(date +%s); worst=0
+            while read -r cmd; do
+              t0=$(date +%s)
+              code=0
+              timeout 600 python3 -m uorc signatures --cmd "$cmd" --root "$PWD/linux" $flag > one.jsonl 2> one.err || code=$?
+              t=$(( $(date +%s) - t0 )); [ "$t" -gt "$worst" ] && worst=$t
+              if [ "$code" = 0 ]; then
+                ok=$((ok+1)); fn=$(( fn + $(grep -c '"row": *"function"' one.jsonl || true) )); bytes=$(( bytes + $(wc -c < one.jsonl) ))
+              elif [ "$code" = 124 ]; then late=$((late+1))
+              else bad=$((bad+1)); { head -c 400 one.err | head -1; grep -E '^ *File .*uorc' one.err | tail -1 | sed -E 's/^.*[\/]([A-Za-z_]+\.py)", (line [0-9]+), in (.*)$/at \1 \2 \3/'; tail -n 1 one.err | cut -c1-160; } | tr '\n' '|' | sed -E "s/'[^']*'/Q/g; s#[^ ]*/[^ ]*#P#g; s/[0-9]{5,}/N/g" | cut -c1-260 >> "why.$mode"; echo >> "why.$mode"; fi
+            done < sample.cmds
+            echo "$mode: $ok read, $bad refused, $late past 600 s; $fn function rows, $bytes bytes; $(( $(date +%s) - start )) s in all, slowest unit $worst s"
+            # Why, by kind: quoted words, paths and numbers are taken out of the compiler's first line.
+            if [ -s "why.$mode" ]; then grep -v '^$' "why.$mode" | sort | uniq -c | sort -rn | head -8 | sed "s/^/$mode refused: /"; fi
+          done
+          rm -f one.jsonl one.err
+      - name: Every unit, with layouts, four at once
+        if: false  # measured in run 48889524386; this run is the register alone
+        run: |
+          set -eu
+          export PYTHONPATH="$PWD/uorc/src"
+          mkdir -p out parts
+          split -n l/4 -d c.cmds parts/p
+          start=$(date +%s)
+          for p in parts/p*; do
+            ( timeout 5700 python3 -m uorc signatures --cmds "$p" --root "$PWD/linux" --layouts --out "out/$(basename "$p")" > /dev/null 2> "$p.err" || true ) &
+          done
+          wait
+          echo "every unit: $(( $(date +%s) - start )) s"
+          python3 - <<'EOF'
+          import glob, json, os, re
+          causes = {}
+          units = refused = functions = structs = 0
+          names = set()
+          refused_files = []
+          keys = set()
+          for summary in glob.glob("out/*/summary.jsonl"):
+              for line in open(summary, encoding="utf-8"):
+                  row = json.loads(line)
+                  keys.update(row)
+                  units += 1
+                  if not row.get("ok"):
+                      refused += 1
+                      refused_files.append(str(row.get("cmd") or "?").split("/linux/", 1)[-1])
+                      why = re.sub(r"\d+", "N", re.sub(r"[^ ]*/[^ ]*", "P", re.sub(r"'[^']*'", "Q", str(row.get("error") or ""))))[:110]
+                      causes[why] = causes.get(why, 0) + 1
+          for path in glob.glob("out/*/**/*.sig.jsonl", recursive=True):
+              for line in open(path, encoding="utf-8"):
+                  row = json.loads(line)
+                  if row.get("row") == "function" and row.get("in_main_file"):
+                      functions += 1
+                      names.add((row.get("name"), row.get("file")))
+                  elif row.get("row") == "struct":
+                      structs += 1
+          print("summary keys: " + " ".join(sorted(keys)))
+          print("tables written: %d (a part stopped by its time limit writes no summary)" % len(glob.glob("out/*/**/*.sig.jsonl", recursive=True)))
+          print("units in the summaries: %d; refused: %d" % (units, refused))
+          print("function rows in main files: %d; distinct by name and file: %d; struct rows: %d" % (functions, len(names), structs))
+          for why, count in sorted(causes.items(), key=lambda kv: -kv[1])[:12]:
+              print("refused by kind: %d: %s" % (count, why))
+          for name in sorted(refused_files)[:12]:
+              print("refused: " + name)
+          print("table size here: %d MiB (it stays in this job)" % (sum(os.path.getsize(p) for p in glob.glob("out/*/**/*.sig.jsonl", recursive=True)) // 1048576))
+          EOF
+      - name: The register over every unit, four at once
+        run: |
+          set -eu
+          export PYTHONPATH="$PWD/uorc/src"
+          mkdir -p reg parts
+          ls parts/p?? > /dev/null 2>&1 || split -n l/4 -d c.cmds parts/p
+          start=$(date +%s)
+          for p in parts/p??; do
+            ( timeout 6000 python3 -m uorc register --cmds "$p" --root "$PWD/linux" --out "reg/$(basename "$p")" > /dev/null 2> "$p.reg.err" || true ) &
+          done
+          wait
+          echo "register, every unit: $(( $(date +%s) - start )) s"
+          python3 -m uorc queue reg/p* > queue.jsonl 2> queue.err || { echo "queue: exit $?"; head -1 queue.err | cut -c1-200; }
+          python3 - <<'EOF'
+          import glob, json, re
+          # Only counts leave the job. A translator cause may carry a type's name: its detail is dropped.
+          units = refused = 0
+          errors = {}
+          for summary in glob.glob("reg/*/summary.jsonl"):
+              for line in open(summary, encoding="utf-8"):
+                  row = json.loads(line)
+                  units += 1
+                  if not row.get("ok"):
+                      refused += 1
+                      why = re.sub(r"\d{5,}", "N", re.sub(r"[^ ]*/[^ ]*", "P", re.sub(r"'[^']*'", "Q", str(row.get("error") or ""))))[:140]
+                      errors[why] = errors.get(why, 0) + 1
+          print("register units: %d; refused: %d" % (units, refused))
+          for why, count in sorted(errors.items(), key=lambda kv: -kv[1])[:10]:
+              print("register refused by kind: %d: %s" % (count, why))
+          causes = {}
+          for line in open("queue.jsonl", encoding="utf-8"):
+              line = line.strip()
+              if not line:
+                  continue
+              row = json.loads(line)
+              kind = row.get("row")
+              if kind in ("total", "family"):
+                  print("queue " + json.dumps({k: v for k, v in row.items() if isinstance(v, (int, float)) or k in ("row", "family", "verdict")}, sort_keys=True))
+              elif kind == "modelled_stop":
+                  word = re.sub(r"[^a-z ,:-]", "", str(row.get("cause") or row.get("stop") or "").lower())[:60]
+                  print("queue modelled_stop: %s: %s" % (word, json.dumps({k: v for k, v in row.items() if isinstance(v, (int, float))}, sort_keys=True)))
+              elif kind == "cause":
+                  name = str(row.get("cause") or "")
+                  if name.startswith("translator:"):
+                      name = "translator: (detail dropped)"
+                  name = name[:80]
+                  have = causes.setdefault(name, {"functions": 0, "alone": 0})
+                  have["functions"] += int(row.get("functions") or 0)
+                  have["alone"] += int(row.get("alone") or 0)
+          for name, have in sorted(causes.items(), key=lambda kv: (-kv[1]["alone"], -kv[1]["functions"]))[:60]:
+              print("queue cause: alone %d, functions %d: %s" % (have["alone"], have["functions"], name))
+          print("queue causes in all: %d" % len(causes))
+          EOF
+      - name: Nothing of the table is kept
+        if: always()
+        run: rm -rf out reg queue.jsonl queue.err parts linux built one.jsonl one.err
+
+  acceptance:
+    name: The memory emitter's own test text, held to LexLean
+    runs-on: ubuntu-24.04
+    container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
+    timeout-minutes: 30
+    steps:
+      - name: Debian's archive at one instant, and the toolchain
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang git ca-certificates python3 tar curl libc6-dev gh
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.LIFTER_COMMIT }}
+          path: lifter
+      - uses: actions/checkout@v6
+        with:
+          repository: UOR-Foundation/UORC
+          ref: ${{ env.UORC_COMMIT }}
+          path: uorc
+      - name: LexLean, pinned
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p /tmp/lexlean && cd /tmp/lexlean
+          gh release download --clobber "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          mkdir x && tar -xzf "$LEXLEAN_BINARIES" -C x
+          bin=$(find x -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          install -m 755 "$bin" /usr/local/bin/lexlean
+      - name: Emit, wrap in the prelude, check
+        run: |
+          set -eu
+          test "$(git -C uorc rev-parse HEAD)" = "$UORC_COMMIT"
+          test "$(git -C lifter rev-parse HEAD)" = "$LIFTER_COMMIT"
+          here=$PWD
+          ( cd uorc && PYTHONPATH=src python3 -m uorc modelled tests/c/memory.c > "$here/emitted.lex" 2> "$here/emitted.err" ) || echo "modelled: exit $?"
+          echo "emitted: $(grep -c '^definition{' emitted.lex || true) definitions, $(wc -c < emitted.lex) bytes; stderr lines: $(wc -l < emitted.err)"
+          head -5 emitted.err | cut -c1-200
+          cp -r lifter/vv/kernel/modelled-lift/project p
+          rm -rf p/.lexlean p/.lake; mkdir -p p/src
+          python3 lifter/vv/kernel/modelled-lift/module.py p/src/Lifted.lex.tex emitted.lex
+          cd p
+          code=0; lexlean check > ../check.out 2>&1 || code=$?
+          echo "lexlean check: exit $code"
+          # The text is the emitter's own test C, nothing of the kernel: the checker's words may be shown.
+          head -c 3000 ../check.out
+          if [ "$code" != 0 ]; then
+            # each definition on its own, to say which forms are refused
+            cd "$here"
+            python3 - <<'EOF'
+          import os, re, shutil, subprocess, sys
+          text = open("emitted.lex", encoding="utf-8").read()
+          parts = [m.group(0) for m in re.finditer(r"(?ms)^definition\{.*?^\}\n", text)]
+          print("definitions tried one at a time: %d" % len(parts))
+          for part in parts:
+              name = re.search(r"name: (\S+?),", part).group(1)
+              shutil.rmtree("one", ignore_errors=True)
+              shutil.copytree("lifter/vv/kernel/modelled-lift/project", "one", ignore=shutil.ignore_patterns(".lexlean", ".lake", "Lifted.lex.tex"))
+              os.makedirs("one/src", exist_ok=True)
+              open("part.lex", "w", encoding="utf-8").write(part)
+              subprocess.run([sys.executable, "lifter/vv/kernel/modelled-lift/module.py", "one/src/Lifted.lex.tex", "part.lex"], check=True)
+              said = subprocess.run(["lexlean", "check"], cwd="one", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+              first = next((line for line in said.stdout.splitlines() if "error" in line.lower() or "LL" in line), "")
+              print("%s: exit %d %s" % (name, said.returncode, first[:300]))
+              if said.returncode != 0:
+                  at = re.search(r"Lifted\.lex\.tex:(\d+):(\d+)", said.stdout)
+                  if at:
+                      line = open("one/src/Lifted.lex.tex", encoding="utf-8").read().splitlines()[int(at.group(1)) - 1]
+                      column = int(at.group(2))
+                      print("   at: " + line[max(0, column - 60):column + 160])
+          EOF
+            exit 0
+          fi
+          code=0; lexlean lean-modules > ../lean-modules.json 2> ../lean-modules.err || code=$?
+          echo "lexlean lean-modules: exit $code, $(wc -c < ../lean-modules.json) bytes"; head -3 ../lean-modules.err | cut -c1-300
