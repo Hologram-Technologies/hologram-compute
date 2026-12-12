@@ -53,7 +53,9 @@ jobs:
                   out.append("ADDR" if word >> 47 == 0x1ffff else hexed[at:at + 16])
               return "".join(out) + hexed[len(hexed) - len(hexed) % 16:]
           def cut(text, width):
-              if not width or text in ("-", "") or text.startswith("trap"):
+              if not width:
+                  return None  # a function that returns nothing: the register holds what was left there
+              if text in ("-", "") or text.startswith("trap"):
                   return text
               value = int(text, 16) & ((1 << width) - 1)
               return "ADDR" if width == 64 and value >> 47 == 0x1ffff else value
