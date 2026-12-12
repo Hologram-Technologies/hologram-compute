@@ -48,7 +48,7 @@ jobs:
                   w = line.rstrip("\n").split(" ")
                   if not w or w[-1] != "d0":
                       continue
-                  at = next(i for i, x in enumerate(w) if re.fullmatch(r"e\d+", x))
+                  at = next(i for i, x in enumerate(w) if i > 5 and re.fullmatch(r"e\d+", x))
                   windows = w[at + 2:-1]
                   asked = (w[at + 1], w[4], tuple(x.split(">")[0] for x in windows))
                   answer = (w[5], tuple(x.split(">")[-1] for x in windows))
