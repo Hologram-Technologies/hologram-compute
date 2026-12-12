@@ -22,7 +22,7 @@
 
 use super::{BlkRecord, Cpu, RAX, RCX, RDI, RDX, RSI, RSP};
 use alloc::boxed::Box;
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -57,6 +57,21 @@ pub struct UnitCall {
     /// How many calls of the probe's entry points were open when this one was entered: 0
     /// for a call from outside them, more for a call one of them made.
     pub depth: usize,
+    /// Where touching is asked for: each byte the call read before it wrote it, with what it
+    /// held then, outside the call's own stack frame, in address order.
+    pub touched_read: Vec<(u64, u8)>,
+    /// Each byte the call wrote, outside its own stack frame, with what it held at return.
+    pub touched_written: Vec<(u64, u8)>,
+    /// More bytes were touched than the probe keeps: the two lists are not the whole.
+    pub touched_over: bool,
+}
+
+/// The bytes one open call has touched: what each held when first touched, whether it was
+/// read before being written, and whether it was written.
+#[derive(Default)]
+struct Touch {
+    bytes: BTreeMap<u64, (u8, bool, bool)>,
+    over: bool,
 }
 
 /// Memory to record with each call of one entry point: which entry (counted from 0), which
@@ -100,6 +115,10 @@ pub(super) struct UnitProbe {
     call_steps: u64,
     record: Option<UnitRecord>,
     watches: Vec<UnitWatch>,
+    /// Bytes each call may keep of what it touched; 0 asks for none.
+    touch_limit: usize,
+    /// For each open call (as `open`): what it has touched so far.
+    touching: Vec<Touch>,
 }
 
 impl Cpu {
@@ -121,7 +140,76 @@ impl Cpu {
             watches: Vec::new(),
             covered: BTreeSet::new(),
             steps: 0,
+            touch_limit: 0,
+            touching: Vec::new(),
         }));
+    }
+
+    /// Ask the probe to keep, with each call, the bytes it read and wrote outside its own stack
+    /// frame, up to `limit` bytes a call. Call after [`Cpu::probe_unit`].
+    pub fn probe_touch(&mut self, limit: usize) {
+        if let Some(p) = self.probe.as_mut() {
+            p.touch_limit = limit;
+        }
+    }
+
+    /// Whether a load or store now is one an open call keeps.
+    pub(super) fn probe_touching(&self) -> bool {
+        self.probe.as_ref().is_some_and(|p| p.touch_limit > 0 && !p.open.is_empty())
+    }
+
+    /// A load the running code made: `size` bytes at `at` that read `value`.
+    pub(super) fn probe_note_read(&mut self, at: u64, size: u8, value: u64) {
+        let Some(mut p) = self.probe.take() else {
+            return;
+        };
+        let limit = p.touch_limit;
+        for (open, touch) in p.open.iter().zip(p.touching.iter_mut()) {
+            let rsp = open.2;
+            for i in 0..u64::from(size) {
+                let a = at.wrapping_add(i);
+                if a < rsp.wrapping_add(8) && a >= rsp.wrapping_sub(0x4000) {
+                    continue;
+                }
+                if touch.bytes.contains_key(&a) {
+                    continue;
+                }
+                if touch.bytes.len() >= limit {
+                    touch.over = true;
+                    continue;
+                }
+                touch.bytes.insert(a, ((value >> (8 * i)) as u8, true, false));
+            }
+        }
+        self.probe = Some(p);
+    }
+
+    /// A store the running code is about to make: `size` bytes at `at`.
+    pub(super) fn probe_note_write(&mut self, at: u64, size: u8) {
+        let Some(mut p) = self.probe.take() else {
+            return;
+        };
+        let before = self.probe_read(at, size as usize).unwrap_or_else(|| alloc::vec![0u8; size as usize]);
+        let limit = p.touch_limit;
+        for (open, touch) in p.open.iter().zip(p.touching.iter_mut()) {
+            let rsp = open.2;
+            for i in 0..u64::from(size) {
+                let a = at.wrapping_add(i);
+                if a < rsp.wrapping_add(8) && a >= rsp.wrapping_sub(0x4000) {
+                    continue;
+                }
+                if let Some(seen) = touch.bytes.get_mut(&a) {
+                    seen.2 = true;
+                    continue;
+                }
+                if touch.bytes.len() >= limit {
+                    touch.over = true;
+                    continue;
+                }
+                touch.bytes.insert(a, (before[i as usize], false, true));
+            }
+        }
+        self.probe = Some(p);
     }
 
     /// Ask the probe to record a structure with each call (see [`UnitRecord`]).
@@ -250,6 +338,22 @@ impl Cpu {
                     let (address, size) = (p.calls[call].watched[at].0, p.calls[call].watched[at].1.len());
                     p.calls[call].watched[at].2 = self.probe_read(address, size).unwrap_or_default();
                 }
+                if let Some(touch) = p.touching.pop() {
+                    let mut read = Vec::new();
+                    let mut written = Vec::new();
+                    for (&a, &(before, first_read, wrote)) in &touch.bytes {
+                        if first_read {
+                            read.push((a, before));
+                        }
+                        if wrote {
+                            let now = self.probe_read(a, 1).map_or(0, |b| b[0]);
+                            written.push((a, now));
+                        }
+                    }
+                    p.calls[call].touched_read = read;
+                    p.calls[call].touched_written = written;
+                    p.calls[call].touched_over = touch.over;
+                }
                 p.open.pop();
             }
         }
@@ -300,6 +404,7 @@ impl Cpu {
                 }
                 let depth = p.open.len();
                 p.open.push((p.calls.len(), ret, rsp));
+                p.touching.push(Touch::default());
                 p.calls.push(UnitCall {
                     entry: rip,
                     args: [self.r[RDI], self.r[RSI], self.r[RDX]],
@@ -313,6 +418,9 @@ impl Cpu {
                     registers,
                     watched,
                     depth,
+                    touched_read: Vec::new(),
+                    touched_written: Vec::new(),
+                    touched_over: false,
                 });
             }
         }

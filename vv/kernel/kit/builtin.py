@@ -807,7 +807,7 @@ def split_calls(runs, top):
         if not name.endswith(".calls"):
             shutil.copy(source, os.path.join(top, name))
             continue
-        kept, inner = [], 0
+        kept, touched, inner = [], [], 0
         with open(source, encoding="utf-8", errors="replace") as handle:
             for line in handle:
                 line = line.rstrip("\r\n")
@@ -819,9 +819,17 @@ def split_calls(runs, top):
                         inner += 1
                         continue
                     line = line[:found.start()]
+                # What the call touched, where recorded, goes to a file of its own, line for line.
+                found = re.search(r" t:(\S*)$", line)
+                if found:
+                    touched.append(found.group(1) + NL)
+                    line = line[:found.start()]
                 kept.append(line + NL)
         with open(os.path.join(top, name), "w", encoding="utf-8", newline=NL) as handle:
             handle.writelines(kept)
+        if touched:
+            with open(os.path.join(top, name[:-len(".calls")] + ".touched"), "w", encoding="utf-8", newline=NL) as handle:
+                handle.writelines(touched)
         nested[name[:-len(".calls")]] = inner
     return nested
 
@@ -2253,7 +2261,7 @@ def verdict(work, runs):
         with open(os.path.join(work, "rows", "row-" + symbol + ".json"), encoding="utf-8") as handle:
             row = json.load(handle)
         said = re.match(r"(\d+) calls agree", row.get("lockstep", ""))
-        if said and row.get("unwatched_pointers"):
+        if said and row.get("unwatched_pointers") and row.get("compared_on") != "touched":
             # Its pointer arguments' memory was not watched: only what it returned was compared.
             returns_only.append(symbol)
             compared_returns += int(said.group(1))

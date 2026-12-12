@@ -377,6 +377,140 @@ def matched(ours, theirs):
 
 
 
+def touched_of(path, entries):
+    """What each recorded call touched, by entry, in the order calls_of reads them: (the six
+    argument registers, the harness's touched word). None where the run kept none."""
+    along = path[:-len(".calls")] + ".touched"
+    if not (os.path.isfile(path) and os.path.isfile(along)):
+        return None
+    found = {symbol: [] for symbol in entries}
+    with open(path, encoding="utf-8", errors="replace") as calls, open(along, encoding="utf-8", errors="replace") as touched:
+        for line, word in zip(calls, touched):
+            words = line.rstrip(NL).rstrip(chr(13)).split(" ")
+            if len(words) < 8 or not re.fullmatch(r"e[0-9]+", words[6]) or int(words[6][1:]) >= len(entries):
+                continue
+            try:
+                registers = [int(r, 16) for r in words[7].split(",")]
+            except ValueError:
+                continue
+            if len(registers) == 6:
+                found[entries[int(words[6][1:])]].append((registers, word.rstrip(NL).rstrip(chr(13))))
+    return found
+
+
+def touch_view(registers, word):
+    """A call's touched memory, placed by the pointer argument it lies behind (argument k and
+    offset, the nearest below within 64 KiB), never by its address: the two kernels place their
+    objects apart. A stored kernel address is likewise named by the argument it points behind,
+    or is an address. Returns (bytes read before written, bytes written at return, whether it
+    read memory behind no argument, whether it touched more than was kept)."""
+    bases = [(k, r) for k, r in enumerate(registers) if is_address(r)]
+
+    def behind(address):
+        best = None
+        for k, base in bases:
+            if base <= address < base + 0x10000 and (best is None or address - base < best[1]):
+                best = (k, address - base)
+        return best
+    read, written, over = {}, {}, False
+    for run in word.split(",") if word else []:
+        if run == "over":
+            over = True
+            continue
+        at, _, hexed = run[1:].partition("=")
+        start = int(at, 16)
+        into = read if run[0] == "r" else written
+        for i in range(len(hexed) // 2):
+            into[start + i] = int(hexed[2 * i:2 * i + 2], 16)
+
+    def placed(memory):
+        out, far, done = {}, False, set()
+        for address in sorted(memory):
+            if address in done:
+                continue
+            where = behind(address)
+            if address % 8 == 0 and all(address + i in memory for i in range(8)):
+                value = int.from_bytes(bytes(memory[address + i] for i in range(8)), "little")
+                if is_address(value):
+                    done.update(address + i for i in range(8))
+                    if where is None:
+                        far = True
+                    else:
+                        out[where] = ("pointer", behind(value) or "address")
+                    continue
+            if where is None:
+                far = True
+            else:
+                out[where] = memory[address]
+        return out, far
+    read_placed, far = placed(read)
+    written_placed, _ = placed(written)
+    return read_placed, written_placed, far, over
+
+
+def matched_touched(ours, ours_touched, theirs, theirs_touched):
+    """The other run's calls beside the original's, each by what it was asked: its number
+    arguments and every byte it read behind its pointer arguments. Where the two read different
+    bytes, they are asked the same when they agree on every byte both read and one read all the
+    other did. The answer: the value returned and every byte written (or, where one run did not
+    write a byte, what it read there). Returns (calls asked the same, of those answered
+    differently, of the differing ones where a run read memory behind no argument, so that
+    nothing is shown, the first differing call's index)."""
+    def view(call, touched):
+        registers, word = touched
+        read, written, far, over = touch_view(registers, word)
+        given, _, returned = call
+        asked = tuple("ADDR" if is_address(v) else v for v in given)
+        back = returned
+        if returned not in ("-", "") and not returned.startswith("trap"):
+            try:
+                value = int(returned, 16)
+                if is_address(value):
+                    back = ("pointer", next(((k, value - r) for k, r in enumerate(registers)
+                                             if is_address(r) and r <= value < r + 0x10000), "address"))
+            except ValueError:
+                pass
+        return asked, read, written, back, far or over
+    originals, by_asked = {}, {}
+    for call, touched in zip(ours, ours_touched):
+        asked, read, written, back, unsure = view(call, touched)
+        originals.setdefault((asked, frozenset(read.items())), []).append((read, written, back, unsure))
+        listed = by_asked.setdefault(asked, [])
+        if len(listed) < 400:
+            listed.append((read, written, back, unsure))
+
+    def alike(a, b):
+        shared = a.keys() & b.keys()
+        return all(a[k] == b[k] for k in shared) and (shared == a.keys() or shared == b.keys())
+
+    def same_answer(x, y):
+        if x[2] != y[2]:
+            return False
+        for key in x[1].keys() | y[1].keys():
+            left, right = x[1].get(key, x[0].get(key)), y[1].get(key, y[0].get(key))
+            if left is not None and right is not None and left != right:
+                return False
+        return True
+    shared = differ = unsure = 0
+    first = None
+    for at, (call, touched) in enumerate(zip(theirs, theirs_touched)):
+        asked, read, written, back, doubt = view(call, touched)
+        candidates = originals.get((asked, frozenset(read.items())))
+        if not candidates:
+            candidates = [c for c in by_asked.get(asked, []) if alike(c[0], read)]
+        if not candidates:
+            continue
+        shared += 1
+        if any(same_answer((read, written, back), c[:3]) for c in candidates):
+            continue
+        if doubt or any(c[3] for c in candidates):
+            unsure += 1
+            continue
+        differ += 1
+        first = at if first is None else first
+    return shared, differ, unsure, first
+
+
 def lockstep(work, runs, judge=True):
     with open(os.path.join(work, "batch.json"), encoding="utf-8") as handle:
         b = json.load(handle)
@@ -412,6 +546,10 @@ def lockstep(work, runs, judge=True):
     original, original_recorded, original_unread = calls_of(os.path.join(runs, "original.calls"), shapes, entries)
     model, model_recorded, model_unread = calls_of(os.path.join(runs, "model.calls"), shapes, entries)
     defect, _, _ = calls_of(os.path.join(runs, "defect.calls"), shapes, entries)
+    # What each call touched, where the harness kept it: then every function is compared on the
+    # memory it read and wrote, not only on what it returned.
+    touched = {leg: touched_of(os.path.join(runs, leg + ".calls"), entries) for leg in ("original", "model", "defect")}
+    touching = touched["original"] is not None and touched["model"] is not None
     # Every recorded call must be read, on both sides, or nothing here is called agreement.
     whole = original is not None and model is not None and original_unread == 0 and model_unread == 0
     counts = ("recorded %d and read %d in the original's run, recorded %d and read %d in the model's"
@@ -433,6 +571,22 @@ def lockstep(work, runs, judge=True):
         elif not whole:
             row["lockstep"] = "NOT DECIDED: compared %d of %d recorded calls (%d of %d in the model's run)" % (
                 original_recorded - original_unread, original_recorded, model_recorded - model_unread, model_recorded)
+        elif touching:
+            shared, differ, unsure, first = matched_touched(ours, touched["original"][symbol], theirs, touched["model"][symbol])
+            as_run = "in order: %d of the original's calls, %d of the model's" % (len(ours), len(theirs))
+            row["compared_on"] = "touched"
+            if differ:
+                row["lockstep"] = ("DIFFERS: %d of %d calls asked the same in both runs answered differently, in what they "
+                                   "returned or wrote, first at the model's call %d (%s)" % (differ, shared, first, as_run))
+            elif shared > unsure:
+                row["lockstep"] = ("%d calls agree, in what they returned and wrote, with an original call asked the same "
+                                   "(by its numbers and every byte it read)%s (%s)" % (
+                                       shared - unsure, "; %d more differ where a run read memory behind no argument, "
+                                       "so nothing is shown of them" % unsure if unsure else "", as_run))
+                row["calls_recorded"], row["calls_compared"] = original_recorded, original_recorded - original_unread
+            else:
+                row["lockstep"] = "NOT DECIDED: no call was asked the same in both runs (%s%s)" % (
+                    as_run, "; %d asked the same read memory behind no argument" % unsure if unsure else "")
         elif ours == theirs:
             row["lockstep"] = "%d calls agree (%d distinct)" % (len(ours), len(set(ours)))
             row["calls_recorded"], row["calls_compared"] = original_recorded, original_recorded - original_unread
@@ -455,6 +609,14 @@ def lockstep(work, runs, judge=True):
                 row["defect_in_kernel"] = "no run"
             elif not ours:
                 row["defect_in_kernel"] = "NOT caught: the original was never called"
+            elif touching and touched["defect"] is not None:
+                shared, differ, unsure, _ = matched_touched(ours, touched["original"][symbol], defect[symbol], touched["defect"][symbol])
+                if differ:
+                    row["defect_in_kernel"] = "caught: %d of %d calls asked the same as the original's answered differently" % (differ, shared)
+                elif not finished["defect"]:
+                    row["defect_in_kernel"] = "caught: the exercise did not finish"
+                else:
+                    row["defect_in_kernel"] = "NOT caught: %d calls asked the same as the original's, none answered differently" % shared
             else:
                 shared, differ, _ = matched(ours, defect[symbol])
                 if differ:

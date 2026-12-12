@@ -2118,6 +2118,14 @@ impl Cpu {
 
     // ── Memory ───────────────────────────────────────────────────────────────
     fn rd(&mut self, addr: u64, size: u8) -> u64 {
+        let value = self.rd_raw(addr, size);
+        if self.probe_touching() {
+            self.probe_note_read(addr, size, value);
+        }
+        value
+    }
+
+    fn rd_raw(&mut self, addr: u64, size: u8) -> u64 {
         let user = self.cpl == 3;
         let pa = self.translate_acc(addr, false, user);
         if (VIRTIO_BLK_BASE..DEVICES_END).contains(&pa) {
@@ -2177,6 +2185,13 @@ impl Cpu {
     }
 
     fn wr(&mut self, addr: u64, size: u8, val: u64) {
+        if self.probe_touching() {
+            self.probe_note_write(addr, size);
+        }
+        self.wr_raw(addr, size, val);
+    }
+
+    fn wr_raw(&mut self, addr: u64, size: u8, val: u64) {
         let user = self.cpl == 3;
         let pa = self.translate_acc(addr, true, user);
         if (VIRTIO_BLK_BASE..DEVICES_END).contains(&pa) {

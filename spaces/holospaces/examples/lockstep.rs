@@ -44,6 +44,8 @@ struct Args {
     entries: Vec<u64>,
     own: Vec<std::ops::Range<u64>>,
     data_limit: usize,
+    /// Bytes a call may keep of what it read and wrote; 0 keeps none.
+    touch: usize,
     record: Option<UnitRecord>,
     watches: Vec<UnitWatch>,
     slice: u64,
@@ -69,6 +71,7 @@ fn args() -> Args {
         entries: Vec::new(),
         own: Vec::new(),
         data_limit: 1 << 16,
+        touch: 0,
         record: None,
         watches: Vec::new(),
         slice: 2_000_000,
@@ -94,6 +97,7 @@ fn args() -> Args {
             "--entry" => a.entries.push(hex(&value())),
             // How many bytes at the second argument each call records (64 KiB unless said).
             "--data-limit" => a.data_limit = value().parse().expect("--data-limit is a number"),
+            "--touch" => a.touch = value().parse().expect("--touch is a number"),
             // LO:HI, again for each: the clocks stand still only inside these, not the whole unit.
             "--own" => {
                 let v = value();
@@ -160,6 +164,7 @@ fn main() {
     cpu.trace_block_requests();
     if let Some((lo, hi)) = a.unit {
         cpu.probe_unit(lo..hi, &a.entries, a.data_limit);
+        cpu.probe_touch(a.touch);
         if !a.own.is_empty() {
             cpu.probe_own(a.own.clone());
         }
@@ -276,6 +281,7 @@ fn main() {
                 };
                 eprintln!("lockstep: probing {lo:#x}..{hi:#x}, entries {entries:x?}");
                 cpu.probe_unit(lo..hi, &entries, a.data_limit);
+                cpu.probe_touch(a.touch);
                 if let Some(record) = a.record {
                     cpu.probe_record(record);
                 }
@@ -355,6 +361,32 @@ fn main() {
             let _ = write!(calls, " e{} {}", c.index, registers.join(","));
             for (_, before, after) in &c.watched {
                 let _ = write!(calls, " {}>{}", hexed(before), hexed(after));
+            }
+            if a.touch > 0 {
+                // What the call touched: runs of bytes it read (with what they held) and wrote
+                // (with what they hold at return), `over` where it touched more than is kept.
+                let runs = |bytes: &[(u64, u8)], tag: char| {
+                    let mut out: Vec<String> = Vec::new();
+                    let mut at = 0usize;
+                    while at < bytes.len() {
+                        let start = bytes[at].0;
+                        let mut hex = String::new();
+                        let mut next = start;
+                        while at < bytes.len() && bytes[at].0 == next {
+                            hex.push_str(&format!("{:02x}", bytes[at].1));
+                            next = next.wrapping_add(1);
+                            at += 1;
+                        }
+                        out.push(format!("{tag}{start:x}={hex}"));
+                    }
+                    out
+                };
+                let mut words = runs(&c.touched_read, 'r');
+                words.extend(runs(&c.touched_written, 'w'));
+                if c.touched_over {
+                    words.push("over".to_string());
+                }
+                let _ = write!(calls, " t:{}", words.join(","));
             }
             // How deep: d0 for a call from outside the entries, more for one an entry made.
             let _ = write!(calls, " d{}", c.depth);
