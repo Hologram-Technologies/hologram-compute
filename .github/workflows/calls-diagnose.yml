@@ -55,6 +55,9 @@ jobs:
                   calls[int(w[at][1:])].append((asked, answer))
               return calls
           original, model = read("original"), read("model")
+          print("names %d (from %s); largest index: original %d, model %d" % (len(names), glob.glob("described/**/batch.json", recursive=True), max(original), max(model)))
+          def name(e):
+              return names[e] if e < len(names) else "e%d" % e
           kinds = collections.Counter()
           wrong, examples = [], {}
           for e in sorted(set(original) | set(model)):
@@ -72,7 +75,7 @@ jobs:
                   kind = "called in one run only"
               elif differ:
                   kind = "a different answer to the same question"
-                  wrong.append((names[e], differ, shared, len(o), len(m)))
+                  wrong.append((name(e), differ, shared, len(o), len(m)))
               elif shared == len(m) and len(o) == len(m):
                   kind = "same questions, same answers"
               elif shared:
@@ -80,7 +83,7 @@ jobs:
               else:
                   kind = "no question asked in both runs"
               kinds[kind] += 1
-              examples.setdefault(kind, []).append(names[e])
+              examples.setdefault(kind, []).append(name(e))
           print("functions called in either run: %d" % sum(kinds.values()))
           for kind, count in kinds.most_common():
               print("%5d  %s  e.g. %s" % (count, kind, ", ".join(examples[kind][:6])))
