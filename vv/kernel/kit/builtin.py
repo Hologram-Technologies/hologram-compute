@@ -1676,16 +1676,20 @@ def batch(queue, name, tree, work, register):
                 objects[symbol] = kernel.kernel_object(out, model_rs, "model", symbol)
                 rows[symbol]["model_bytes"], rows[symbol]["model_data_bytes"] = kernel.text_bytes(objects[symbol])
                 shapes[symbol] = shape(modules[rows[symbol]["source"]], symbol)
-            if flawed_translation:
+            # The defect is planted on a function the exercise calls, where the batch names some
+            # that have a defective model, so that the test can show it; else on the translated
+            # function whose translator defect was caught, else on the first that has one.
+            planted_on = [s for _, s in good if os.path.isfile(os.path.join(work, s, "defect_model.rs"))]
+            preferred = [s for s in b.get("defect_on", []) if s in planted_on]
+            if preferred:
+                flawed = preferred[0]
+            elif flawed_translation:
                 flawed = flawed_translation[0]
                 shutil.copy(flawed_translation[2], os.path.join(work, flawed, "defect_model.rs"))
             else:
-                # The defect is planted on a function the exercise calls, where the batch names
-                # some, so that the test can show it.
-                planted_on = [s for _, s in good if os.path.isfile(os.path.join(work, s, "defect_model.rs"))]
-                preferred = [s for s in b.get("defect_on", []) if s in planted_on]
-                flawed = (preferred + planted_on + [None])[0]
-                print(f"planted defect on: {flawed} (asked for, and possible: {preferred})", flush=True)
+                flawed = (planted_on + [None])[0]
+            print(f"planted defect on: {flawed} (asked for, and with a defective model: {preferred}; "
+                  f"{len(planted_on)} have one)", flush=True)
             # The kernel-units session's certified functions, its lane run again here.
             if b.get("certified"):
                 certified, kit_rows = kit_certified(b["certified"], tree, work)
