@@ -42,8 +42,21 @@ jobs:
           import collections, glob, json, re
           batch = json.load(open(glob.glob("described/**/batch.json", recursive=True)[0]))
           names, shapes = batch["entries"], batch["shapes"]
+          def plain(hexed):
+              # every 8-byte word that holds a kernel address is the same word: the two kernels
+              # place their objects at different addresses by design
+              if len(hexed) < 16 or hexed in ("-",):
+                  return hexed
+              out = []
+              for at in range(0, len(hexed) - len(hexed) % 16, 16):
+                  word = int.from_bytes(bytes.fromhex(hexed[at:at + 16]), "little")
+                  out.append("ADDR" if word >> 47 == 0x1ffff else hexed[at:at + 16])
+              return "".join(out) + hexed[len(hexed) - len(hexed) % 16:]
           def cut(text, width):
-              return int(text, 16) & ((1 << width) - 1) if width and text not in ("-", "") and not text.startswith("trap") else text
+              if not width or text in ("-", "") or text.startswith("trap"):
+                  return text
+              value = int(text, 16) & ((1 << width) - 1)
+              return "ADDR" if width == 64 and value >> 47 == 0x1ffff else value
           def read(leg):
               # top-level calls only; the key is what was asked, the value what came back
               calls = collections.defaultdict(list)
@@ -59,8 +72,8 @@ jobs:
                   # what was asked: the number arguments cut to their widths and the bytes at each
                   # pointer argument; not the pointers themselves, which differ between the kernels
                   scalars = tuple(cut(regs[n], width) for n, width in shape["scalars"] if n < len(regs))
-                  asked = (scalars, tuple(x.split(">")[0] for x in windows))
-                  answer = (cut(w[5], shape["result"]), tuple(x.split(">")[-1] for x in windows))
+                  asked = (scalars, tuple(plain(x.split(">")[0]) for x in windows))
+                  answer = (cut(w[5], shape["result"]), tuple(plain(x.split(">")[-1]) for x in windows))
                   calls[e].append((asked, answer))
               return calls
           original, model = read("original"), read("model")
