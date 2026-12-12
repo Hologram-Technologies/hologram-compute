@@ -8047,12 +8047,7 @@ mod tests {
         assert!(gemv_i32_i64_omajor(&q, &cancel, m as u64, &mut one, 16, 1));
         assert_eq!(one, vec![0]);
         assert!(!gemv_i32_i64_omajor(
-            &q,
-            &vec![m; 16],
-            m as u64,
-            &mut one,
-            16,
-            1
+            &q, &[m; 16], m as u64, &mut one, 16, 1
         ));
         // i32::MIN is allowed on both sides.
         let mut edge = vec![0i64; 1];
