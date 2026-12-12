@@ -107,6 +107,17 @@ jobs:
       - name: The driver, built, on every function's calls
         run: |
           set -eu
+          # Trial, not yet on main: the driver puts the imports in key order before the map is
+          # built (LexLean's lookup walks keys ascending). Unpatched, total_after was 24 no claim.
+          python3 - <<'EOF'
+          p = "lifter/vv/kernel/modelled-lift/Driver.lean"
+          s = open(p, encoding="utf-8").read()
+          a = "  let imports : Imports := entry.imports.map (fun (sym, key, count) => (key, answerOf recs regs sym count))"
+          assert s.count(a) == 1
+          s = s.replace(a, "  let byKey := (entry.imports.toArray.qsort (fun a b => a.2.1 < b.2.1)).toList\n  let imports : Imports := byKey.map (fun (sym, key, count) => (key, answerOf recs regs sym count))")
+          open(p, "w", encoding="utf-8").write(s)
+          print("driver: imports in key order")
+          EOF
           python3 lifter/vv/kernel/modelled-lift/workspace.py lean-modules.json lifted.json w
           start=$(date +%s)
           ( cd w && lake build modelled ) > lake.out 2>&1 || { echo "lake build: failed"; grep -m5 -E "error" lake.out | cut -c1-400; tail -5 lake.out | cut -c1-300; exit 1; }
