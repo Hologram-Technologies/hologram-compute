@@ -20,7 +20,7 @@ concurrency:
 
 env:
   DEBIAN_SNAPSHOT: 20261201T000000Z
-  UORC_COMMIT: 3fc9f7e317d7f83e9bd925e49e83295c34c6efec
+  UORC_COMMIT: 6c239f948d415fedea7af588e3d4ac18da400ee1
   LIFTER_COMMIT: f6470306c0b00c135a251489877db65bc2243072
   DRIVER_COMMIT: 95b8e02d93a993932f4516408c170e7e72ac69d5
   LEXLEAN_REPOSITORY: UOR-Foundation/LexLean
@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        file: [memory, calls]
+        file: [memory, calls, frame]
     env:
       MODELLED_BOUNDARY: "1"  # imports.lex in the prelude: the calls file's models take imports
     steps:
