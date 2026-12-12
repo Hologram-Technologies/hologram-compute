@@ -221,8 +221,14 @@ impl Cpu {
             return false;
         };
         let rip = self.rip;
-        if let Some(&(call, ret, rsp)) = p.open.last() {
-            if rip == ret && self.r[RSP] == rsp.wrapping_add(8) {
+        // A tail call (`jmp` from one entry into another) opens a second call with the same
+        // return address and stack: the one `ret` returns from both, so every open call it
+        // matches is closed here, not only the last.
+        while let Some(&(call, ret, rsp)) = p.open.last() {
+            if rip != ret || self.r[RSP] != rsp.wrapping_add(8) {
+                break;
+            }
+            {
                 p.calls[call].ret = Some(self.r[RAX]);
                 if let Some(record) = p.record {
                     let at = p.calls[call].record_at;
