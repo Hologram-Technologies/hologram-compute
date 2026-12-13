@@ -25,11 +25,24 @@ nothing it writes is certified, verified or proved.
 
 usage: translate.py ids SNAPSHOT
        translate.py rust SNAPSHOT MEMORY ENTRIES OUT [--trusted TABLE] [--defect NAME]
+       translate.py module SNAPSHOT ROOT OUT [--defect NAME]
+
+`module` is for a model that is a word over numbers, as the lane's lifter writes it: no
+memory, every parameter and the result a fixed-width integer. It writes a Rust module with
+`pub fn run`, taking the root's parameters and giving its result, to stand where LexLean's
+projection of the same model stood.
 """
 import hashlib
 import json
+import re
 import sys
 import threading
+
+# What every address this file computes is, said wherever one is written. LexLean 0.4.6 defines
+# a declaration ID (spec section 21.9: a blake3 label over the declaration's group, compiler,
+# language and toolchain) and publishes it only from `lexlean build`, in a file of spec
+# lexlean/declarations/2. The snapshot read here carries none, so this file computes its own.
+ID_KIND = "translator's own hash, not a LexLean declaration ID"
 
 sys.setrecursionlimit(200000)
 
@@ -60,8 +73,13 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
+# The prefix lane.through gives a function's own definitions in a bundle (f<n>x_), so many sit in
+# one model. A hash must not depend on which bundle a function landed in.
+BUNDLE_PREFIX = re.compile(r"(?<![A-Za-z0-9_])f[0-9]+x_")
+
+
 class Model:
-    def __init__(self, snapshot):
+    def __init__(self, snapshot, bundled=False):
         if snapshot.get("spec") != SNAPSHOT_SPEC:
             refuse("unknown-snapshot-spec", str(snapshot.get("spec")))
         self.compiler = snapshot.get("compiler_semantics_id")
@@ -77,6 +95,20 @@ class Model:
                 self.declarations[name] = declaration
         self._ids = {}
         self._groups = None
+        self.bundled = bundled
+
+    def plain(self, value):
+        """What a hash is taken over: in a bundle's model, every name without its bundle prefix,
+        so a function's hash equals the one its own project gives."""
+        if not self.bundled:
+            return value
+        if isinstance(value, str):
+            return BUNDLE_PREFIX.sub("", value)
+        if isinstance(value, dict):
+            return {self.plain(k): self.plain(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.plain(item) for item in value]
+        return value
 
     def group_of(self, name):
         """The definitions that call each other round in a circle with this one, in the order
@@ -137,7 +169,7 @@ class Model:
             for callee in self.calls(declaration):
                 if callee not in place:
                     callees[callee] = self.identity(callee)
-        digest = hashlib.sha256(canonical({"group": forms, "calls": callees}).encode()).hexdigest()
+        digest = hashlib.sha256(canonical(self.plain({"group": forms, "calls": callees})).encode()).hexdigest()
         for m in members:
             self._ids[m] = "sha256:" + hashlib.sha256(("%s:%d" % (digest, place[m])).encode()).hexdigest()
 
@@ -158,8 +190,8 @@ class Model:
 
     def identity(self, name, stack=()):
         """The content address of a declaration: its own lowered form with its name left out,
-        and the addresses of everything it calls. LexLean 0.4.6's snapshot carries no
-        declaration ID of its own, so this one is computed here, over the same lowered form."""
+        and the addresses of everything it calls. It is the translator's own hash, not a
+        LexLean declaration ID: LexLean 0.4.6's snapshot carries none (see ID_KIND)."""
         if name in self._ids:
             return self._ids[name]
         if name not in self.declarations:
@@ -182,7 +214,7 @@ class Model:
 
         form = anonymous({k: v for k, v in declaration.items() if k != "name"})
         callees = {callee: self.identity(callee, stack + (name,)) for callee in self.calls(declaration) if callee != name}
-        digest = hashlib.sha256(canonical({"form": form, "calls": callees}).encode()).hexdigest()
+        digest = hashlib.sha256(canonical(self.plain({"form": form, "calls": callees})).encode()).hexdigest()
         self._ids[name] = "sha256:" + digest
         return self._ids[name]
 
@@ -220,12 +252,12 @@ class Translator:
             if declaration["kind"] == "inductive" and any(f == MEMORY for c in declaration["constructors"] for f in c["fields"]):
                 CARRIERS.add(name)
         by_id = {model.identity(name): name for name in model.declarations if model.declarations[name]["kind"] == "definition"}
-        for operation, pinned in memory_table["operations"].items():
+        for operation, pinned in (memory_table or {"operations": {}})["operations"].items():
             kind, bits = ("load", int(operation[4:])) if operation.startswith("load") else ("store", int(operation[5:]))
             if pinned not in by_id:
                 refuse("memory-operation-not-in-the-model", f"{operation} {pinned}")
             self.memory[by_id[pinned]] = (kind, bits)
-        if len(self.memory) != 8:
+        if memory_table is not None and len(self.memory) != 8:
             refuse("memory-table-is-not-eight", str(len(self.memory)))
         for row in trusted:
             if row["id"] not in by_id:
@@ -799,10 +831,12 @@ class Translator:
                 given = self.rust_type(p["type"], name)
                 if widths is not None:
                     # The model holds every argument in 64 bits, zero above its true width.
-                    if not widths or p["type"]["kind"] != "uint64" or widths[0] not in (8, 16, 32, 64):
+                    if not widths or p["type"]["kind"] != "uint64" or widths[0] not in (1, 8, 16, 32, 64):
                         refuse("entry-widths-do-not-fit-the-model", name)
-                    given = "u%d" % widths.pop(0)
-                    passed.append("(%s as u64)" % ident(p["name"]))
+                    width = widths.pop(0)
+                    # A C bool comes in the low byte; only its lowest bit is the value.
+                    given = "u8" if width == 1 else "u%d" % width
+                    passed.append("((%s as u64) & 1)" % ident(p["name"]) if width == 1 else "(%s as u64)" % ident(p["name"]))
                 else:
                     passed.append(ident(p["name"]))
                 parameters.append("%s: %s" % (ident(p["name"]), given))
@@ -818,17 +852,17 @@ class Translator:
             owner = shape["value"]["member"]["name"]
             returned, trapped = self.carrier(owner)
             bits = row.get("returns", 64)
-            if bits not in (0, 8, 16, 32, 64):
+            if bits not in (0, 1, 8, 16, 32, 64):
                 refuse("entry-widths-do-not-fit-the-model", name)
-            value = "()" if bits == 0 else "(value as u%d)" % bits
+            value = "()" if bits == 0 else "((value & 1) as u8)" if bits == 1 else "(value as u%d)" % bits
             zero = "()" if bits == 0 else "0"
             # A trap in the model is the function's own trap: the machine stops, as it does
             # where the model says nothing.
             body = ("match %s { Some(T_%s::C_%s(_memory, value)) => %s, Some(T_%s::C_%s) => %s, None => stop() }"
                     % (unwrap, owner, returned, value, owner, trapped, zero if self.defect == "trapped-returns-zero" else "stop()"))
-            return ("/// `%s`, from the checked model's `%s` (%s).\n#[no_mangle]\npub unsafe extern \"C\" fn %s(%s)%s {\n"
+            return ("/// `%s`, from the checked model's `%s` (translator's own hash %s, not a LexLean declaration ID).\n#[no_mangle]\npub unsafe extern \"C\" fn %s(%s)%s {\n"
                     "    let memory = Memory(());\n    let _ = &memory;\n    %s\n}" % (symbol, name, self.model.identity(name), symbol, ", ".join(parameters),
-                                                                                     "" if bits == 0 else " -> u%d" % bits, body))
+                                                                                     "" if bits == 0 else " -> u8" if bits == 1 else " -> u%d" % bits, body))
         if shape["kind"] == "option":
             unwrap = "(match %s { Some(value) => value, None => stop() })" % unwrap
             shape = shape["value"]
@@ -840,7 +874,7 @@ class Translator:
             returns, body = " -> " + self.rust_type(shape, name), unwrap
         else:
             refuse("entry-with-another-result", name)
-        return ("/// `%s`, from the checked model's `%s` (%s).\n#[no_mangle]\npub unsafe extern \"C\" fn %s(%s)%s {\n"
+        return ("/// `%s`, from the checked model's `%s` (translator's own hash %s, not a LexLean declaration ID).\n#[no_mangle]\npub unsafe extern \"C\" fn %s(%s)%s {\n"
                 "    let memory = Memory(());\n    let _ = &memory;\n    %s\n}" % (symbol, name, self.model.identity(name), symbol, ", ".join(parameters), returns, body))
 
     def prelude(self):
@@ -906,7 +940,7 @@ def rust(snapshot, memory_table, entries, trusted, defect=None):
         kept = (dict(translator.done), list(translator.order))
         try:
             wrappers.append(translator.entry(row))
-            report.append({"definition": row["definition"], "symbol": row["symbol"], "translated": True, "id": model.identity(row["definition"])})
+            report.append({"definition": row["definition"], "symbol": row["symbol"], "translated": True, "id": model.identity(row["definition"]), "id_kind": ID_KIND})
         except Refused as refused:
             translator.done, translator.order = kept
             cause = str(refused).split(":", 1)
@@ -924,11 +958,51 @@ def rust(snapshot, memory_table, entries, trusted, defect=None):
     return "\n".join(parts), report
 
 
+def module(snapshot, root, defect=None, bundled=False):
+    """A module with `pub fn run` for a model over numbers alone. Returns (text, address).
+    bundled: the snapshot is a bundle's, its own names under lane.through's f<n>x_ prefix."""
+    model = Model(snapshot, bundled)
+    translator = Translator(model, None, [], defect)
+    declaration = model.declarations.get(root)
+    if not declaration or declaration["kind"] != "definition":
+        refuse("entry-not-declared", root)
+    for p in declaration["parameters"] + [{"name": "result", "type": declaration["result"]}]:
+        if p["type"]["kind"] not in UNSIGNED:
+            refuse("entry-argument-that-is-not-a-number", root)
+    translator.definition(root)
+    parameters = ", ".join("%s: %s" % (ident(p["name"]), translator.rust_type(p["type"], root)) for p in declaration["parameters"])
+    passed = ", ".join(ident(p["name"]) for p in declaration["parameters"])
+    parts = ["// Translated from a checked LexLean model, tested against the original.",
+             "// Not projected, certified, verified or built by LexLean. Do not edit: translate again.",
+             "#![allow(non_snake_case, non_camel_case_types, unused_parens, unused_braces, unused_mut, unused_variables, dead_code, unreachable_code, clippy::all)]",
+             "", translator.prelude(), ""]
+    parts += [translator.done[name] + "\n" for name in translator.order]
+    parts += ["/// The model's `%s` (translator's own hash %s, not a LexLean declaration ID)." % (root, model.identity(root)),
+              "#[inline(always)]",
+              "pub fn run(%s) -> %s {\n    f_%s(%s)\n}" % (parameters, translator.rust_type(declaration["result"], root), root, passed)]
+    return "\n".join(parts) + "\n", model.identity(root)
+
+
 def main(argv):
+    if len(argv) >= 5 and argv[1] == "module":
+        defect = argv[argv.index("--defect") + 1] if "--defect" in argv else None
+        if defect and defect not in DEFECTS:
+            sys.exit("no such planted defect: " + defect)
+        with open(argv[2], encoding="utf-8") as handle:
+            snapshot = json.load(handle)
+        try:
+            text, address = module(snapshot, argv[3], defect)
+        except Refused as refused:
+            print(json.dumps({"refused": str(refused)}))
+            return 1
+        with open(argv[4], "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        print(json.dumps({"root": argv[3], "id": address, "id_kind": ID_KIND}))
+        return 0
     if len(argv) == 3 and argv[1] == "ids":
         with open(argv[2], encoding="utf-8") as handle:
             model = Model(json.load(handle))
-        print(json.dumps({"compiler_semantics_id": model.compiler,
+        print(json.dumps({"id_kind": ID_KIND, "compiler_semantics_id": model.compiler,
                           "definitions": {name: model.identity(name) for name, d in model.declarations.items() if d["kind"] == "definition"}}, indent=1))
         return 0
     if len(argv) >= 6 and argv[1] == "rust":

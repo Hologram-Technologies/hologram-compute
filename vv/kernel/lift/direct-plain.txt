@@ -1,0 +1,4 @@
+# Functions given by name and source alone: direct.py reads what each returns and takes from the
+# function's own first line. Here to hold that path to a test; not part of the modelled trial.
+siphash_1u64 lib/siphash.c
+hex_to_bin lib/hexdump.c

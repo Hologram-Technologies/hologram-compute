@@ -1,4 +1,5 @@
 {
+ "id_kind": "translator's own hash, not a LexLean declaration ID",
  "note": "The eight load and store definitions over one threaded memory, by the content address of each declaration as translate.py computes it. If a definition is edited its address changes and the translator refuses.",
  "compiler_semantics_id": "blake3:f16b3c6634a3e2dc8852a10dde7b5c3c65994eee1d59cfa4c2f06d53cd2936e0",
  "operations": {

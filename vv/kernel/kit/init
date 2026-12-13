@@ -43,6 +43,15 @@ until [ -b /dev/vda ]; do /bin/busybox sleep 0.05; done
 /bin/busybox mount -t ext4 /dev/vda /newroot
 # The kernel's configuration, where a distribution keeps it and where a node's check reads it.
 /bin/busybox cp /m/config "/newroot/boot/config-$(/bin/busybox uname -r)"
+# Configuration B: no distribution start and no login (B has no user IDs, futexes or terminals
+# of its own for them); a shell on the root, on the console, runs the workload instead.
+if [ -f /m/shell ]; then
+  /bin/busybox mount -t devtmpfs dev /newroot/dev
+  /bin/busybox mount -t proc proc /newroot/proc
+  /bin/busybox mount -t sysfs sysfs /newroot/sys
+  /bin/busybox mount -t tmpfs shm /newroot/dev/shm 2> /dev/null || true
+  exec /bin/busybox chroot /newroot /usr/bin/env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin PS1='poc:~# ' /bin/sh -i
+fi
 # A root that mounts nothing of its own before its first program needs its console to exist.
 /bin/busybox mount -t devtmpfs dev /newroot/dev
 /bin/busybox umount /proc /sys

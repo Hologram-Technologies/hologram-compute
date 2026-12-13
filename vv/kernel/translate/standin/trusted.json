@@ -1,4 +1,5 @@
 {
+ "id_kind": "translator's own hash, not a LexLean declaration ID",
  "note": "Stand-in trusted base: each primitive has a specification in the model and is replaced by the routine it stands for.",
  "primitives": [
   {
