@@ -166,10 +166,11 @@ jobs:
                   grep -q -E "^$sym: calls [0-9]+ agree [1-9]" "$d/verdicts" || continue
                   timeout 300 "$bin" "planted:$sym" "$f" > "$d/one" 2>&1 || true
                   grep -q 'no lifted definition' "$d/one" && continue
+                  cp "$d/one" "$d/planted.out"
                   if grep -q -E ': calls [0-9]+ agree [0-9]+ differ [1-9]' "$d/one"; then echo "caught $sym" > "$d/planted"; else echo "missed $sym" > "$d/planted"; fi
                   break
                 done
-                rm -rf "$d/w" "$d/p" "$d/calls"
+                rm -rf "$d/w" "$d/p"
               done < "$p" ) &
           done
           wait
@@ -243,7 +244,8 @@ jobs:
           for d in work/*; do
             [ -d "$d" ] || continue
             o="published/$(basename "$d")"; mkdir -p "$o"
-            for f in stage why emitted.lex lifted.json verdicts planted; do [ -e "$d/$f" ] && cp "$d/$f" "$o/" || true; done
+            for f in stage why emitted.lex lifted.json verdicts planted planted.out emitted.err agree.err check.out lake.out; do [ -e "$d/$f" ] && cp "$d/$f" "$o/" || true; done
+            [ -d "$d/calls" ] && [ -e "$d/planted" ] && cp -r "$d/calls" "$o/" || true
             cmd=$(sed -n "$(basename "$d" | sed 's/.*-//')p" "parts/$(basename "$d" | sed 's/-.*//')" 2>/dev/null || true)
             [ -n "$cmd" ] && echo "${cmd#$PWD/linux/}" > "$o/unit" || true
           done
@@ -254,7 +256,9 @@ jobs:
           (see the kernel's COPYING and LICENSES/ at that commit).
           Each folder is one C unit: unit names its saved command, stage the last stage it reached,
           why what stopped it, emitted.lex the models, lifted.json their records, verdicts the
-          driver's counts per function, planted the planted defect's outcome.
+          driver's counts per function, planted the planted defect's outcome and planted.out the
+          driver's output on it, calls (for units with a planted defect) the recorded calls, and
+          the .err and .out files what each stage printed.
           NOTICE
           echo "published: $(ls published | wc -l) units"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
