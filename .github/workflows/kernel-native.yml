@@ -1,0 +1,184 @@
+name: Kernel native
+
+# Configuration B's units, each held to its LexLean models with no emulator. For every unit:
+# UORC writes the models of the functions it can lift (modelled --cmd), LexLean checks them,
+# Lean builds them with the driver of holo-linux's modelled-lift, and UORC runs the original
+# functions natively, as a user-space program compiled under the unit's own flags, recording
+# each call (agree --cmd --calls). The driver then judges every recorded call by judgeCall,
+# the verdict model of judge.lex. What is read from the kernel stays in this job: counts,
+# verdict words and masked first lines leave it; no table, no artifact.
+run-name: "Kernel native · ${{ github.ref_name }} · ${{ github.sha }}"
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["lane/core-b"]
+    paths:
+      - ".github/workflows/kernel-native.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-native-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEBIAN_SNAPSHOT: 20261201T000000Z
+  LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
+  CONFIGURATION_COMMIT: f68f0578c718219e5c9c0343522971813859368a
+  UORC_COMMIT: 75adf7364ba4305fb587b38d6f0cd457ae33a32e
+  HOLO_LINUX_COMMIT: 889ae5320c92a10cd79799a7e09909e3afea5d34
+  LEXLEAN_REPOSITORY: UOR-Foundation/LexLean
+  LEXLEAN_TAG: v0.4.6
+  LEXLEAN_BINARIES: lexlean-0.4.6-binaries.tar.gz
+  LEXLEAN_BINARIES_SHA256: 1d95d6c135ff3a992e036cb4fa9919bd556113c52f3c9e2fb1014fa6f1d18c16
+  LEXLEAN_BIN_SHA256: f3792df5f7c302742c4ee5ebb4104d40316afca645eb66da5a14859b9360c862
+  LEAN_TOOLCHAIN: leanprover/lean4:v4.32.2
+
+jobs:
+  native:
+    name: Every unit beside its models, natively
+    runs-on: ubuntu-24.04
+    container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
+    timeout-minutes: 350
+    env:
+      MODELLED_BOUNDARY: "1"  # imports.lex in the prelude: models with calls take imports
+    steps:
+      - name: Debian's archive at one instant, and the toolchain
+        run: |
+          set -eu
+          rm -f /etc/apt/sources.list.d/*
+          echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$DEBIAN_SNAPSHOT trixie main" > /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 update
+          DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            clang lld llvm make flex bison bc libelf-dev libssl-dev cpio kmod git ca-certificates \
+            python3 perl xz-utils b3sum zstd tar curl libc6-dev gh
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/checkout@v6
+        with:
+          repository: UOR-Foundation/UORC
+          ref: ${{ env.UORC_COMMIT }}
+          path: uorc
+      - uses: actions/checkout@v6
+        with:
+          repository: Hologram-Technologies/holo-linux
+          ref: ${{ env.HOLO_LINUX_COMMIT }}
+          path: holo
+      - name: LexLean, pinned
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p /tmp/lexlean && cd /tmp/lexlean
+          gh release download --clobber "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          mkdir x && tar -xzf "$LEXLEAN_BINARIES" -C x
+          bin=$(find x -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          install -m 755 "$bin" /usr/local/bin/lexlean
+      - name: Lean, pinned by version
+        run: |
+          set -eu
+          curl -sSfL --retry 5 --retry-all-errors https://raw.githubusercontent.com/leanprover/elan/a39a93da45933cf1244b1cda1a300b5804366a15/elan-init.sh -o /tmp/elan-init.sh
+          sh /tmp/elan-init.sh -y --default-toolchain none
+          "$HOME/.elan/bin/elan" toolchain install "$LEAN_TOOLCHAIN"
+          "$HOME/.elan/bin/elan" default "$LEAN_TOOLCHAIN"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - id: key
+        run: echo "key=kernel-b-tree-$LINUX_COMMIT-$CONFIGURATION_COMMIT-$DEBIAN_SNAPSHOT-boot-${{ hashFiles('repo/vv/kernel/lift/tree.sh') }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        with:
+          path: built
+          key: ${{ steps.key.outputs.key }}
+          fail-on-cache-miss: true
+      - name: The built tree with its source by commit
+        run: |
+          set -eu
+          test "$(git -C uorc rev-parse HEAD)" = "$UORC_COMMIT"
+          test "$(git -C holo rev-parse HEAD)" = "$HOLO_LINUX_COMMIT"
+          mv built linux
+          git config --global --add safe.directory "$PWD/linux"
+          sh repo/vv/kernel/lift/tree.sh join linux
+          find linux -name '.*.o.cmd' | LC_ALL=C sort > all.cmds
+          : > c.cmds
+          while read -r f; do
+            if head -1 "$f" | grep -q -E ' -c -o [^ ]+ [^ ]+\.c( |$)'; then echo "$PWD/$f" >> c.cmds; fi
+          done < all.cmds
+          echo "saved commands: $(wc -l < all.cmds); of C units: $(wc -l < c.cmds)"
+      - name: Every unit, four at once
+        run: |
+          set -eu
+          export PYTHONPATH="$PWD/uorc/src" UORC_MODELLED="$PWD/holo/modelled-lift"
+          lift="$PWD/holo/modelled-lift"
+          mkdir -p parts work
+          split -n l/4 -d c.cmds parts/p
+          start=$(date +%s)
+          for p in parts/p??; do
+            ( set +e; n=0
+              while read -r cmd; do
+                n=$((n+1)); d="$PWD/work/$(basename "$p")-$n"; mkdir -p "$d"
+                stage() { echo "$1" > "$d/stage"; }
+                stage load
+                timeout 120 python3 -m uorc modelled --cmd "$cmd" --root "$PWD/linux" --records "$d/lifted.json" > "$d/emitted.lex" 2> "$d/emitted.err" || { tail -1 "$d/emitted.err" > "$d/why"; continue; }
+                grep -q '^definition{' "$d/emitted.lex" || { stage none; continue; }
+                stage agree
+                timeout 300 python3 -m uorc agree --cmd "$cmd" --root "$PWD/linux" --calls "$d/calls" > "$d/agree.out" 2> "$d/agree.err" || { { grep -m1 '^refused' "$d/agree.out" "$d/agree.err" -h || tail -1 "$d/agree.err"; } > "$d/why"; continue; }
+                stage check
+                cp -r "$lift/project" "$d/p"; rm -rf "$d/p/.lexlean" "$d/p/.lake"; mkdir -p "$d/p/src"
+                python3 "$lift/module.py" "$d/p/src/Lifted.lex.tex" "$d/emitted.lex"
+                ( cd "$d/p" && timeout 600 lexlean check ) > "$d/check.out" 2>&1 || { grep -m1 -E 'error' "$d/check.out" > "$d/why" || true; continue; }
+                ( cd "$d/p" && lexlean lean-modules ) > "$d/lean-modules.json"
+                stage build
+                python3 "$lift/workspace.py" "$d/lean-modules.json" "$d/lifted.json" "$d/w" > /dev/null
+                ( cd "$d/w" && timeout 900 lake build modelled ) > "$d/lake.out" 2>&1 || { grep -m1 -E 'error' "$d/lake.out" > "$d/why" || true; rm -rf "$d/w" "$d/p"; continue; }
+                stage judged
+                bin=$(find "$d/w" -path '*/.lake/build/bin/modelled' -type f | head -1)
+                : > "$d/verdicts"
+                for f in "$d"/calls/*.calls; do
+                  [ -e "$f" ] || continue
+                  timeout 300 "$bin" "$(basename "$f" .calls)" "$f" > "$d/one" 2>&1 || true
+                  grep -E ': calls [0-9]+|first differing|no lifted definition' "$d/one" >> "$d/verdicts" || true
+                done
+                rm -rf "$d/w" "$d/p" "$d/calls"
+              done < "$p" ) &
+          done
+          wait
+          echo "every unit: $(( $(date +%s) - start )) s"
+      - name: What the driver judged, in counts
+        run: |
+          set -eu
+          python3 - <<'EOF'
+          import glob, os, re
+          def mask(text):
+              return re.sub(r"\d{5,}", "N", re.sub(r"[^ ]*/[^ ]*", "P", re.sub(r"`[^`]*`", "Q", re.sub(r"'[^']*'", "Q", text.strip()))))[:160]
+          stages, whys, totals, differing, absent = {}, {}, {}, [], 0
+          for d in sorted(glob.glob("work/*")):
+              stage = open(os.path.join(d, "stage")).read().strip() if os.path.exists(os.path.join(d, "stage")) else "load"
+              stages[stage] = stages.get(stage, 0) + 1
+              if stage != "judged":
+                  if stage != "none" and os.path.exists(os.path.join(d, "why")):
+                      key = stage + ": " + mask(open(os.path.join(d, "why"), errors="replace").read())[:110]
+                      whys[key] = whys.get(key, 0) + 1
+                  continue
+              for line in open(os.path.join(d, "verdicts"), errors="replace"):
+                  m = re.match(r"^([A-Za-z_][A-Za-z_0-9]*): calls", line)
+                  for key, value in re.findall(r"(calls|agree|differ|no-claim|trapped|harness-segv) (\d+)", line):
+                      totals[key] = totals.get(key, 0) + int(value)
+                  if m and re.search(r"differ [1-9]", line):
+                      differing.append(m.group(1))
+                  if "no lifted definition" in line:
+                      absent += 1
+          print("units by the last stage reached: " + ", ".join("%s %d" % kv for kv in sorted(stages.items())))
+          print("calls judged by the driver: " + " ".join("%s %d" % kv for kv in totals.items()))
+          print("functions with a differing call: %d; calls files with no table entry: %d" % (len(differing), absent))
+          for name in sorted(differing)[:25]:
+              print("differs: " + name)
+          for key, count in sorted(whys.items(), key=lambda kv: -kv[1])[:15]:
+              print("stopped, by kind: %d: %s" % (count, key))
+          EOF
+      - name: Nothing of the kernel is kept
+        if: always()
+        run: rm -rf linux built work parts all.cmds c.cmds
