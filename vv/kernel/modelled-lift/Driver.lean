@@ -24,7 +24,8 @@ call. `trap:ill` must be the model's `trapped`. Where the model answers `none` i
 8-byte value in the windows is given the stand-in, which returns the recorded value only when
 called with the recorded arguments.
 
-Hand-written test code: Lean's compiler and this driver are trusted; nothing here is proved. -/
+The verdict is judgeCall, from the LexLean model judge.lex, whose theorems Lean's kernel proves.
+The rest is hand-written and trusted: it reads the line, lays memory and measures what judgeCall is given. -/
 
 def hexDigit (c : Char) : Nat := if c.isDigit then c.toNat - 48 else c.toNat - 87
 def hexNat (s : String) : Nat := s.foldl (fun acc c => acc * 16 + hexDigit c) 0
@@ -155,22 +156,33 @@ def pageBytes (page case : UInt64) : Array Nat := Id.run do
   return out
 
 def judge (entry : Entry) (case : Nat) (line : String) : Verdict := Id.run do
+  -- what is decided, the verdict, is judgeCall of the LexLean model (judge.lex), with its theorems;
+  -- this code only reads the line, lays memory, runs the model and measures what judgeCall is given
+  let verdictOf (n : Nat) : Verdict :=
+    if n == 0 then .agree else if n == 1 then .differ else if n == 2 then .noClaim else if n == 3 then .trapped else .harness
+  let malformed := verdictOf (judgeCall 5 0 false false false false false false)
   let w := ((line.splitOn " ").filter (· ≠ "")).toArray
-  if w.size < 7 then return .differ
+  if w.size < 7 then return malformed
   let ret := w[4]!
   let regs := ((w[6]!.splitOn ",").map hexNat).toArray
   let rest := w.toList.drop 7
-  let windowWords := rest.filter (fun s => !s.startsWith "call:" && !s.startsWith "imp:" && !s.startsWith "ret-bytes:" && !s.startsWith "fault:" && !s.startsWith "read:")
+  let windowWords := rest.filter (fun s => !s.startsWith "call:" && !s.startsWith "imp:" && !s.startsWith "ret-bytes:" && !s.startsWith "fault:" && !s.startsWith "read:" && !s.startsWith "g:")
   let recs := (rest.filter (·.startsWith "imp:")).filterMap parseImp
-  if recs.any (·.outside) then return .noClaim
+  let outside := recs.any (·.outside)
+  -- each global the model names: g:ADDRESS:BEFORE:AFTER, in the order of its g_ parameters
+  let globalWords := (rest.filter (·.startsWith "g:")).map (·.splitOn ":")
+  if globalWords.length != entry.globals || globalWords.any (·.length != 4) then return malformed
+  let globalsAt := globalWords.map (fun g => (hexNat g[1]!, bytesFrom g[2]!, bytesFrom g[3]!))
   let retBytes := (rest.find? (·.startsWith "ret-bytes:")).map (fun s => bytesFrom (String.mk (s.toList.drop 10)))
   let callWord := rest.find? (·.startsWith "call:")
-  if windowWords.length != entry.pointers.length then return .differ
+  if windowWords.length != entry.pointers.length then return malformed
   let mut before : Memory := []
   -- pages the original read outside its windows (read:PAGE), laid first; windows go on top
   for word in rest.filter (·.startsWith "read:") do
     let page := hexNat (String.mk (word.toList.drop 5))
     before := insertAll before page (pageBytes page.toUInt64 case.toUInt64)
+  for (addr, was, _) in globalsAt do
+    before := insertAll before addr was
   let mut afterWindows : List (Nat × Array Nat) := []
   let mut targets : Array Nat := #[]
   for (p, word) in entry.pointers.zip windowWords do
@@ -182,7 +194,7 @@ def judge (entry : Entry) (case : Nat) (line : String) : Verdict := Id.run do
       for i in [0:bb.size - 7] do
         let v := (List.range 8).foldl (fun acc k => acc + bb[i + k]! * 256 ^ k) 0
         if v != 0 then targets := targets.push v
-    | _ => return .differ
+    | _ => return malformed
   let unexpected : Callee := fun _ _ _ _ _ _ => 0x5A5A5A5A5A5A5A5A
   let standIn : Callee :=
     match callWord with
@@ -197,34 +209,31 @@ def judge (entry : Entry) (case : Nat) (line : String) : Verdict := Id.run do
   let keys := (targets.qsort (· < ·)).toList.eraseDups
   let callbacks : Callbacks := keys.map (fun v => (v.toUInt64, standIn))
   let args : Array UInt64 := (Array.range 6).map (fun i => (regs.getD i 0).toUInt64)
+  let gs : Array UInt64 := (globalsAt.map (fun (addr, _, _) => addr.toUInt64)).toArray
   -- LexLean's map lookup walks keys in ascending order and stops at the first greater one:
   -- the imports are put in that order, as the callbacks are (records list them by symbol).
   let byKey := (entry.imports.toArray.qsort (fun a b => a.2.1 < b.2.1)).toList
   let imports : Imports := byKey.map (fun (sym, key, count) => (key, answerOf recs regs sym count))
-  let answer := entry.run before callbacks imports fuel args
-  -- the original faulted on an address outside every window (agreed with Kernel units): the
-  -- recording does not hold what it would have read or written there, so no claim either way
-  if ret == "trap:unread" || ret == "trap:unwritten" then return .noClaim
-  if ret == "trap:ill" then
-    match answer with
-    | none => return .noClaim
-    | some Ran.trapped => return .agree
-    | some (Ran.returned _ _) => return .differ
-  if ret.startsWith "trap:" then
-    match answer with
-    | none => return .trapped
-    -- a segmentation fault of the original is a harness limit whether the model returned or
-    -- stopped at a trap of its own: the original never ran to where the model stopped
-    | some _ => return (if ret == "trap:segv" then .harness else .differ)
+  let answer := entry.run gs before callbacks imports fuel args
+  -- the original: 0 returned, 1 trap:ill, 2 faulted outside every window, 3 trap:segv, 4 another trap
+  let original : Nat :=
+    if ret == "trap:unread" || ret == "trap:unwritten" then 2
+    else if ret == "trap:ill" then 1
+    else if ret == "trap:segv" then 3
+    else if ret.startsWith "trap:" then 4 else 0
+  let globalsWithImports := entry.globals > 0 && !entry.imports.isEmpty
   match answer with
-  | none => return .noClaim
-  | some Ran.trapped => return .differ
+  | none => return verdictOf (judgeCall original 0 outside globalsWithImports false false false false)
+  | some Ran.trapped => return verdictOf (judgeCall original 1 outside globalsWithImports false false false false)
   | some (Ran.returned m v) =>
-    -- a returned pointer into the unit's constant data is compared by the bytes it points to
+    -- a returned pointer into the unit's constant data is compared by the bytes it points to;
+    -- without them, an address the model placed in its own data says nothing of the original's
+    let intoData := retBytes.isNone && 0x100000000000 <= v.toNat && v.toNat < 0x200000000000
     let value := match retBytes with
       | some want => bytesAt m v.toNat want
       | none => if entry.returns == 0 then true else v.toNat % 2 ^ entry.returns == hexNat ret % 2 ^ entry.returns
-    return sameBool (value && windowsMatch m afterWindows)
+    let globalsSame := windowsMatch m (globalsAt.map (fun (addr, _, now) => (addr, now)))
+    return verdictOf (judgeCall original 2 outside globalsWithImports intoData value (windowsMatch m afterWindows) globalsSame)
 
 def main (args : List String) : IO UInt32 := do
   let name := args.headD ""

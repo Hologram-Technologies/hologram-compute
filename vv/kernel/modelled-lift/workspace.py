@@ -49,7 +49,9 @@ structure Entry where
   returns : Nat
   -- with call boundaries: each callee by symbol, its import id and its argument count
   imports : List (String × UInt64 × Nat)
-  run : Memory → Callbacks → Imports → Nat → Array UInt64 → Option Ran
+  -- how many globals the model names (its g_ parameters, before memory, by name)
+  globals : Nat
+  run : Array UInt64 → Memory → Callbacks → Imports → Nat → Array UInt64 → Option Ran
 
 """
 
@@ -76,8 +78,6 @@ def main():
             continue
         if record["arguments"] > 6 or record["symbol"] in seen:
             continue
-        if record.get("globals"):
-            continue  # its calls would have to say where each global is; the recordings do not yet
         seen.add(record["symbol"])
         registers = "".join(f" (a[{at}]!)" for at in range(record["arguments"]))
         pointers = ", ".join(str(at) for at in record["pointers"])
@@ -85,8 +85,10 @@ def main():
         boundaries = record.get("boundaries", [])
         listed = ", ".join(f'("{symbol}", {lift.import_id(symbol)}, {count})' for symbol, count, _ in boundaries)
         handing = "c i" if record.get("imports") else "c"
+        named = record.get("globals") or []
+        given = "".join(f" (g[{at}]!)" for at in range(len(named)))   # each g:ADDRESS of a calls line, in name order
         rows.append(f'  {{ name := "{record["symbol"]}", pointers := [{pointers}], returns := {record["returns"]}, '
-                    f'imports := [{listed}], run := fun m c i f a => {record["name"]} m {handing} f{registers} }}')
+                    f'imports := [{listed}], globals := {len(named)}, run := fun g m c i f a => {record["name"]}{given} m {handing} f{registers} }}')
     with open(os.path.join(out, "Table.lean"), "w", encoding="utf-8", newline=NL) as handle:
         handle.write(HEAD + "def entries : List Entry := [" + NL + ("," + NL).join(rows) + NL + "]" + NL)
     shutil.copyfile(os.path.join(HERE, "Driver.lean"), os.path.join(out, "Driver.lean"))

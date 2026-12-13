@@ -30,6 +30,9 @@ def prelude():
         # call boundaries: kImport, kept apart so models without imports keep their text
         with open(os.path.join(here, "imports.lex"), encoding="utf-8") as handle:
             text += chr(10) + handle.read()
+    # the driver's verdict rule, a model with its theorems: what the driver decides is not hand-written
+    with open(os.path.join(here, "judge.lex"), encoding="utf-8") as handle:
+        text += chr(10) + handle.read()
     return text
 
 
