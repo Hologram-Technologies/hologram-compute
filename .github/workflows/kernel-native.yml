@@ -114,6 +114,21 @@ jobs:
           export PYTHONPATH="$PWD/uorc/src" UORC_MODELLED="$PWD/holo/modelled-lift"
           lift="$PWD/holo/modelled-lift"
           mkdir -p parts work
+          # The planted defect: beside every model that returns a value, the same model with bit 0 of its
+          # return flipped. A comparison that cannot tell that model from the original catches nothing.
+          cat > plant.py <<'PLANT'
+          import re, sys
+          path = sys.argv[1]
+          text = open(path, encoding="utf-8").read()
+          rows = re.findall(r'^  \{ name := "([^"]+)", (.*?returns := (\d+), .*?)run := fun g m c i f a => (.*) \},?$', text, re.M)
+          planted = ['  { name := "planted:%s", %srun := fun g m c i f a => (match %s with | some (Ran.returned m2 v) => some (Ran.returned m2 (v ^^^ 1)) | r => r) }' % (name, middle, body)
+                     for name, middle, returns, body in rows if int(returns) > 0]
+          if planted:
+              text = text.rstrip()
+              assert text.endswith("]")
+              text = text[:-1].rstrip() + ",\n" + ",\n".join(planted) + "\n]\n"
+              open(path, "w", encoding="utf-8").write(text)
+          PLANT
           split -n l/4 -d c.cmds parts/p
           start=$(date +%s)
           for p in parts/p??; do
@@ -133,6 +148,7 @@ jobs:
                 ( cd "$d/p" && lexlean lean-modules ) > "$d/lean-modules.json"
                 stage build
                 python3 "$lift/workspace.py" "$d/lean-modules.json" "$d/lifted.json" "$d/w" > /dev/null
+                python3 plant.py "$d/w/Table.lean"
                 ( cd "$d/w" && timeout 900 lake build modelled ) > "$d/lake.out" 2>&1 || { grep -m1 -E 'error' "$d/lake.out" > "$d/why" || true; rm -rf "$d/w" "$d/p"; continue; }
                 stage judged
                 bin=$(find "$d/w" -path '*/.lake/build/bin/modelled' -type f | head -1)
@@ -141,6 +157,16 @@ jobs:
                   [ -e "$f" ] || continue
                   timeout 300 "$bin" "$(basename "$f" .calls)" "$f" > "$d/one" 2>&1 || true
                   grep -E ': calls [0-9]+|first differing|no lifted definition' "$d/one" >> "$d/verdicts" || true
+                done
+                # one planted defect per unit: the first model with an agreeing call, flipped, must differ
+                for f in "$d"/calls/*.calls; do
+                  [ -e "$f" ] || continue
+                  sym=$(basename "$f" .calls)
+                  grep -q -E "^$sym: calls [0-9]+ agree [1-9]" "$d/verdicts" || continue
+                  timeout 300 "$bin" "planted:$sym" "$f" > "$d/one" 2>&1 || true
+                  grep -q 'no lifted definition' "$d/one" && continue
+                  if grep -q -E ': calls [0-9]+ agree [0-9]+ differ [1-9]' "$d/one"; then echo "caught $sym" > "$d/planted"; else echo "missed $sym" > "$d/planted"; fi
+                  break
                 done
                 rm -rf "$d/w" "$d/p" "$d/calls"
               done < "$p" ) &
@@ -155,6 +181,10 @@ jobs:
           def mask(text):
               return re.sub(r"\d{5,}", "N", re.sub(r"[^ ]*/[^ ]*", "P", re.sub(r"`[^`]*`", "Q", re.sub(r"'[^']*'", "Q", text.strip()))))[:160]
           stages, whys, totals, differing, absent = {}, {}, {}, [], 0
+          planted = {"caught": [], "missed": []}
+          for f in glob.glob("work/*/planted"):
+              outcome, name = open(f).read().split()
+              planted[outcome].append(name)
           frames = {}   # a crash: its error's kind, and the last three frames inside UORC or modelled-lift (their code, not the unit's)
           for err in sorted(glob.glob("work/*/agree.err") + glob.glob("work/*/emitted.err")):
               text = open(err, errors="replace").read()
@@ -191,13 +221,46 @@ jobs:
           print("functions with a differing call: %d; calls files with no table entry: %d" % (len(differing), absent))
           for name in sorted(differing)[:25]:
               print("differs: " + name)
+          print("planted defects: caught %d, missed %d" % (len(planted["caught"]), len(planted["missed"])))
+          for name in sorted(planted["missed"])[:25]:
+              print("planted defect missed: " + name)
           for key, count in sorted(whys.items(), key=lambda kv: -kv[1])[:15]:
               print("stopped, by kind: %d: %s" % (count, key))
           for kind, (where, own) in sorted(frames.items()):
               print("crash %s (%s), last frames in UORC or modelled-lift:" % (kind, where))
               for frame in own:
                   print("  " + frame)
+          if planted["missed"]:
+              raise SystemExit("a planted defect was not seen as a difference")
           EOF
+      - name: The models and what was judged, gathered to publish
+        if: always()
+        run: |
+          set -eu
+          mkdir -p published
+          for d in work/*; do
+            [ -d "$d" ] || continue
+            o="published/$(basename "$d")"; mkdir -p "$o"
+            for f in stage why emitted.lex lifted.json verdicts planted; do [ -e "$d/$f" ] && cp "$d/$f" "$o/" || true; done
+            cmd=$(sed -n "$(basename "$d" | sed 's/.*-//')p" "parts/$(basename "$d" | sed 's/-.*//')" 2>/dev/null || true)
+            [ -n "$cmd" ] && echo "${cmd#$PWD/linux/}" > "$o/unit" || true
+          done
+          cat > published/NOTICE <<NOTICE
+          LexLean models lifted from the Linux kernel, torvalds/linux at $LINUX_COMMIT,
+          configuration B, by UORC $UORC_COMMIT, checked by LexLean $LEXLEAN_TAG.
+          They are derived from the kernel's source and are licensed as it is: GPL-2.0-only
+          (see the kernel's COPYING and LICENSES/ at that commit).
+          Each folder is one C unit: unit names its saved command, stage the last stage it reached,
+          why what stopped it, emitted.lex the models, lifted.json their records, verdicts the
+          driver's counts per function, planted the planted defect's outcome.
+          NOTICE
+          echo "published: $(ls published | wc -l) units"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: always()
+        with:
+          name: kernel-native-models
+          path: published
+          retention-days: 90
       - name: Nothing of the kernel is kept
         if: always()
         run: rm -rf linux built work parts all.cmds c.cmds
