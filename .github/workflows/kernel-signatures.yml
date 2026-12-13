@@ -23,7 +23,7 @@ env:
   DEBIAN_SNAPSHOT: 20261201T000000Z
   LINUX_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
   CONFIGURATION_COMMIT: f68f0578c718219e5c9c0343522971813859368a
-  UORC_COMMIT: 6c239f948d415fedea7af588e3d4ac18da400ee1
+  UORC_COMMIT: 6f9d2cf2592288a70eb3b96fdc1c6b618f071579
   LIFTER_COMMIT: f6470306c0b00c135a251489877db65bc2243072
   LEXLEAN_REPOSITORY: UOR-Foundation/LexLean
   LEXLEAN_TAG: v0.4.6
@@ -36,7 +36,7 @@ jobs:
     name: Signatures from source, timed
     runs-on: ubuntu-24.04
     container: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0  # trixie-slim, by digest
-    timeout-minutes: 300
+    timeout-minutes: 350
     steps:
       - name: Debian's archive at one instant, and the toolchain
         run: |
@@ -55,6 +55,11 @@ jobs:
           repository: UOR-Foundation/UORC
           ref: ${{ env.UORC_COMMIT }}
           path: uorc
+      # The modelled lifter's prelude and evaluator, which agree reads (UORC_MODELLED)
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.LIFTER_COMMIT }}
+          path: lifter
       - id: key
         run: echo "key=kernel-b-tree-$LINUX_COMMIT-$CONFIGURATION_COMMIT-$DEBIAN_SNAPSHOT-boot-${{ hashFiles('repo/vv/kernel/lift/tree.sh') }}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
@@ -207,9 +212,72 @@ jobs:
               print("queue cause: alone %d, functions %d: %s" % (have["alone"], have["functions"], name))
           print("queue causes in all: %d" % len(causes))
           EOF
+      - name: Every unit run natively beside its models, four at once
+        # No emulator: UORC's agree compiles each unit under its own flags as a user-space program,
+        # runs each emitted function's original on seeded arenas, and runs the model on the same
+        # bytes. Only counts, verdict words and masked first lines leave the job.
+        run: |
+          set -eu
+          export PYTHONPATH="$PWD/uorc/src" UORC_MODELLED="$PWD/lifter/vv/kernel/modelled-lift"
+          mkdir -p agree
+          start=$(date +%s)
+          for p in parts/p??; do
+            ( n=0; while read -r cmd; do n=$((n+1)); o="agree/$(basename "$p")-$n"
+                code=0; timeout 120 python3 -m uorc agree --cmd "$cmd" --root "$PWD/linux" > "$o.out" 2> "$o.err" || code=$?
+                echo "$code" > "$o.code"
+              done < "$p" ) &
+          done
+          wait
+          echo "agree, every unit: $(( $(date +%s) - start )) s"
+          python3 - <<'EOF'
+          import glob, re
+          def mask(text):
+              return re.sub(r"\d{5,}", "N", re.sub(r"[^ ]*/[^ ]*", "P", re.sub(r"`[^`]*`", "Q", re.sub(r"'[^']*'", "Q", text))))[:160]
+          units = {"ran": 0, "refused": 0, "timeout": 0, "crashed": 0}
+          calls = {"agree": 0, "differ": 0, "no claim": 0}
+          emitted = refused_functions = 0
+          kinds, firsts, differing = {}, [], []
+          for code_path in sorted(glob.glob("agree/*.code")):
+              base = code_path[:-5]
+              code = int(open(code_path).read().strip() or 1)
+              out = open(base + ".out", encoding="utf-8", errors="replace").read()
+              err = open(base + ".err", encoding="utf-8", errors="replace").read()
+              if code == 124:
+                  units["timeout"] += 1
+                  continue
+              head = next((l for l in (out + "\n" + err).splitlines() if l.startswith("refused:")), None)
+              if code != 0:
+                  units["refused" if head else "crashed"] += 1
+                  line = head or (err.strip().splitlines() or ["(no message)"])[-1]
+                  word = mask(line)
+                  kinds[word[:90]] = kinds.get(word[:90], 0) + 1
+                  if len(firsts) < 5:
+                      firsts.append(word)
+                  continue
+              units["ran"] += 1
+              for line in out.splitlines():
+                  m = re.match(r"^([A-Za-z_][A-Za-z_0-9]*): agree (\d+), differ (\d+), no claim (\d+)$", line)
+                  if m:
+                      emitted += 1
+                      calls["agree"] += int(m.group(2)); calls["differ"] += int(m.group(3)); calls["no claim"] += int(m.group(4))
+                      if int(m.group(3)):
+                          differing.append(m.group(1))
+                  elif re.match(r"^[A-Za-z_][A-Za-z_0-9]*: refused", line):
+                      refused_functions += 1
+          print("agree units: " + ", ".join("%s %d" % kv for kv in units.items()))
+          print("agree functions: emitted %d, refused %d" % (emitted, refused_functions))
+          print("agree calls: " + ", ".join("%s %d" % kv for kv in calls.items()))
+          print("agree functions with a differing call: %d" % len(differing))
+          for name in sorted(differing)[:20]:
+              print("differs: " + name)
+          for word, count in sorted(kinds.items(), key=lambda kv: -kv[1])[:10]:
+              print("unit not run, by kind: %d: %s" % (count, word))
+          for word in firsts:
+              print("first lines: " + word)
+          EOF
       - name: Nothing of the table is kept
         if: always()
-        run: rm -rf out reg queue.jsonl queue.err parts linux built one.jsonl one.err
+        run: rm -rf out reg queue.jsonl queue.err parts linux built one.jsonl one.err agree
 
   acceptance:
     name: The memory emitter's own test text, held to LexLean
