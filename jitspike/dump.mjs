@@ -1,0 +1,11 @@
+import { readFile, writeFile } from "node:fs/promises";
+import { gunzipSync } from "node:zlib";
+import { pathToFileURL } from "node:url";
+const c = process.argv[2];
+const emu = await import(pathToFileURL(c + "/emulator.mjs").href);
+await emu.default({ module_or_path: await readFile(c + "/emulator.wasm") });
+const image = new emu.DevcontainerImage();
+image.add_layer("application/vnd.oci.image.layer.v1.tar+gzip", new Uint8Array(await readFile(c + "/layer.tar.gz")));
+await writeFile("data/rootfs.img", image.assemble_bootable(134217728));
+await writeFile("data/kernel.bin", gunzipSync(await readFile(c + "/kernel.gz")));
+console.log("dumped");
