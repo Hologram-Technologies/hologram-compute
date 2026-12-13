@@ -159,11 +159,13 @@ jobs:
                   timeout 300 "$bin" "$(basename "$f" .calls)" "$f" > "$d/one" 2>&1 || true
                   grep -E ': calls [0-9]+|first differing|no lifted definition' "$d/one" >> "$d/verdicts" || true
                 done
-                # one planted defect per unit: the first model with an agreeing call, flipped, must differ
+                # one planted defect per unit: the first model with an agreeing call and a returning original, flipped, must differ
                 for f in "$d"/calls/*.calls; do
                   [ -e "$f" ] || continue
                   sym=$(basename "$f" .calls)
                   grep -q -E "^$sym: calls [0-9]+ agree [1-9]" "$d/verdicts" || continue
+                  # only where the original returned: a call that trapped in both says nothing of the value
+                  awk '$5 !~ /^trap:/' "$f" | grep -q . || continue
                   timeout 300 "$bin" "planted:$sym" "$f" > "$d/one" 2>&1 || true
                   grep -q 'no lifted definition' "$d/one" && continue
                   cp "$d/one" "$d/planted.out"
