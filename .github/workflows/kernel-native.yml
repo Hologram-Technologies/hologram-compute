@@ -109,6 +109,7 @@ jobs:
           done < all.cmds
           echo "saved commands: $(wc -l < all.cmds); of C units: $(wc -l < c.cmds)"
       - name: Every unit, four at once
+        timeout-minutes: 270
         run: |
           set -eu
           export PYTHONPATH="$PWD/uorc/src" UORC_MODELLED="$PWD/holo/modelled-lift"
@@ -174,6 +175,7 @@ jobs:
           wait
           echo "every unit: $(( $(date +%s) - start )) s"
       - name: What the driver judged, in counts
+        if: always()
         run: |
           set -eu
           python3 - <<'EOF'
