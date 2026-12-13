@@ -335,8 +335,11 @@ fn main() {
                 let (snap, s) = m.sleep_now().unwrap_or_else(|e| fail(e));
                 println!("sleep_s {:.3}", t.elapsed().as_secs_f64());
                 println!(
-                    "snapshot {}\nsleep_bytes_written {}",
+                    "snapshot {}\npages_named {}\npages_hashed {}\nblocks_hashed {}\nsleep_bytes_written {}",
                     snap.as_str(),
+                    s.pages_named,
+                    s.pages_hashed,
+                    s.blocks_hashed,
                     s.bytes_written
                 );
             } else {
@@ -362,8 +365,11 @@ fn main() {
                 let (snap, s) = m.sleep_now().unwrap_or_else(|e| fail(e));
                 println!("sleep_s {:.3}", t.elapsed().as_secs_f64());
                 println!(
-                    "snapshot {}\nsleep_bytes_written {}",
+                    "snapshot {}\npages_named {}\npages_hashed {}\nblocks_hashed {}\nsleep_bytes_written {}",
                     snap.as_str(),
+                    s.pages_named,
+                    s.pages_hashed,
+                    s.blocks_hashed,
                     s.bytes_written
                 );
             } else {
