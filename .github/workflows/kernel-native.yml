@@ -155,6 +155,21 @@ jobs:
           def mask(text):
               return re.sub(r"\d{5,}", "N", re.sub(r"[^ ]*/[^ ]*", "P", re.sub(r"`[^`]*`", "Q", re.sub(r"'[^']*'", "Q", text.strip()))))[:160]
           stages, whys, totals, differing, absent = {}, {}, {}, [], 0
+          frames = {}   # a crash: its error's kind, and the last three frames inside UORC or modelled-lift (their code, not the unit's)
+          for err in sorted(glob.glob("work/*/agree.err") + glob.glob("work/*/emitted.err")):
+              text = open(err, errors="replace").read()
+              last = (text.strip().splitlines() or [""])[-1]
+              if "Traceback" not in text or not re.match(r"^[A-Za-z]+Error", last):
+                  continue
+              lines = text.splitlines()
+              own = []
+              for i, line in enumerate(lines):
+                  m = re.match(r'^  File "[^"]*/((?:uorc|modelled-lift)/[^"]+)", line (\d+), in (\w+)$', line)
+                  if m:
+                      code = lines[i + 1].strip() if i + 1 < len(lines) else ""
+                      own.append("%s:%s in %s: %s" % (m.group(1), m.group(2), m.group(3), code[:120]))
+              kind = re.sub(r"'[^']*'", "Q", last)[:60]
+              frames.setdefault(kind, (os.path.basename(err), own[-3:]))
           for d in sorted(glob.glob("work/*")):
               stage = open(os.path.join(d, "stage")).read().strip() if os.path.exists(os.path.join(d, "stage")) else "load"
               stages[stage] = stages.get(stage, 0) + 1
@@ -178,6 +193,10 @@ jobs:
               print("differs: " + name)
           for key, count in sorted(whys.items(), key=lambda kv: -kv[1])[:15]:
               print("stopped, by kind: %d: %s" % (count, key))
+          for kind, (where, own) in sorted(frames.items()):
+              print("crash %s (%s), last frames in UORC or modelled-lift:" % (kind, where))
+              for frame in own:
+                  print("  " + frame)
           EOF
       - name: Nothing of the kernel is kept
         if: always()
