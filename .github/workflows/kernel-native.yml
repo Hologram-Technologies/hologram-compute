@@ -224,6 +224,10 @@ jobs:
           print("units by the last stage reached: " + ", ".join("%s %d" % kv for kv in sorted(stages.items())))
           print("calls judged by the driver: " + " ".join("%s %d" % kv for kv in totals.items()))
           print("functions with a differing call: %d; calls files with no table entry: %d" % (len(differing), absent))
+          # an original that hit ud2 (a stubbed callee) and a model that trapped agree, but say nothing of a value
+          ill = sum(1 for f in glob.glob("work/*/calls/*.calls") if open(os.path.join(os.path.dirname(os.path.dirname(f)), "stage")).read().strip() == "judged"
+                    for line in open(f, errors="replace") if len(line.split()) > 4 and line.split()[4] == "trap:ill")
+          print("judged calls where the original trapped on ud2 (agree there means both trapped): %d" % ill)
           for name in sorted(differing)[:25]:
               print("differs: " + name)
           print("planted defects: caught %d, missed %d" % (len(planted["caught"]), len(planted["missed"])))
@@ -247,7 +251,7 @@ jobs:
             [ -d "$d" ] || continue
             o="published/$(basename "$d")"; mkdir -p "$o"
             for f in stage why emitted.lex lifted.json verdicts planted planted.out emitted.err agree.err check.out lake.out; do [ -e "$d/$f" ] && cp "$d/$f" "$o/" || true; done
-            [ -d "$d/calls" ] && [ -e "$d/planted" ] && cp -r "$d/calls" "$o/" || true
+            [ -d "$d/calls" ] && [ "$(cat "$d/stage" 2>/dev/null)" = judged ] && cp -r "$d/calls" "$o/" || true
             cmd=$(sed -n "$(basename "$d" | sed 's/.*-//')p" "parts/$(basename "$d" | sed 's/-.*//')" 2>/dev/null || true)
             [ -n "$cmd" ] && echo "${cmd#$PWD/linux/}" > "$o/unit" || true
           done
@@ -259,7 +263,7 @@ jobs:
           Each folder is one C unit: unit names its saved command, stage the last stage it reached,
           why what stopped it, emitted.lex the models, lifted.json their records, verdicts the
           driver's counts per function, planted the planted defect's outcome and planted.out the
-          driver's output on it, calls (for units with a planted defect) the recorded calls, and
+          driver's output on it, calls (for judged units) the recorded calls, and
           the .err and .out files what each stage printed.
           NOTICE
           echo "published: $(ls published | wc -l) units"
