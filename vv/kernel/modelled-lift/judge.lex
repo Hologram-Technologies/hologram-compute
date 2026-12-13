@@ -19,7 +19,7 @@ definition{
   name: judgeCall,
   parameters: [original : Nat, model : Nat, outside : Bool, globalsWithImports : Bool, intoData : Bool, valueSame : Bool, windowsSame : Bool, globalsSame : Bool],
   result: Nat,
-  body: (if (original =? 5) then (verdictDiffer) else (if outside then (verdictNoClaim) else (if globalsWithImports then (verdictNoClaim) else (if (original =? 2) then (verdictNoClaim) else (if (original =? 1) then (if (model =? 0) then (verdictNoClaim) else (if (model =? 1) then (verdictAgree) else (verdictDiffer))) else (if (original =? 3) then (if (model =? 0) then (verdictTrapped) else (verdictHarness)) else (if (original =? 4) then (if (model =? 0) then (verdictTrapped) else (verdictDiffer)) else (if (model =? 0) then (verdictNoClaim) else (if (model =? 1) then (verdictDiffer) else (judgeReturned intoData valueSame windowsSame globalsSame)))))))))
+  body: (if (original =? 5) then (verdictDiffer) else (if outside then (verdictNoClaim) else (if globalsWithImports then (verdictNoClaim) else (if (original =? 2) then (verdictNoClaim) else (if (original =? 1) then (if (model =? 0) then (verdictNoClaim) else (if (model =? 1) then (verdictAgree) else (verdictDiffer))) else (if (original =? 3) then (if (model =? 0) then (verdictTrapped) else (verdictHarness)) else (if (original =? 4) then (if (model =? 0) then (verdictTrapped) else (verdictDiffer)) else (if (model =? 0) then (verdictNoClaim) else (if (model =? 1) then (verdictDiffer) else (judgeReturned intoData valueSame windowsSame globalsSame))))))))))
 }
 
 definition{
