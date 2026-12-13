@@ -10,6 +10,9 @@ repository.workspace = true
 
 [dependencies]
 hologram-space = { workspace = true }
+# The guest network NAT and the 9P workspace server, shared with the native machine (`hologram-hv`)
+# and re-exported at `emulator::net` / `emulator::ninep`.
+hologram-guest-io = { workspace = true }
 libm = { workspace = true }
 # The x87 unit's 80-bit extended arithmetic, exactly rounded (LLVM's APFloat, ported to Rust).
 rustc_apfloat = "=0.2.3"
@@ -32,7 +35,7 @@ crate-type = ["lib"]
 
 [features]
 default = ["std"]
-std = ["hologram-space/std"]
+std = ["hologram-space/std", "hologram-guest-io/std"]
 # `cc44-trace` (off by default, dev-only) streams the x86-64 guest serial console
 # live to stderr and samples `rip`/TSC periodically — boot-progress visibility
 # for the CC-44 long-mode bring-up. Never enabled in CI or the default build.

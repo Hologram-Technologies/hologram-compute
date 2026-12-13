@@ -1882,6 +1882,7 @@ version = "0.14.0"
 dependencies = [
  "blake3",
  "dlmalloc",
+ "hologram-guest-io",
  "hologram-space",
  "libm",
  "rustc_apfloat",
@@ -1930,11 +1931,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hologram-guest-io"
+version = "0.14.0"
+
+[[package]]
 name = "hologram-hv"
 version = "0.14.0"
 dependencies = [
  "blake3",
- "hologram-emulator",
+ "hologram-guest-io",
  "hologram-hv-policy",
  "hologram-space",
  "kvm-bindings",

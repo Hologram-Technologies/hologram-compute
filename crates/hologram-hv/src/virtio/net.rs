@@ -18,7 +18,7 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::Duration;
 
-use hologram_emulator::emulator::net::{Egress, EgressStatus, Nat, StdIngress, GUEST_MAC};
+use hologram_guest_io::net::{Egress, EgressStatus, Nat, StdIngress, GUEST_MAC};
 
 use super::{Device, GuestMem, Queue, F_VERSION_1};
 use crate::policy;

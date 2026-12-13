@@ -36,6 +36,7 @@ members = [
     "crates/hologram-net",
     "crates/hologram-store",
     "crates/hologram-runtime",
+    "crates/hologram-guest-io",
     "crates/hologram-emulator",
     "crates/hologram-hv",
     "crates/hologram-hv-policy",
@@ -66,6 +67,7 @@ default-members = [
     "crates/hologram-net",
     "crates/hologram-store",
     "crates/hologram-runtime",
+    "crates/hologram-guest-io",
     "crates/hologram-emulator",
     "spaces/holospaces",
 ]
@@ -114,6 +116,7 @@ hologram-tck            = { version = "=0.14.0", path = "crates/hologram-tck", d
 hologram-net            = { version = "=0.14.0", path = "crates/hologram-net", default-features = false }
 hologram-store          = { version = "=0.14.0", path = "crates/hologram-store", default-features = false }
 hologram-runtime        = { version = "=0.14.0", path = "crates/hologram-runtime", default-features = false }
+hologram-guest-io       = { version = "=0.14.0", path = "crates/hologram-guest-io", default-features = false }
 hologram-emulator       = { version = "=0.14.0", path = "crates/hologram-emulator", default-features = false }
 hologram-hv-policy      = { version = "=0.14.0", path = "crates/hologram-hv-policy" }
 

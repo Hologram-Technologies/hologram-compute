@@ -10,8 +10,9 @@ repository.workspace = true
 
 [dependencies]
 hologram-space = { workspace = true, features = ["std"] }
-# The guest network's NAT (ARP, DHCP, DNS, TCP) and the workspace's 9P server: the tab's own code.
-hologram-emulator = { workspace = true, features = ["std"] }
+# The guest network's NAT (ARP, DHCP, DNS, TCP) and the workspace's 9P server: the tab's own code, in
+# the crate it shares with the emulator, so this machine builds none of the emulator's processor cores.
+hologram-guest-io = { workspace = true, features = ["std"] }
 blake3 = { version = ">=1.8, <2" }
 # The kernel's own payload (zstd, or gzip as Alpine packs it) is unpacked once to its ELF, whose PVH note is
 # the entry; gzip also unpacks the modules of a kernel that cannot decompress them itself.
