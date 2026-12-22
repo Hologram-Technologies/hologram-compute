@@ -23,7 +23,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hologram_space::{KappaLabel71, PieceTree};
+use hologram_space::{KappaLabel71, KappaStore, PieceTree};
 
 use crate::kappa::{self, Names};
 use crate::pack::PackStore;
