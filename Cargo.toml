@@ -124,7 +124,7 @@ redb               = "4"
 # second, non-κ naming surface (SPINE-1 violation) — we replaced it with a pure-κ TCP
 # transport: `hologram-net-tcp` (κ-XOR Kademlia, peers identified by `address_bytes(PeerEndpoint)`,
 # verify-on-receipt at every hop). See architecture §11.1.
-wasmtime           = { version = "=48.0.11", default-features = false, features = ["cranelift", "runtime"] }
+wasmtime           = { version = "=48.0.12", default-features = false, features = ["cranelift", "runtime"] }
 
 uor-foundation     = "0.5.2"
 uor-foundation-sdk = "0.5.2"
