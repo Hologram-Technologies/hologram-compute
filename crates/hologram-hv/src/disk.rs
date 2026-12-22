@@ -81,9 +81,6 @@ impl Bits {
             *w &= !(1 << (i % 64));
         }
     }
-    fn clear_all(&mut self) {
-        self.0.iter_mut().for_each(|w| *w = 0);
-    }
     fn ones(&self) -> impl Iterator<Item = u64> + '_ {
         self.0.iter().enumerate().flat_map(|(i, w)| {
             let w = *w;
@@ -558,6 +555,7 @@ impl KappaDisk {
         #[cfg(test)]
         self.cut(SaveStep::Write)?;
         let (named, saved) = self.name_fresh()?;
+        let count = saved.len() as u64;
         #[cfg(test)]
         Self::stopped(stop, SaveStep::Write)?;
         // Sync: the pack and its index.
@@ -566,6 +564,12 @@ impl KappaDisk {
         self.store.flush()?;
         #[cfg(test)]
         Self::stopped(stop, SaveStep::Sync)?;
+        // A save that failed after its list moved in, while this disk ran on, left `list.prev` as
+        // the list the mark names: put the folder back first, as an open does, so this save
+        // cannot write over it.
+        if dir.join(LIST_PREV).exists() {
+            read_mark(&mark)?;
+        }
         // List: every name over the base.
         #[cfg(test)]
         self.cut(SaveStep::List)?;
@@ -595,8 +599,11 @@ impl KappaDisk {
         sync_dir(&dir)?;
         let _ = fs::remove_file(&prev);
         self.named = named;
-        self.fresh.clear_all();
-        Ok(saved)
+        // Exactly the blocks this save named are no longer fresh.
+        for b in saved {
+            self.fresh.clear(b);
+        }
+        Ok(count)
     }
 
     /// Test builds: fail this save at `step` when asked to.
@@ -832,7 +839,7 @@ impl KappaDisk {
     /// Put every fresh block in the store, each checked against its digest first, and return the
     /// names over the base that would result, with the count of fresh blocks; nothing is
     /// changed until the caller takes them. A flush and a sleep both name through this.
-    fn name_fresh(&mut self) -> Result<(Vec<Entry>, u64), DiskError> {
+    fn name_fresh(&mut self) -> Result<(Vec<Entry>, Vec<u64>), DiskError> {
         let mut block = vec![0u8; BLOCK as usize];
         let fresh: Vec<u64> = self.fresh.ones().collect();
         let mut new = Vec::with_capacity(fresh.len());
@@ -864,7 +871,7 @@ impl KappaDisk {
                 i += 1;
             }
         }
-        Ok((merged, fresh.len() as u64))
+        Ok((merged, fresh))
     }
 
     /// Name every block written since the last sleep, putting new ones in the store, and return
@@ -876,7 +883,10 @@ impl KappaDisk {
     pub fn sleep_names(&mut self) -> Result<(Names, Vec<u64>, u64), DiskError> {
         let (named, hashed) = self.name_fresh()?;
         self.named = named;
-        self.fresh.clear_all();
+        for &b in &hashed {
+            self.fresh.clear(b);
+        }
+        let hashed = hashed.len() as u64;
         Ok((
             self.named.iter().map(|(b, d, _)| (*b, *d)).collect(),
             self.named.iter().map(|(_, _, o)| *o).collect(),
@@ -1699,6 +1709,34 @@ mod tests {
     // HCI-121: a save stopped between its list and its mark leaves the last saved state, even
     // twice in a row (the open after the first stop puts the folder back, so the second cannot
     // write over the only list the mark names); on a first save, the state before it.
+    // A save that fails after its list moved in, while the disk runs on, then a save stopped at
+    // the same place: the open after gives the last save that was whole.
+    #[test]
+    fn a_save_failed_after_its_list_then_stopped_keeps_the_last_save() {
+        let dir = folder("tfl");
+        {
+            let p = place(&dir);
+            let mut d = fresh(&p);
+            write_block(&mut d, 5, 1);
+            d.flush().unwrap();
+            write_block(&mut d, 5, 2);
+            d.stop_after(SaveStep::ListIn);
+            assert!(d.flush().is_err(), "the mark is not put in place");
+            write_block(&mut d, 5, 3);
+            d.stop_after(SaveStep::ListIn);
+            assert!(d.flush().is_err());
+        }
+        let p = place(&dir);
+        let mut e = reopened(&p, None).unwrap();
+        assert_eq!(
+            block(&mut e, 5).unwrap(),
+            vec![1u8; B],
+            "the last whole save"
+        );
+        drop((e, p));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_save_stopped_between_list_and_mark_keeps_the_last_save() {
         let dir = folder("tlm");
