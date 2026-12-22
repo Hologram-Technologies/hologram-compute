@@ -815,7 +815,11 @@ mod tests {
         run_child(&dir, true);
         let p = place(&dir);
         let mut e = reopened(&p, None).unwrap();
-        assert_eq!(block(&mut e, 3).unwrap(), vec![7u8; B], "a flushed write survives a kill");
+        assert_eq!(
+            block(&mut e, 3).unwrap(),
+            vec![7u8; B],
+            "a flushed write survives a kill"
+        );
         drop((e, p));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -920,10 +924,18 @@ mod tests {
         let p = place(&dir);
         let mut d = fresh(&p);
         assert_eq!(block(&mut d, 0).unwrap(), image_block(0));
-        assert_eq!(block(&mut d, 0).unwrap(), image_block(0), "control: nothing changed");
+        assert_eq!(
+            block(&mut d, 0).unwrap(),
+            image_block(0),
+            "control: nothing changed"
+        );
         change_byte(&dir.join("img"), 10);
         if let Ok(got) = block(&mut d, 0) {
-            assert_eq!(got, image_block(0), "a changed image byte reached the guest");
+            assert_eq!(
+                got,
+                image_block(0),
+                "a changed image byte reached the guest"
+            );
         }
         drop((d, p));
         let _ = std::fs::remove_dir_all(&dir);
@@ -936,10 +948,18 @@ mod tests {
         let p = place(&dir);
         let mut d = fresh(&p);
         write_block(&mut d, 2, 3);
-        assert_eq!(block(&mut d, 2).unwrap(), vec![3u8; B], "control: nothing changed");
+        assert_eq!(
+            block(&mut d, 2).unwrap(),
+            vec![3u8; B],
+            "control: nothing changed"
+        );
         change_byte(&dir.join("ov"), (2 * B + 5) as u64);
         if let Ok(got) = block(&mut d, 2) {
-            assert_eq!(got, vec![3u8; B], "a changed written byte reached the guest");
+            assert_eq!(
+                got,
+                vec![3u8; B],
+                "a changed written byte reached the guest"
+            );
         }
         drop((d, p));
         let _ = std::fs::remove_dir_all(&dir);
@@ -958,15 +978,24 @@ mod tests {
         };
         let (dir, p, mut d) = bad("t7a");
         let _ = d.write((2 * B + 1024) as u64, &[4u8; 512]);
-        assert!(block(&mut d, 2).is_err(), "(a) a bad byte under a small write is refused");
+        assert!(
+            block(&mut d, 2).is_err(),
+            "(a) a bad byte under a small write is refused"
+        );
         drop((d, p));
         let _ = std::fs::remove_dir_all(&dir);
         let (dir, p, mut d) = bad("t7b");
-        assert!(d.flush().is_err(), "(b) a flush does not save a bad byte as good");
+        assert!(
+            d.flush().is_err(),
+            "(b) a flush does not save a bad byte as good"
+        );
         drop((d, p));
         let _ = std::fs::remove_dir_all(&dir);
         let (dir, p, mut d) = bad("t7c");
-        assert!(d.sleep_names().is_err(), "(c) a sleep does not name a bad byte as good");
+        assert!(
+            d.sleep_names().is_err(),
+            "(c) a sleep does not name a bad byte as good"
+        );
         drop((d, p));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1049,10 +1078,16 @@ mod tests {
         let older = address_bytes(b"the disk state a sleep was made over");
         let newer = address_bytes(b"the disk state saved since");
         assert!(
-            matches!(wake_allowed(&older, &newer), Err(DiskError::Refused(Refusal::Wake))),
+            matches!(
+                wake_allowed(&older, &newer),
+                Err(DiskError::Refused(Refusal::Wake))
+            ),
             "an older sleep is refused as disk.wake"
         );
-        assert!(wake_allowed(&newer, &newer).is_ok(), "the sleep of the last save wakes");
+        assert!(
+            wake_allowed(&newer, &newer).is_ok(),
+            "the sleep of the last save wakes"
+        );
     }
 
     // 12. HCI-120: a flush saves what is new, and a flush with nothing new saves nothing.
@@ -1092,7 +1127,11 @@ mod tests {
         }
         let p = place(&dir);
         let mut e = reopened(&p, None).unwrap();
-        assert_eq!(block(&mut e, 9).unwrap(), good, "the good bytes come back after a stop");
+        assert_eq!(
+            block(&mut e, 9).unwrap(),
+            good,
+            "the good bytes come back after a stop"
+        );
         drop((e, p));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1117,7 +1156,10 @@ mod tests {
                 len,
                 "opening the store keeps every record after a damaged one"
             );
-            assert!(s.locate(&kappa::digest(&second)).is_some(), "the later record is still found");
+            assert!(
+                s.locate(&kappa::digest(&second)).is_some(),
+                "the later record is still found"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
 
@@ -1139,7 +1181,11 @@ mod tests {
         }
         let p = place(&dir);
         let mut e = reopened(&p, None).unwrap();
-        assert_eq!(block(&mut e, 2).unwrap(), second, "the second flush's block reads back");
+        assert_eq!(
+            block(&mut e, 2).unwrap(),
+            second,
+            "the second flush's block reads back"
+        );
         assert!(
             matches!(block(&mut e, 1), Err(DiskError::Mismatch(_))),
             "only the block whose newest copy is damaged is refused, as disk.block"
@@ -1165,7 +1211,11 @@ mod tests {
             "a half-written block is refused until a whole write replaces it"
         );
         write_block(&mut d, 4, 3);
-        assert_eq!(block(&mut d, 4).unwrap(), vec![3u8; B], "a whole write replaces it");
+        assert_eq!(
+            block(&mut d, 4).unwrap(),
+            vec![3u8; B],
+            "a whole write replaces it"
+        );
         drop((d, p));
         let _ = std::fs::remove_dir_all(&dir);
     }
