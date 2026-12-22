@@ -22,8 +22,11 @@ pub struct Config {
     pub vcpus: u32,
     /// The κ store directory (pieces, manifests).
     pub store: PathBuf,
-    /// A scratch directory for the disk overlay.
+    /// A scratch directory for the disk overlay of a machine with no disk folder.
     pub scratch: PathBuf,
+    /// The machine's own disk folder: its saved disk (the mark and its list), its overlay while
+    /// it runs, and its lock. `None` is a disk that keeps nothing once the machine stops.
+    pub disk_dir: Option<PathBuf>,
     /// Names the guest may reach (and their subdomains); empty means no network at all.
     pub allow: Vec<String>,
     /// Copy the guest's console to standard error as it is written.
@@ -47,6 +50,7 @@ impl Default for Config {
             vcpus: 4,
             store: PathBuf::from("hvstore"),
             scratch: std::env::temp_dir(),
+            disk_dir: None,
             allow: Vec::new(),
             echo_console: false,
             listeners: Listeners::default(),
@@ -227,16 +231,29 @@ pub enum MachineError {
     /// The model refuses what the call carries: a screen size, an input event or a port
     /// outside what the machine offers.
     Outside(&'static str),
+    /// The disk refuses by name (HCI-117 to HCI-123).
+    Disk(crate::disk::Refusal),
+}
+
+impl From<crate::disk::DiskError> for MachineError {
+    fn from(e: crate::disk::DiskError) -> Self {
+        match e {
+            crate::disk::DiskError::Refused(r) => Self::Disk(r),
+            e => Self::Store(format!("disk: {e:?}")),
+        }
+    }
 }
 
 impl MachineError {
     /// The error's name on the page: `machine.grant`, `machine.busy`, `machine.call` for the
-    /// model's refusals, `machine.failed` for anything else.
+    /// model's refusals, the disk's own name (`disk.mark`, …) for its refusals, `machine.failed`
+    /// for anything else.
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
             Self::Refused(a) => a.code().unwrap_or("machine.failed"),
             Self::Outside(_) => "machine.call",
+            Self::Disk(r) => crate::disk::refusal_name(*r as u8),
             _ => "machine.failed",
         }
     }

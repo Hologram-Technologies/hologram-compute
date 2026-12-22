@@ -9,10 +9,18 @@
 //!   marked fresh. At sleep each fresh block is hashed and put in the store if new, and becomes a
 //!   name. A woken machine's disk is the base plus those names; a named block is read from the
 //!   store and checked against its name.
+//! - **Save.** A flush saves the fresh blocks into the store, then writes the list of every name
+//!   over the base (`list`) and the mark that names the list (`mark`) into the machine's own disk
+//!   folder ([`KappaDisk::flush`]). A start after a stop reads the disk through the list its mark
+//!   names ([`KappaDisk::reopen`]).
+//! - **Checked bytes.** Every block the overlay holds carries its digest, checked on each read: an
+//!   image block once its piece is verified (copied in, never fresh), a written block when it is
+//!   written. A block whose write failed is refused until a whole write replaces it.
 
-use std::fs::File;
-use std::io;
-use std::path::Path;
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hologram_space::{KappaLabel71, PieceTree};
@@ -68,6 +76,11 @@ impl Bits {
             *w |= 1 << (i % 64);
         }
     }
+    fn clear(&mut self, i: u64) {
+        if let Some(w) = self.0.get_mut((i / 64) as usize) {
+            *w &= !(1 << (i % 64));
+        }
+    }
     fn clear_all(&mut self) {
         self.0.iter_mut().for_each(|w| *w = 0);
     }
@@ -108,6 +121,15 @@ pub struct KappaDisk {
     /// where its piece sits in the pack. A block written since is `present` and `fresh`, which
     /// take precedence; the list is rebuilt at sleep.
     named: Vec<(u64, [u8; 32], u64)>,
+    /// The digest of each block the overlay holds, recorded when it is written or copied in and
+    /// checked on every read (HCI-118).
+    digests: HashMap<u64, [u8; 32]>,
+    /// Blocks whose last write failed: refused until a whole write replaces them (HCI-119).
+    torn: Bits,
+    /// The machine's mark, its list beside it; `None` is a disk that keeps nothing once closed.
+    mark: Option<PathBuf>,
+    /// The lock on the machine's disk folder, held for as long as the disk is open.
+    _lock: Option<File>,
     store: Arc<PackStore>,
     /// Counters.
     pub stats: DiskStats,
@@ -131,6 +153,8 @@ pub(crate) enum SaveStep {
     List,
     /// The new mark is written, not yet in place.
     Mark,
+    /// Within the renames: the new list is in place, the new mark not yet.
+    ListIn,
     /// The new mark is renamed into place, its folder not yet synced.
     Rename,
 }
@@ -163,15 +187,210 @@ pub fn refusal_name(code: u8) -> &'static str {
 
 /// Whether a sleep made over the disk state `slept` may be woken while the disk's last save is
 /// `now` (HCI-123): only when they are the same; otherwise it is refused as disk.wake and the
-/// machine starts cold on the newer disk. The backends ask it before a wake.
-///
-/// Until the save is written (the next commit) it keeps today's behaviour: every sleep
-/// may be woken.
+/// machine starts cold on the newer disk. The backends ask it before a wake ([`wake_check`]).
 ///
 /// # Errors
 ///
 /// [`DiskError::Refused`] with [`Refusal::Wake`].
-pub fn wake_allowed(_slept: &KappaLabel71, _now: &KappaLabel71) -> Result<(), DiskError> {
+pub fn wake_allowed(slept: &KappaLabel71, now: &KappaLabel71) -> Result<(), DiskError> {
+    if slept == now {
+        Ok(())
+    } else {
+        Err(DiskError::Refused(Refusal::Wake))
+    }
+}
+
+/// Whether the sleep `slept` may be woken over the disk whose mark is the file `mark`: the mark
+/// the sleep recorded ([`PackStore::locator_mark`]) and the mark now are the same, or neither
+/// exists (a sleep and a disk from before marks).
+///
+/// # Errors
+///
+/// [`DiskError::Refused`]: [`Refusal::Wake`] for a disk saved since the sleep, [`Refusal::Mark`]
+/// for a mark that is gone.
+pub fn wake_check(store: &PackStore, slept: &KappaLabel71, mark: &Path) -> Result<(), DiskError> {
+    match (store.locator_mark(slept), mark_kappa(mark)?) {
+        (None, None) => Ok(()),
+        (Some(s), Some(n)) => wake_allowed(&s, &n),
+        (Some(_), None) => Err(DiskError::Refused(Refusal::Mark)),
+        (None, Some(_)) => Err(DiskError::Refused(Refusal::Wake)),
+    }
+}
+
+/// The κ of the mark in the file `mark` (the whole file's bytes), or `None` when there is none.
+///
+/// # Errors
+///
+/// [`DiskError::Io`] for a mark that is there but cannot be read.
+pub fn mark_kappa(mark: &Path) -> Result<Option<KappaLabel71>, DiskError> {
+    match fs::read(mark) {
+        Ok(b) => Ok(Some(hologram_space::kappa::address_bytes(&b))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The files of a machine's disk folder beside its mark.
+const LIST: &str = "list";
+const LIST_TMP: &str = "list.tmp";
+const LIST_PREV: &str = "list.prev";
+const MARK_TMP: &str = "mark.tmp";
+const MARK_MAGIC: &[u8; 8] = b"HVMARK01";
+/// One name in a list: the block, its digest, its piece's offset in the pack.
+const ENTRY: usize = 48;
+
+type Entry = (u64, [u8; 32], u64);
+
+fn list_bytes(named: &[Entry]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(named.len() * ENTRY);
+    for (b, d, off) in named {
+        out.extend_from_slice(&b.to_le_bytes());
+        out.extend_from_slice(d);
+        out.extend_from_slice(&off.to_le_bytes());
+    }
+    out
+}
+
+/// A list's names, or `None` for bytes that are not a list of ascending blocks.
+fn parse_list(bytes: &[u8]) -> Option<Vec<Entry>> {
+    if bytes.len() % ENTRY != 0 {
+        return None;
+    }
+    let mut out: Vec<Entry> = Vec::with_capacity(bytes.len() / ENTRY);
+    for e in bytes.chunks_exact(ENTRY) {
+        let b = u64::from_le_bytes(e[..8].try_into().ok()?);
+        let d: [u8; 32] = e[8..40].try_into().ok()?;
+        let off = u64::from_le_bytes(e[40..].try_into().ok()?);
+        if out.last().is_some_and(|l| l.0 >= b) {
+            return None;
+        }
+        out.push((b, d, off));
+    }
+    Some(out)
+}
+
+/// A mark: the magic, the list's digest, and the digest of those two, so a damaged mark is seen.
+fn mark_bytes(list_digest: &[u8; 32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(72);
+    out.extend_from_slice(MARK_MAGIC);
+    out.extend_from_slice(list_digest);
+    let check = kappa::digest(&out);
+    out.extend_from_slice(&check);
+    out
+}
+
+/// The list's digest a mark names, or `None` for bytes that are not a whole mark.
+fn parse_mark(bytes: &[u8]) -> Option<[u8; 32]> {
+    if bytes.len() != 72
+        || &bytes[..8] != MARK_MAGIC
+        || kappa::digest(&bytes[..40])[..] != bytes[40..]
+    {
+        return None;
+    }
+    bytes[8..40].try_into().ok()
+}
+
+/// The names the mark `mark` names, or `None` when the disk was never saved; the folder is then
+/// put back to what was decided, before anything else writes in it (the caller holds its lock).
+///
+/// A mark that is gone while its list is there, with no new mark being written, is a mark
+/// removed (disk.mark). A first save that stopped before its mark was in place leaves the state
+/// before it: its list and mark are removed. The list the mark names is `list`, or `list.prev`
+/// when a save stopped between its renames: then `list.prev` is renamed back to `list`, so the
+/// next save cannot write over the only list the mark names. Files a stopped save left are
+/// removed.
+fn read_mark(mark: &Path) -> Result<Option<Vec<Entry>>, DiskError> {
+    let dir = mark.parent().unwrap_or(Path::new("."));
+    let (list_path, prev) = (dir.join(LIST), dir.join(LIST_PREV));
+    let bytes = match fs::read(mark) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if list_path.exists() && !dir.join(MARK_TMP).exists() {
+                return Err(DiskError::Refused(Refusal::Mark));
+            }
+            for name in [LIST, LIST_TMP, MARK_TMP] {
+                let _ = fs::remove_file(dir.join(name));
+            }
+            return Ok(None);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let want = parse_mark(&bytes).ok_or(DiskError::Refused(Refusal::Mark))?;
+    // Matched and parsed before the folder is touched: a refusal leaves it as found.
+    let named = |p: &Path| {
+        fs::read(p)
+            .ok()
+            .filter(|l| kappa::digest(l) == want)
+            .and_then(|l| parse_list(&l))
+    };
+    let list = match named(&list_path) {
+        Some(l) => l,
+        None => {
+            let l = named(&prev).ok_or(DiskError::Refused(Refusal::Mark))?;
+            fs::rename(&prev, &list_path)?;
+            l
+        }
+    };
+    for name in [LIST_PREV, LIST_TMP, MARK_TMP] {
+        let _ = fs::remove_file(dir.join(name));
+    }
+    Ok(Some(list))
+}
+
+/// The disk names of the sleep `slept`, with where each sits in the pack.
+fn sleep_map(store: &PackStore, slept: &KappaLabel71) -> Result<Vec<Entry>, DiskError> {
+    let (bytes, offsets) = match store.read_locator(slept) {
+        Some((m, o, _)) => (m, Some(o)),
+        None => (
+            store
+                .get(slept)
+                .map_err(|_| DiskError::Refused(Refusal::Missing))?
+                .ok_or(DiskError::Refused(Refusal::Missing))?
+                .to_vec(),
+            None,
+        ),
+    };
+    if hologram_space::kappa::address_bytes(&bytes) != *slept {
+        return Err(DiskError::Mismatch(u64::MAX));
+    }
+    let man = kappa::Manifest::decode(&bytes).map_err(|_| DiskError::Mismatch(u64::MAX))?;
+    let disk_offsets = offsets
+        .filter(|o| o.len() == man.ram.len() + man.disk_blocks.len())
+        .map(|o| o[man.ram.len()..].to_vec());
+    map_of(&man.disk_blocks, disk_offsets.as_deref(), store)
+}
+
+/// `named` with where each block's piece sits: from `offsets` when given, else the index.
+fn map_of(
+    named: &Names,
+    offsets: Option<&[u64]>,
+    store: &PackStore,
+) -> Result<Vec<Entry>, DiskError> {
+    let mut map = Vec::with_capacity(named.len());
+    for (i, (b, d)) in named.iter().enumerate() {
+        let off = match offsets.and_then(|o| o.get(i)) {
+            Some(o) => *o,
+            None => store.locate(d).ok_or(DiskError::Missing(*b))?.0,
+        };
+        map.push((*b, *d, off));
+    }
+    Ok(map)
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut f = File::create(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
+/// Make the renames in `dir` durable. On Windows a folder cannot be opened for this through the
+/// standard library, so there it does nothing, and the renames rest on the file system's own
+/// journal of its metadata.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
     Ok(())
 }
 
@@ -200,6 +419,7 @@ impl KappaDisk {
     /// A disk over the published blob in `base` (whose piece table is `tree`), with an empty
     /// overlay in `overlay` and the blocks `named` written over it; `offsets`, when the pack has
     /// a locator for them, says where each named block's piece is (otherwise the index does).
+    /// A flush saves it under `mark`; with no mark it keeps nothing once closed.
     ///
     /// # Errors
     ///
@@ -214,15 +434,32 @@ impl KappaDisk {
         named: &Names,
         offsets: Option<&[u64]>,
         store: Arc<PackStore>,
+        mark: Option<&Path>,
     ) -> Result<Self, DiskError> {
-        let mut map = Vec::with_capacity(named.len());
-        for (i, (b, d)) in named.iter().enumerate() {
-            let off = match offsets.and_then(|o| o.get(i)) {
-                Some(o) => *o,
-                None => store.locate(d).ok_or(DiskError::Missing(*b))?.0,
-            };
-            map.push((*b, *d, off));
-        }
+        let map = map_of(named, offsets, &store)?;
+        Self::build(
+            base,
+            base_kappa,
+            tree,
+            tree_kappa,
+            overlay,
+            map,
+            store,
+            mark.map(Path::to_path_buf),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        base: File,
+        base_kappa: KappaLabel71,
+        tree: PieceTree,
+        tree_kappa: KappaLabel71,
+        overlay: File,
+        named: Vec<Entry>,
+        store: Arc<PackStore>,
+        mark: Option<PathBuf>,
+    ) -> Result<Self, DiskError> {
         tree.verify_root(&base_kappa)
             .map_err(|_| DiskError::Mismatch(u64::MAX))?;
         let blocks = tree.len().div_ceil(BLOCK);
@@ -235,7 +472,11 @@ impl KappaDisk {
             overlay,
             present: Bits::new(blocks),
             fresh: Bits::new(blocks),
-            named: map,
+            named,
+            digests: HashMap::new(),
+            torn: Bits::new(blocks),
+            mark,
+            _lock: None,
             tree,
             store,
             stats: DiskStats::default(),
@@ -247,11 +488,8 @@ impl KappaDisk {
     }
 
     /// The disk at its last save: the blocks its mark (the file `mark`) names, over the base,
-    /// under the empty `overlay`; a store made before marks opens at the blocks of `last_sleep`,
-    /// its last sleep.
-    ///
-    /// Until the save is written (the next commit) it keeps today's behaviour: a cold
-    /// start, the base under an empty overlay, whatever was saved.
+    /// under the empty `overlay`; a disk never saved opens at the blocks of `last_sleep`, its last
+    /// sleep, when given, else at the base.
     ///
     /// # Errors
     ///
@@ -264,35 +502,120 @@ impl KappaDisk {
         tree_kappa: KappaLabel71,
         overlay: File,
         store: Arc<PackStore>,
-        _mark: &Path,
-        _last_sleep: Option<&KappaLabel71>,
+        mark: &Path,
+        last_sleep: Option<&KappaLabel71>,
     ) -> Result<Self, DiskError> {
-        Self::new(
+        let named = match (read_mark(mark)?, last_sleep) {
+            (Some(list), _) => list,
+            (None, Some(k)) => sleep_map(&store, k)?,
+            (None, None) => Vec::new(),
+        };
+        Self::build(
             base,
             base_kappa,
             tree,
             tree_kappa,
             overlay,
-            &Vec::new(),
-            None,
+            named,
             store,
+            Some(mark.to_path_buf()),
         )
+    }
+
+    /// Hold `lock`, the machine folder's lock, for as long as the disk is open.
+    pub(crate) fn hold(&mut self, lock: File) {
+        self._lock = Some(lock);
+    }
+
+    /// The κ of this disk's mark now, or `None` when it has none.
+    ///
+    /// # Errors
+    ///
+    /// [`DiskError::Io`].
+    pub fn mark_kappa(&self) -> Result<Option<KappaLabel71>, DiskError> {
+        self.mark.as_deref().map_or(Ok(None), mark_kappa)
     }
 
     /// Save every block written since the last save, then the list of names, then the mark, in
     /// HCI-121's order, and say how many blocks were saved; the device answers a flush as done
-    /// only when this is Ok (HCI-120).
-    ///
-    /// Until the save is written (the next commit) it keeps today's behaviour: nothing is
-    /// saved before a sleep, and the answer is Ok.
+    /// only when this is Ok (HCI-120). A save that fails leaves every block it did not save
+    /// fresh. A disk with no mark keeps nothing, and saves nothing.
     ///
     /// # Errors
     ///
     /// [`DiskError`]; [`DiskError::Refused`] with [`Refusal::Unsaved`] when the save failed.
     pub fn flush(&mut self) -> Result<u64, DiskError> {
         #[cfg(test)]
-        let _stop = self.stop.take();
-        Ok(0)
+        let stop = self.stop.take();
+        let Some(mark) = self.mark.clone() else {
+            return Ok(0);
+        };
+        if self.fresh.ones().next().is_none() {
+            return Ok(0);
+        }
+        let dir = mark.parent().unwrap_or(Path::new(".")).to_path_buf();
+        // Write: the fresh blocks, each checked against its digest, into the pack.
+        #[cfg(test)]
+        self.cut(SaveStep::Write)?;
+        let (named, saved) = self.name_fresh()?;
+        #[cfg(test)]
+        Self::stopped(stop, SaveStep::Write)?;
+        // Sync: the pack and its index.
+        #[cfg(test)]
+        self.cut(SaveStep::Sync)?;
+        self.store.flush()?;
+        #[cfg(test)]
+        Self::stopped(stop, SaveStep::Sync)?;
+        // List: every name over the base.
+        #[cfg(test)]
+        self.cut(SaveStep::List)?;
+        let list = list_bytes(&named);
+        write_synced(&dir.join(LIST_TMP), &list)?;
+        #[cfg(test)]
+        Self::stopped(stop, SaveStep::List)?;
+        // Mark: the list's digest, not yet in place.
+        #[cfg(test)]
+        self.cut(SaveStep::Mark)?;
+        write_synced(&dir.join(MARK_TMP), &mark_bytes(&kappa::digest(&list)))?;
+        #[cfg(test)]
+        Self::stopped(stop, SaveStep::Mark)?;
+        // Rename: the old list kept aside until the folder is synced, then the new list and mark.
+        #[cfg(test)]
+        self.cut(SaveStep::Rename)?;
+        let (list_path, prev) = (dir.join(LIST), dir.join(LIST_PREV));
+        if list_path.exists() {
+            fs::rename(&list_path, &prev)?;
+        }
+        fs::rename(dir.join(LIST_TMP), &list_path)?;
+        #[cfg(test)]
+        Self::stopped(stop, SaveStep::ListIn)?;
+        fs::rename(dir.join(MARK_TMP), &mark)?;
+        #[cfg(test)]
+        Self::stopped(stop, SaveStep::Rename)?;
+        sync_dir(&dir)?;
+        let _ = fs::remove_file(&prev);
+        self.named = named;
+        self.fresh.clear_all();
+        Ok(saved)
+    }
+
+    /// Test builds: fail this save at `step` when asked to.
+    #[cfg(test)]
+    fn cut(&mut self, step: SaveStep) -> Result<(), DiskError> {
+        if self.fail == Some(step) {
+            self.fail = None;
+            return Err(DiskError::Refused(Refusal::Unsaved));
+        }
+        Ok(())
+    }
+
+    /// Test builds: stop this save after `step`, as a stop would, when asked to.
+    #[cfg(test)]
+    fn stopped(stop: Option<SaveStep>, step: SaveStep) -> Result<(), DiskError> {
+        if stop == Some(step) {
+            return Err(DiskError::Io(io::Error::other("stopped (test)")));
+        }
+        Ok(())
     }
 
     /// Test builds: make the next save fail at `step`.
@@ -330,6 +653,13 @@ impl KappaDisk {
         self.tree.is_empty()
     }
 
+    fn block_len(&self, b: u64) -> usize {
+        (BLOCK.min(self.len() - b * BLOCK)) as usize
+    }
+
+    /// Verify `piece` the first time any byte of it is read, and copy its blocks still on the base
+    /// into the overlay with their digests: checked once and kept, never read from the image
+    /// again, and never fresh (HCI-118).
     fn ensure_piece(&mut self, piece: u64) -> Result<(), DiskError> {
         if self.verified.get(piece) {
             return Ok(());
@@ -343,19 +673,47 @@ impl KappaDisk {
         self.tree
             .verify_piece(piece, &buf)
             .map_err(|_| DiskError::Mismatch(piece))?;
+        for b in r.start / BLOCK..r.end.div_ceil(BLOCK) {
+            if !self.present.get(b) && self.named_at(b).is_none() {
+                let at = (b * BLOCK - r.start) as usize;
+                let bytes = &buf[at..at + self.block_len(b)];
+                self.keep(b, bytes, kappa::digest(bytes))?;
+            }
+        }
         self.verified.set(piece);
         self.stats.pieces_verified += 1;
         self.stats.base_bytes_read += buf.len() as u64;
         Ok(())
     }
 
+    /// Hold `bytes`, whose digest is `digest`, as block `b` of the overlay; not fresh.
+    fn keep(&mut self, b: u64, bytes: &[u8], digest: [u8; 32]) -> Result<(), DiskError> {
+        pwrite(&self.overlay, bytes, b * BLOCK)?;
+        self.present.set(b);
+        self.digests.insert(b, digest);
+        Ok(())
+    }
+
+    /// Block `b` from the overlay, checked against its digest; a torn block is refused.
+    fn read_overlay(&self, b: u64, out: &mut [u8]) -> Result<(), DiskError> {
+        if self.torn.get(b) {
+            return Err(DiskError::Mismatch(b));
+        }
+        pread(&self.overlay, out, b * BLOCK)?;
+        match self.digests.get(&b) {
+            Some(d) if *d == kappa::digest(out) => Ok(()),
+            _ => Err(DiskError::Mismatch(b)),
+        }
+    }
+
     fn read_block(&mut self, b: u64, out: &mut [u8]) -> Result<(), DiskError> {
-        let at = b * BLOCK;
         if self.present.get(b) {
-            pread(&self.overlay, out, at)?;
-            return Ok(());
+            return self.read_overlay(b, out);
         }
         if let Some((d, off)) = self.named_at(b) {
+            if off + out.len() as u64 > self.store.end() {
+                return Err(DiskError::Refused(Refusal::Missing));
+            }
             self.store
                 .read_into(off, out)
                 .map_err(|_| DiskError::Missing(b))?;
@@ -364,13 +722,10 @@ impl KappaDisk {
             }
             self.stats.named_bytes_read += out.len() as u64;
             // Kept in the overlay so the next read is local; not fresh: its name stands.
-            pwrite(&self.overlay, out, at)?;
-            self.present.set(b);
-            return Ok(());
+            return self.keep(b, out, d);
         }
-        self.ensure_piece(at / hologram_space::PIECE_LEN)?;
-        pread(&self.base, out, at)?;
-        Ok(())
+        self.ensure_piece(b * BLOCK / hologram_space::PIECE_LEN)?;
+        self.read_overlay(b, out)
     }
 
     /// Read `buf.len()` bytes at `offset`.
@@ -391,34 +746,13 @@ impl KappaDisk {
             let pos = offset + done as u64;
             let b = pos / BLOCK;
             let within = (pos % BLOCK) as usize;
-            let blen = (BLOCK.min(self.len() - b * BLOCK)) as usize;
-            if within == 0 && self.is_base(b) {
-                // A run of blocks still on the base: verify their pieces, then one read.
-                let mut last = b;
-                while (last + 1) * BLOCK < offset + buf.len() as u64 && self.is_base(last + 1) {
-                    last += 1;
-                }
-                let run_end = ((last + 1) * BLOCK).min(offset + buf.len() as u64);
-                let n = (run_end - pos) as usize;
-                for piece in
-                    pos / hologram_space::PIECE_LEN..=(run_end - 1) / hologram_space::PIECE_LEN
-                {
-                    self.ensure_piece(piece)?;
-                }
-                pread(&self.base, &mut buf[done..done + n], pos)?;
-                done += n;
-                continue;
-            }
+            let blen = self.block_len(b);
             let n = (blen - within).min(buf.len() - done);
             self.read_block(b, &mut block[..blen])?;
             buf[done..done + n].copy_from_slice(&block[within..within + n]);
             done += n;
         }
         Ok(())
-    }
-
-    fn is_base(&self, b: u64) -> bool {
-        !self.present.get(b) && self.named_at(b).is_none()
     }
 
     fn named_at(&self, b: u64) -> Option<([u8; 32], u64)> {
@@ -428,7 +762,29 @@ impl KappaDisk {
             .map(|i| (self.named[i].1, self.named[i].2))
     }
 
-    /// Write `data` at `offset`.
+    /// Mark the blocks `blocks` as written whole from `bytes`, in order.
+    fn written(&mut self, blocks: std::ops::Range<u64>, bytes: &[u8]) {
+        for (i, x) in blocks.enumerate() {
+            let at = i * BLOCK as usize;
+            let chunk = &bytes[at..(at + BLOCK as usize).min(bytes.len())];
+            self.digests.insert(x, kappa::digest(chunk));
+            self.present.set(x);
+            self.fresh.set(x);
+            self.torn.clear(x);
+        }
+    }
+
+    /// Mark the blocks `blocks` torn: their write failed (HCI-119).
+    fn tear(&mut self, blocks: std::ops::Range<u64>) {
+        for x in blocks {
+            self.torn.set(x);
+            self.present.set(x);
+        }
+    }
+
+    /// Write `data` at `offset`. A part of a block is written over the whole block, read and
+    /// checked first; a write that fails leaves its blocks refused until a whole write replaces
+    /// them.
     ///
     /// # Errors
     ///
@@ -446,49 +802,43 @@ impl KappaDisk {
             let pos = offset + done as u64;
             let b = pos / BLOCK;
             let within = (pos % BLOCK) as usize;
-            let blen = (BLOCK.min(self.len() - b * BLOCK)) as usize;
+            let blen = self.block_len(b);
             let n = (blen - within).min(data.len() - done);
             if within == 0 && n == blen {
                 // Whole blocks: the run goes to the overlay in one write.
                 let whole = ((data.len() - done) as u64 / BLOCK).max(1);
                 let len = ((whole * BLOCK) as usize).min(data.len() - done);
-                self.put_overlay(&data[done..done + len], pos)?;
-                for x in b..b + len.div_ceil(BLOCK as usize) as u64 {
-                    self.present.set(x);
-                    self.fresh.set(x);
+                let blocks = b..b + len.div_ceil(BLOCK as usize) as u64;
+                if let Err(e) = self.put_overlay(&data[done..done + len], pos) {
+                    self.tear(blocks);
+                    return Err(e.into());
                 }
+                self.written(blocks, &data[done..done + len]);
                 done += len;
                 continue;
             }
-            if !self.present.get(b) {
-                // A partial write over a block not yet here: the whole block goes to the overlay,
-                // its old bytes around the new ones.
-                self.read_block(b, &mut block[..blen])?;
-                block[within..within + n].copy_from_slice(&data[done..done + n]);
-                self.put_overlay(&block[..blen], b * BLOCK)?;
-            } else {
-                self.put_overlay(&data[done..done + n], pos)?;
+            self.read_block(b, &mut block[..blen])?;
+            block[within..within + n].copy_from_slice(&data[done..done + n]);
+            if let Err(e) = self.put_overlay(&block[..blen], b * BLOCK) {
+                self.tear(b..b + 1);
+                return Err(e.into());
             }
-            self.present.set(b);
-            self.fresh.set(b);
+            self.written(b..b + 1, &block[..blen]);
             done += n;
         }
         Ok(())
     }
 
-    /// Name every block written since the last sleep, putting new ones in the store, and return
-    /// every name over the base with its pack offset. Returns `(names, offsets, fresh blocks hashed)`.
-    ///
-    /// # Errors
-    ///
-    /// [`DiskError`].
-    pub fn sleep_names(&mut self) -> Result<(Names, Vec<u64>, u64), DiskError> {
+    /// Put every fresh block in the store, each checked against its digest first, and return the
+    /// names over the base that would result, with the count of fresh blocks; nothing is
+    /// changed until the caller takes them. A flush and a sleep both name through this.
+    fn name_fresh(&mut self) -> Result<(Vec<Entry>, u64), DiskError> {
         let mut block = vec![0u8; BLOCK as usize];
         let fresh: Vec<u64> = self.fresh.ones().collect();
         let mut new = Vec::with_capacity(fresh.len());
         for &b in &fresh {
-            let blen = (BLOCK.min(self.len() - b * BLOCK)) as usize;
-            pread(&self.overlay, &mut block[..blen], b * BLOCK)?;
+            let blen = self.block_len(b);
+            self.read_overlay(b, &mut block[..blen])?;
             let d = kappa::digest(&block[..blen]);
             let (off, _) = self
                 .store
@@ -514,12 +864,23 @@ impl KappaDisk {
                 i += 1;
             }
         }
-        self.named = merged;
+        Ok((merged, fresh.len() as u64))
+    }
+
+    /// Name every block written since the last sleep, putting new ones in the store, and return
+    /// every name over the base with its pack offset. Returns `(names, offsets, fresh blocks hashed)`.
+    ///
+    /// # Errors
+    ///
+    /// [`DiskError`].
+    pub fn sleep_names(&mut self) -> Result<(Names, Vec<u64>, u64), DiskError> {
+        let (named, hashed) = self.name_fresh()?;
+        self.named = named;
         self.fresh.clear_all();
         Ok((
             self.named.iter().map(|(b, d, _)| (*b, *d)).collect(),
             self.named.iter().map(|(_, _, o)| *o).collect(),
-            fresh.len() as u64,
+            hashed,
         ))
     }
 }
@@ -564,6 +925,7 @@ mod tests {
                 named,
                 None,
                 store.clone(),
+                None,
             )
             .unwrap()
         };
@@ -587,9 +949,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // Never lose data: the tests of HCI-117 to HCI-123, written before the code. On the
-    // commit that brings them, every test below but 17 fails at its own assertion, and the names
-    // check passes; the stubs above keep today's behaviour.
+    // Never lose data: the tests of HCI-117 to HCI-123, written before the code.
 
     const B: usize = BLOCK as usize;
     const IMG_LEN: usize = (3 << 20) + 4096;
@@ -653,6 +1013,7 @@ mod tests {
             &Vec::new(),
             None,
             p.store.clone(),
+            Some(&p.dir.join("mark")),
         )
         .unwrap()
     }
@@ -1070,6 +1431,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // 9, the page's half, moved to the engine: a disk refusal reaches the page under its own
+    // name.
+    #[test]
+    fn a_disk_refusal_is_named_on_the_page() {
+        for r in [
+            Refusal::Missing,
+            Refusal::Unsaved,
+            Refusal::Mark,
+            Refusal::Wake,
+        ] {
+            assert_eq!(
+                crate::machine::MachineError::from(DiskError::Refused(r)).code(),
+                refusal_name(r as u8)
+            );
+        }
+    }
+
     // 10. HCI-123: a sleep made over an older disk state is refused as disk.wake. That kvm and
     // whp ask wake_allowed before a wake is checked by review and by the closing run on a real
     // machine, not by this test.
@@ -1099,6 +1477,12 @@ mod tests {
         write_block(&mut d, 3, 7);
         assert_eq!(d.flush().unwrap(), 1, "the first flush saves the one block");
         assert_eq!(d.flush().unwrap(), 0, "the second flush saves nothing");
+        assert_eq!(block(&mut d, 20).unwrap(), image_block(20));
+        assert_eq!(
+            d.flush().unwrap(),
+            0,
+            "a block copied in from the image is never saved as new"
+        );
         drop((d, p));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1308,6 +1692,106 @@ mod tests {
             matches!(reopened(&p, None), Err(DiskError::Refused(Refusal::Mark))),
             "a mark that is gone is refused as disk.mark"
         );
+        drop(p);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // HCI-121: a save stopped between its list and its mark leaves the last saved state, even
+    // twice in a row (the open after the first stop puts the folder back, so the second cannot
+    // write over the only list the mark names); on a first save, the state before it.
+    #[test]
+    fn a_save_stopped_between_list_and_mark_keeps_the_last_save() {
+        let dir = folder("tlm");
+        {
+            let p = place(&dir);
+            let mut d = fresh(&p);
+            write_block(&mut d, 5, 1);
+            d.flush().unwrap();
+            write_block(&mut d, 5, 2);
+            d.stop_after(SaveStep::ListIn);
+            assert!(d.flush().is_err());
+        }
+        {
+            let p = place(&dir);
+            let mut e = reopened(&p, None).unwrap();
+            assert_eq!(
+                block(&mut e, 5).unwrap(),
+                vec![1u8; B],
+                "one stop: the last save"
+            );
+            write_block(&mut e, 5, 3);
+            e.stop_after(SaveStep::ListIn);
+            assert!(e.flush().is_err());
+        }
+        let p = place(&dir);
+        let mut e = reopened(&p, None).unwrap();
+        assert_eq!(
+            block(&mut e, 5).unwrap(),
+            vec![1u8; B],
+            "two stops in a row: still the last save"
+        );
+        drop((e, p));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = folder("tlm1");
+        {
+            let p = place(&dir);
+            let mut d = fresh(&p);
+            write_block(&mut d, 5, 1);
+            d.stop_after(SaveStep::ListIn);
+            assert!(d.flush().is_err());
+        }
+        let p = place(&dir);
+        let mut e = reopened(&p, None).unwrap();
+        assert_eq!(
+            block(&mut e, 5).unwrap(),
+            image_block(5),
+            "a first save stopped there: the state before it"
+        );
+        drop((e, p));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // HCI-123: the four cases of a wake. A sleep and a disk from before marks wake; a marked
+    // sleep wakes only over its own mark; a mark saved since an unmarked sleep, or a mark gone
+    // since a marked one, is refused by name.
+    #[test]
+    fn a_wake_is_checked_against_the_mark() {
+        let dir = folder("twk");
+        let p = place(&dir);
+        let mark = dir.join("mark");
+        let sleep = |label: &[u8]| {
+            let k = p.store.put("blake3", label).unwrap();
+            p.store.write_locator(&k, &[], &[]).unwrap();
+            k
+        };
+        let unmarked = sleep(b"a sleep from before marks");
+        assert!(
+            wake_check(&p.store, &unmarked, &mark).is_ok(),
+            "neither marked"
+        );
+        std::fs::write(&mark, b"a mark").unwrap();
+        let now = mark_kappa(&mark).unwrap().unwrap();
+        assert!(matches!(
+            wake_check(&p.store, &unmarked, &mark),
+            Err(DiskError::Refused(Refusal::Wake))
+        ));
+        let marked = sleep(b"a sleep made over the mark");
+        p.store.mark_locator(&marked, &now).unwrap();
+        assert!(
+            wake_check(&p.store, &marked, &mark).is_ok(),
+            "the same mark"
+        );
+        std::fs::write(&mark, b"a mark saved since").unwrap();
+        assert!(matches!(
+            wake_check(&p.store, &marked, &mark),
+            Err(DiskError::Refused(Refusal::Wake))
+        ));
+        std::fs::remove_file(&mark).unwrap();
+        assert!(matches!(
+            wake_check(&p.store, &marked, &mark),
+            Err(DiskError::Refused(Refusal::Mark))
+        ));
         drop(p);
         let _ = std::fs::remove_dir_all(&dir);
     }

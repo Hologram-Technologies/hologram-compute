@@ -99,13 +99,16 @@ fn load_index(dir: &Path, pack_path: &Path, end: u64) -> io::Result<(Index, u64)
         let len = u32::from_le_bytes(h[32..36].try_into().unwrap_or_default());
         let mut body = vec![0u8; len as usize];
         if f.read_exact(&mut body).is_err() {
+            // A torn last record: the only thing cut.
             break;
         }
         let d: [u8; 32] = h[..32].try_into().unwrap_or_default();
-        if *blake3::hash(&body).as_bytes() != d {
-            break;
+        // A damaged record is skipped by its length and never indexed; the records after it
+        // stay. (A damaged length cannot be skipped safely: the scan stops there, and the
+        // records after it stay readable by their offsets.)
+        if *blake3::hash(&body).as_bytes() == d {
+            index.insert(d, (at + HEADER, len));
         }
-        index.insert(d, (at + HEADER, len));
         at += HEADER + u64::from(len);
     }
     Ok((index, at))
@@ -265,7 +268,7 @@ impl PackStore {
     ///
     /// The filesystem's.
     pub fn put_hashed(&self, digest: &[u8; 32], bytes: &[u8]) -> Result<(u64, bool), StoreError> {
-        if let Some((off, _)) = self.locate(digest) {
+        if let Some(off) = self.held(digest) {
             return Ok((off, false));
         }
         let len = u32::try_from(bytes.len()).map_err(|_| StoreError::OutOfRange)?;
@@ -274,7 +277,7 @@ impl PackStore {
             .lock()
             .map_err(|_| StoreError::BackendFailure("pack"))?;
         // Another thread may have put it between the check and the lock.
-        if let Some((off, _)) = self.locate(digest) {
+        if let Some(off) = self.held(digest) {
             return Ok((off, false));
         }
         let mut rec = Vec::with_capacity(HEADER as usize + bytes.len());
@@ -293,6 +296,19 @@ impl PackStore {
             .push((*digest, off, len));
         self.written.fetch_add(u64::from(len), Ordering::Relaxed);
         Ok((off, true))
+    }
+
+    /// Where a good copy of the piece named by `digest` is held: the copy the index names is read
+    /// and hashed, and a damaged one is not taken as held (the caller then appends a new one).
+    fn held(&self, digest: &[u8; 32]) -> Option<u64> {
+        let (off, len) = self.locate(digest)?;
+        let copy = self.get_at(off, len as usize).ok()?;
+        (blake3::hash(&copy).as_bytes() == digest).then_some(off)
+    }
+
+    /// The pack's length: where the next record goes.
+    pub fn end(&self) -> u64 {
+        self.append.lock().map_or(0, |g| g.1)
     }
 
     fn with_index_mut(&self, f: impl FnOnce(&mut Index)) -> Result<(), StoreError> {
@@ -375,6 +391,35 @@ impl PackStore {
             b.extend_from_slice(&v.to_le_bytes());
         }
         fs::write(p, b)
+    }
+
+    /// Record, after the locator of `manifest`, the κ of the disk's mark when the sleep was made,
+    /// so a wake can tell whether the disk was saved since ([`crate::disk::wake_check`]).
+    ///
+    /// # Errors
+    ///
+    /// The filesystem's.
+    pub fn mark_locator(&self, manifest: &KappaLabel71, mark: &KappaLabel71) -> io::Result<()> {
+        let d = blake3_digest(mark).map_err(|_| io::Error::other("label"))?;
+        OpenOptions::new()
+            .append(true)
+            .open(self.locator_path(manifest))?
+            .write_all(&d)
+    }
+
+    /// The κ of the disk's mark recorded with the sleep `manifest`, if one was.
+    #[must_use]
+    pub fn locator_mark(&self, manifest: &KappaLabel71) -> Option<KappaLabel71> {
+        let b = fs::read(self.locator_path(manifest)).ok()?;
+        let word = |i: usize| -> Option<usize> {
+            let w: [u8; 8] = b.get(i * 8..i * 8 + 8)?.try_into().ok()?;
+            usize::try_from(u64::from_le_bytes(w)).ok()
+        };
+        let n = word(2)?;
+        let h = word(3 + n)?;
+        let tail = b.get((4 + n + h) * 8..)?;
+        let d: [u8; 32] = tail.try_into().ok()?;
+        Some(blake3_kappa(&d))
     }
 
     /// What [`PackStore::write_locator`] recorded for `manifest`, if this pack has it: the
@@ -506,6 +551,41 @@ mod tests {
         assert_eq!(&*s.get(&k1).unwrap().unwrap(), b"one page");
         assert!(s.contains(&hologram_space::kappa::address_bytes(b"after the index")));
         assert_eq!(s.approximate_count(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A sleep's mark, after its locator: the locator still reads the same; an old locator, or a
+    /// tail that is not 32 bytes, reads as unmarked and never past the end.
+    #[test]
+    fn a_locator_mark_and_old_locators() {
+        let dir = std::env::temp_dir().join(format!("hv-pack-mark-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let s = PackStore::open(&dir).unwrap();
+        let k = s.put("blake3", b"a sleep").unwrap();
+        s.write_locator(&k, &[11, 12], &[3]).unwrap();
+        assert_eq!(s.locator_mark(&k), None, "an old locator is unmarked");
+        let mark = hologram_space::kappa::address_bytes(b"a mark");
+        s.mark_locator(&k, &mark).unwrap();
+        assert_eq!(s.locator_mark(&k), Some(mark));
+        assert_eq!(
+            s.read_locator(&k),
+            Some((b"a sleep".to_vec(), vec![11, 12], vec![3])),
+            "a marked locator reads the same"
+        );
+        let path = s.locator_path(&k);
+        let whole = fs::read(&path).unwrap();
+        for cut in [whole.len() - 1, whole.len() + 1] {
+            let mut b = whole.clone();
+            b.resize(cut, 0);
+            fs::write(&path, &b).unwrap();
+            assert_eq!(
+                s.locator_mark(&k),
+                None,
+                "a tail of {} bytes",
+                cut + 32 - whole.len()
+            );
+        }
+        drop(s);
         let _ = fs::remove_dir_all(&dir);
     }
 }

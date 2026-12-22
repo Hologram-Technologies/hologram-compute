@@ -10,7 +10,7 @@ use std::sync::Arc;
 use hologram_space::{KappaLabel71, KappaStore, PieceTree};
 
 use crate::boot;
-use crate::disk::KappaDisk;
+use crate::disk::{self, KappaDisk};
 use crate::kappa::{self, Manifest, Reader};
 use crate::machine::{Base, Config, MachineError, Snapshot};
 use crate::pack::PackStore;
@@ -25,11 +25,18 @@ pub(crate) fn store_err<E: std::fmt::Debug>(what: &'static str) -> impl Fn(E) ->
 }
 
 /// Open the published disk `base` (its bytes at `path`, its piece table `tree_k`) under a fresh
-/// copy-on-write overlay in the scratch directory, with the blocks a sleep `named`.
+/// copy-on-write overlay, with the blocks a sleep `named`.
+///
+/// With a disk folder (`cfg.disk_dir`) the folder is locked for as long as the disk is open (a
+/// second machine on it is refused), overlays left there are removed, the overlay is made there,
+/// and the disk is saved there: a cold start (`woken` is `None`) opens at its last save, and a
+/// wake of the sleep `woken` is first checked against it. Without one, the overlay is made in the
+/// scratch folder and the disk keeps nothing.
 ///
 /// # Errors
 ///
-/// [`MachineError`].
+/// [`MachineError`]; [`MachineError::Disk`] for a disk refused by name.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn open_disk(
     cfg: &Config,
     store: &Arc<PackStore>,
@@ -38,6 +45,7 @@ pub(crate) fn open_disk(
     path: &Path,
     named: &kappa::Names,
     offsets: Option<&[u64]>,
+    woken: Option<&KappaLabel71>,
 ) -> Result<KappaDisk, MachineError> {
     let tree_bytes = store
         .get(&tree_k)
@@ -45,10 +53,15 @@ pub(crate) fn open_disk(
         .ok_or_else(|| MachineError::Store("disk tree not in the store".into()))?;
     let tree = PieceTree::decode(&tree_bytes).map_err(store_err("disk tree"))?;
     let file = File::open(path).map_err(host("open base disk"))?;
-    std::fs::create_dir_all(&cfg.scratch).map_err(host("scratch"))?;
+    let lock = match &cfg.disk_dir {
+        Some(dir) => Some(lock_folder(dir)?),
+        None => None,
+    };
+    let folder = cfg.disk_dir.as_ref().unwrap_or(&cfg.scratch);
+    std::fs::create_dir_all(folder).map_err(host("disk folder"))?;
     // Each overlay's name is new within this process (a counter) and between processes (the pid).
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let ov_path = cfg.scratch.join(format!(
+    let ov_path = folder.join(format!(
         "hv-overlay-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
@@ -64,17 +77,75 @@ pub(crate) fn open_disk(
     let overlay = options.open(&ov_path).map_err(host("overlay"))?;
     #[cfg(not(windows))]
     let _ = std::fs::remove_file(&ov_path);
-    KappaDisk::new(
-        file,
-        base,
-        tree,
-        tree_k,
-        overlay,
-        named,
-        offsets,
-        store.clone(),
-    )
-    .map_err(|e| MachineError::Store(format!("disk: {e:?}")))
+    let mark = cfg.disk_dir.as_ref().map(|d| d.join("mark"));
+    let opened = match (&mark, woken) {
+        (Some(m), None) => {
+            KappaDisk::reopen(file, base, tree, tree_k, overlay, store.clone(), m, None)
+        }
+        (Some(m), Some(k)) => disk::wake_check(store, k, m).and_then(|()| {
+            KappaDisk::new(
+                file,
+                base,
+                tree,
+                tree_k,
+                overlay,
+                named,
+                offsets,
+                store.clone(),
+                Some(m),
+            )
+        }),
+        (None, _) => KappaDisk::new(
+            file,
+            base,
+            tree,
+            tree_k,
+            overlay,
+            named,
+            offsets,
+            store.clone(),
+            None,
+        ),
+    };
+    let mut disk = opened.map_err(MachineError::from)?;
+    if let Some(l) = lock {
+        disk.hold(l);
+    }
+    Ok(disk)
+}
+
+/// Lock the machine's disk folder `dir` (a lock the system holds on the open file, dropped when
+/// the process ends, never a file whose presence means locked), then remove the overlays left in
+/// it: with the lock held, none of them is a live disk's. On Windows the system already deletes
+/// a closed overlay, so this matters there only after a power loss or a system crash; elsewhere
+/// it covers a stop between an overlay's creation and its unlink.
+fn lock_folder(dir: &Path) -> Result<File, MachineError> {
+    std::fs::create_dir_all(dir).map_err(host("disk folder"))?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join("lock"))
+        .map_err(host("disk folder lock"))?;
+    lock.try_lock()
+        .map_err(|_| MachineError::Host("the disk folder is in use by another machine".into()))?;
+    for e in std::fs::read_dir(dir).map_err(host("disk folder"))? {
+        let e = e.map_err(host("disk folder"))?;
+        if is_overlay(&e.file_name().to_string_lossy()) {
+            // One that cannot be removed is only space; the new overlay has a new name.
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    Ok(lock)
+}
+
+/// Whether `name` is an overlay's: `hv-overlay-<digits>-<digits>`, and nothing else.
+fn is_overlay(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    name.strip_prefix("hv-overlay-")
+        .and_then(|r| r.split_once('-'))
+        .is_some_and(|(a, b)| digits(a) && digits(b))
 }
 
 /// Import the pinned files into `store` and return the base record's κ and the base: the
@@ -212,7 +283,7 @@ mod tests {
             ..Config::default()
         };
         let (img_path, names) = (dir.join("img"), Vec::new());
-        let open = || open_disk(&cfg, &store, base, tree_k, &img_path, &names, None);
+        let open = || open_disk(&cfg, &store, base, tree_k, &img_path, &names, None, None);
         let mut got = vec![0u8; 4096];
         for i in 0..64 {
             let mut a = open().unwrap();
@@ -227,6 +298,125 @@ mod tests {
             );
         }
         drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder with a 1 MiB image and a store holding its table: the image's κ and the table's.
+    fn image_place(
+        name: &str,
+    ) -> (
+        std::path::PathBuf,
+        Arc<PackStore>,
+        KappaLabel71,
+        KappaLabel71,
+    ) {
+        let dir = std::env::temp_dir().join(format!("hv-base-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let img: Vec<u8> = (0..(1usize << 20)).map(|i| (i % 251) as u8).collect();
+        File::create(dir.join("img"))
+            .unwrap()
+            .write_all(&img)
+            .unwrap();
+        let store = Arc::new(PackStore::open(dir.join("store")).unwrap());
+        let tree_k = store
+            .put("blake3", &PieceTree::from_bytes(&img).encode())
+            .unwrap();
+        (
+            dir,
+            store,
+            hologram_space::kappa::address_bytes(&img),
+            tree_k,
+        )
+    }
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// One machine's disk folder cannot be opened twice; the refused open removes nothing, and
+    /// the open disk's overlay is still its own.
+    #[test]
+    fn a_second_open_of_a_disk_folder_is_refused() {
+        let (dir, store, base, tree_k) = image_place("twice");
+        let cfg = Config {
+            disk_dir: Some(dir.join("m")),
+            ..Config::default()
+        };
+        let img = dir.join("img");
+        let names = Vec::new();
+        let open = || open_disk(&cfg, &store, base, tree_k, &img, &names, None, None);
+        let mut a = open().unwrap();
+        a.write(3 * 4096, &[7u8; 4096]).unwrap();
+        let before = files(&dir.join("m"));
+        assert!(
+            open().is_err(),
+            "a second open of the same folder is refused"
+        );
+        assert_eq!(
+            files(&dir.join("m")),
+            before,
+            "the refused open removed nothing"
+        );
+        let mut got = vec![0u8; 4096];
+        a.read(3 * 4096, &mut got).unwrap();
+        assert_eq!(
+            got,
+            vec![7u8; 4096],
+            "the open disk still reads its own write"
+        );
+        drop(a);
+        assert!(open().is_ok(), "once closed, the folder opens again");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Overlays left in a disk folder are removed at open; its saved state, and any other file,
+    /// is kept.
+    #[test]
+    fn left_overlays_are_removed_and_the_save_kept() {
+        let (dir, store, base, tree_k) = image_place("left");
+        let m = dir.join("m");
+        let cfg = Config {
+            disk_dir: Some(m.clone()),
+            ..Config::default()
+        };
+        let img = dir.join("img");
+        let names = Vec::new();
+        let open = || open_disk(&cfg, &store, base, tree_k, &img, &names, None, None);
+        {
+            let mut a = open().unwrap();
+            a.write(3 * 4096, &[7u8; 4096]).unwrap();
+            assert_eq!(a.flush().unwrap(), 1);
+        }
+        for name in ["hv-overlay-1-2", "hv-overlay-x-1", "hv-overlay-3", "other"] {
+            File::create(m.join(name)).unwrap();
+        }
+        let mut b = open().unwrap();
+        let left = files(&m);
+        assert!(
+            !left.contains(&"hv-overlay-1-2".to_string()),
+            "a left overlay is removed"
+        );
+        for kept in [
+            "mark",
+            "list",
+            "lock",
+            "hv-overlay-x-1",
+            "hv-overlay-3",
+            "other",
+        ] {
+            assert!(left.contains(&kept.to_string()), "{kept} is kept");
+        }
+        let mut got = vec![0u8; 4096];
+        b.read(3 * 4096, &mut got).unwrap();
+        assert_eq!(got, vec![7u8; 4096], "the saved write reads back");
+        drop((b, store));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
