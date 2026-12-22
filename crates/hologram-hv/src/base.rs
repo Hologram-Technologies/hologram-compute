@@ -4,8 +4,8 @@
 
 use std::fs::{File, OpenOptions};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 
 use hologram_space::{KappaLabel71, KappaStore, PieceTree};
 
@@ -46,13 +46,16 @@ pub(crate) fn open_disk(
     let tree = PieceTree::decode(&tree_bytes).map_err(store_err("disk tree"))?;
     let file = File::open(path).map_err(host("open base disk"))?;
     std::fs::create_dir_all(&cfg.scratch).map_err(host("scratch"))?;
+    // Each overlay's name is new within this process (a counter) and between processes (the pid).
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let ov_path = cfg.scratch.join(format!(
         "hv-overlay-{}-{}",
         std::process::id(),
-        Instant::now().elapsed().as_nanos()
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let mut options = OpenOptions::new();
-    options.create(true).truncate(true).read(true).write(true);
+    // Created new: a file already there is refused, never truncated and shared.
+    options.create_new(true).read(true).write(true);
     // The overlay is the machine's alone and disappears with the process: on Windows the system
     // deletes it when its last handle closes (FILE_FLAG_DELETE_ON_CLOSE); elsewhere it is
     // unlinked now.
