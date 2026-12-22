@@ -4,8 +4,8 @@
 
 use std::fs::{File, OpenOptions};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 
 use hologram_space::{KappaLabel71, KappaStore, PieceTree};
 
@@ -46,13 +46,16 @@ pub(crate) fn open_disk(
     let tree = PieceTree::decode(&tree_bytes).map_err(store_err("disk tree"))?;
     let file = File::open(path).map_err(host("open base disk"))?;
     std::fs::create_dir_all(&cfg.scratch).map_err(host("scratch"))?;
+    // Each overlay's name is new within this process (a counter) and between processes (the pid).
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let ov_path = cfg.scratch.join(format!(
         "hv-overlay-{}-{}",
         std::process::id(),
-        Instant::now().elapsed().as_nanos()
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let mut options = OpenOptions::new();
-    options.create(true).truncate(true).read(true).write(true);
+    // Created new: a file already there is refused, never truncated and shared.
+    options.create_new(true).read(true).write(true);
     // The overlay is the machine's alone and disappears with the process: on Windows the system
     // deletes it when its last handle closes (FILE_FLAG_DELETE_ON_CLOSE); elsewhere it is
     // unlinked now.
@@ -180,4 +183,50 @@ pub fn load_base(store_dir: &Path, k: &KappaLabel71) -> Result<Base, MachineErro
         .map_err(store_err("base"))?
         .ok_or_else(|| MachineError::Store("base not in the store".into()))?;
     Base::decode(&b).ok_or_else(|| MachineError::Store("not a base record".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// Each machine's overlay is created new: two disks opened in one process never see each
+    /// other's writes.
+    #[test]
+    fn two_disks_in_one_process_never_share_an_overlay() {
+        let dir = std::env::temp_dir().join(format!("hv-base-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let img: Vec<u8> = (0..(1usize << 20)).map(|i| (i % 251) as u8).collect();
+        File::create(dir.join("img"))
+            .unwrap()
+            .write_all(&img)
+            .unwrap();
+        let store = Arc::new(PackStore::open(dir.join("store")).unwrap());
+        let tree_k = store
+            .put("blake3", &PieceTree::from_bytes(&img).encode())
+            .unwrap();
+        let base = hologram_space::kappa::address_bytes(&img);
+        let cfg = Config {
+            scratch: dir.join("scratch"),
+            ..Config::default()
+        };
+        let (img_path, names) = (dir.join("img"), Vec::new());
+        let open = || open_disk(&cfg, &store, base, tree_k, &img_path, &names, None);
+        let mut got = vec![0u8; 4096];
+        for i in 0..64 {
+            let mut a = open().unwrap();
+            a.write(3 * 4096, &[7u8; 4096]).unwrap();
+            let mut b = open().unwrap();
+            b.write(3 * 4096, &[9u8; 4096]).unwrap();
+            a.read(3 * 4096, &mut got).unwrap();
+            assert_eq!(
+                got,
+                vec![7u8; 4096],
+                "pair {i}: a write to one machine's disk was seen by another's"
+            );
+        }
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
