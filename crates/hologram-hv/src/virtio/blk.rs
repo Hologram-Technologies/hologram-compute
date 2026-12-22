@@ -23,6 +23,14 @@ const F_SEG_MAX: u64 = 1 << 2;
 /// The bounce buffer: requests are streamed through it, so a large request costs no allocation.
 const CHUNK: usize = 128 * 1024;
 
+/// The answer to a flush (HCI-120): done only once the disk's save is done, else an error.
+pub(crate) fn flush_status(disk: &Mutex<KappaDisk>) -> u8 {
+    match disk.lock().map(|mut d| d.flush()) {
+        Ok(Ok(_)) => S_OK,
+        _ => S_IOERR,
+    }
+}
+
 /// The block device.
 pub struct Blk {
     disk: Arc<Mutex<KappaDisk>>,
@@ -107,8 +115,7 @@ impl Blk {
                 }
                 (S_OK, moved)
             }
-            // Nothing is promised past a sleep but the names, so a flush has nothing to wait for.
-            T_FLUSH => (S_OK, 0),
+            T_FLUSH => (flush_status(&self.disk), 0),
             T_GET_ID => {
                 let mut id = [0u8; 20];
                 id[..11].copy_from_slice(b"hologram-hv");

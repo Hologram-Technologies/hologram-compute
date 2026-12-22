@@ -568,6 +568,7 @@ impl KvmMachine {
             &base.disk_path,
             &Vec::new(),
             None,
+            None,
         )?;
         // Everything else this machine reads, it reads by offset: the index can go.
         store.forget_index();
@@ -682,6 +683,7 @@ impl KvmMachine {
             disk_path,
             &man.disk_blocks,
             Some(disk_off),
+            Some(snapshot),
         )?;
         store.forget_index();
         rss_trace("disk opened");
@@ -1302,12 +1304,18 @@ impl KvmMachine {
             return Err(MachineError::Store("a page could not be stored".into()));
         }
 
-        let (blocks, block_offsets, hashed) = self
-            .disk
-            .lock()
-            .map_err(|_| MachineError::Host("disk".into()))?
-            .sleep_names()
-            .map_err(store_err("disk"))?;
+        // The disk is saved first (a save that fails fails the sleep), so the sleep names the
+        // saved blocks, and records the mark it was made over.
+        let (blocks, block_offsets, hashed, mark) = {
+            let mut d = self
+                .disk
+                .lock()
+                .map_err(|_| MachineError::Host("disk".into()))?;
+            d.flush().map_err(MachineError::from)?;
+            let mark = d.mark_kappa().map_err(MachineError::from)?;
+            let (b, o, h) = d.sleep_names().map_err(store_err("disk"))?;
+            (b, o, h, mark)
+        };
         stats.blocks_hashed = hashed;
 
         let mut devices = self
@@ -1357,6 +1365,9 @@ impl KvmMachine {
         self.store
             .write_locator(&k, &offsets, &self.hot)
             .map_err(host("locator"))?;
+        if let Some(m) = &mark {
+            self.store.mark_locator(&k, m).map_err(host("locator"))?;
+        }
         self.store.flush().map_err(store_err("flush"))?;
         self.store.forget_index();
         stats.pages_named = man.ram.len() as u64;
