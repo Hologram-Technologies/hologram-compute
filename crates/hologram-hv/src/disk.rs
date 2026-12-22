@@ -253,11 +253,11 @@ fn list_bytes(named: &[Entry]) -> Vec<u8> {
 
 /// A list's names, or `None` for bytes that are not a list of ascending blocks.
 fn parse_list(bytes: &[u8]) -> Option<Vec<Entry>> {
-    if bytes.len() % ENTRY != 0 {
+    if !bytes.len().is_multiple_of(ENTRY) {
         return None;
     }
     let mut out: Vec<Entry> = Vec::with_capacity(bytes.len() / ENTRY);
-    for e in bytes.chunks_exact(ENTRY) {
+    for e in bytes.as_chunks::<ENTRY>().0 {
         let b = u64::from_le_bytes(e[..8].try_into().ok()?);
         let d: [u8; 32] = e[8..40].try_into().ok()?;
         let off = u64::from_le_bytes(e[40..].try_into().ok()?);
