@@ -604,7 +604,7 @@ impl WhpMachine {
     /// [`MachineError`].
     pub fn boot(cfg: Config, base: &Base) -> Result<Self, MachineError> {
         let t0 = Instant::now();
-        let store = Arc::new(PackStore::open(&cfg.store).map_err(store_err("open store"))?);
+        let store = PackStore::shared(&cfg.store).map_err(store_err("open store"))?;
         let get = |k: &KappaLabel71, what: &'static str| -> Result<Vec<u8>, MachineError> {
             store
                 .get(k)
@@ -674,7 +674,7 @@ impl WhpMachine {
     /// [`MachineError`]. A machine that slept on another backend is refused by name.
     pub fn wake(cfg: Config, snapshot: &Snapshot, disk_path: &Path) -> Result<Self, MachineError> {
         let t0 = Instant::now();
-        let store = Arc::new(PackStore::open(&cfg.store).map_err(store_err("open store"))?);
+        let store = PackStore::shared(&cfg.store).map_err(store_err("open store"))?;
         let located = store.read_locator(snapshot);
         let bytes = match &located {
             Some((m, _, _)) => m.clone(),

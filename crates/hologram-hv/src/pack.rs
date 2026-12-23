@@ -21,7 +21,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use hologram_space::piece::{blake3_digest, blake3_kappa};
 use hologram_space::{Bytes, KappaLabel71, KappaStore, StoreError};
@@ -115,6 +115,34 @@ fn load_index(dir: &Path, pack_path: &Path, end: u64) -> io::Result<(Index, u64)
 }
 
 impl PackStore {
+    /// The one store of `dir` in this process: an instance already open there is shared, so its
+    /// count of the pack's end and its index are the only ones; otherwise the store is opened.
+    /// Folders are told apart by their canonical path, so one folder named two ways is one store.
+    /// The process keeps no instance alive: once every holder drops it, the next caller opens
+    /// the folder again. Every opener in hologram-hv uses this; [`PackStore::open`] makes a
+    /// second instance, which can lose records when both put to one folder.
+    ///
+    /// # Errors
+    ///
+    /// The filesystem's, as [`PackStore::open`].
+    pub fn shared(dir: impl AsRef<Path>) -> io::Result<Arc<Self>> {
+        static OPEN: OnceLock<Mutex<HashMap<PathBuf, Weak<PackStore>>>> = OnceLock::new();
+        let dir = dir.as_ref();
+        fs::create_dir_all(dir)?;
+        let key = fs::canonicalize(dir)?;
+        let mut open = OPEN
+            .get_or_init(Mutex::default)
+            .lock()
+            .map_err(|_| io::Error::other("poisoned"))?;
+        if let Some(s) = open.get(&key).and_then(Weak::upgrade) {
+            return Ok(s);
+        }
+        open.retain(|_, w| w.strong_count() > 0);
+        let s = Arc::new(Self::open(dir)?);
+        open.insert(key, Arc::downgrade(&s));
+        Ok(s)
+    }
+
     /// Open (or create) the store in `dir`. The index is not read unless the pack holds records
     /// written after it (a crash), which are then verified and recovered.
     ///
@@ -589,10 +617,9 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// How hologram-hv opens a store, as each machine start, image load and import does: today a
-    /// new instance each time.
-    fn opener(dir: &Path) -> std::sync::Arc<PackStore> {
-        std::sync::Arc::new(PackStore::open(dir).unwrap())
+    /// How hologram-hv opens a store, as each machine start, image load and import does.
+    fn opener(dir: &Path) -> Arc<PackStore> {
+        PackStore::shared(dir).unwrap()
     }
 
     /// Two openers of one folder in one process (two machines running at once), each putting in

@@ -162,7 +162,7 @@ pub fn import(
     modules: &Path,
     disk: &Path,
 ) -> Result<(KappaLabel71, Base), MachineError> {
-    let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
+    let store = PackStore::shared(store_dir).map_err(store_err("open store"))?;
     let bz = std::fs::read(vmlinuz).map_err(host("read vmlinuz"))?;
     let elf = boot::vmlinux_from_bzimage(&bz).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
     boot::Kernel::parse(&elf).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
@@ -216,7 +216,7 @@ pub fn import(
 ///
 /// [`MachineError::Store`].
 pub fn workspace_of(store_dir: &Path, snapshot: &Snapshot) -> Result<Vec<u8>, MachineError> {
-    let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
+    let store = PackStore::shared(store_dir).map_err(store_err("open store"))?;
     let bytes = match store.read_locator(snapshot) {
         Some((m, _, _)) => m,
         None => store
@@ -248,7 +248,7 @@ pub fn workspace_of(store_dir: &Path, snapshot: &Snapshot) -> Result<Vec<u8>, Ma
 ///
 /// [`MachineError::Store`].
 pub fn load_base(store_dir: &Path, k: &KappaLabel71) -> Result<Base, MachineError> {
-    let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
+    let store = PackStore::shared(store_dir).map_err(store_err("open store"))?;
     let b = store
         .get(k)
         .map_err(store_err("base"))?
