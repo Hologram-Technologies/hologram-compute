@@ -224,7 +224,8 @@ impl PackStore {
         Ok(f(g.as_ref().expect("loaded above")))
     }
 
-    /// Drop the in-memory index (it is read again when next needed).
+    /// Drop the in-memory index (it is read again when next needed), for every holder of a
+    /// shared store.
     pub fn forget_index(&self) {
         if let Ok(mut g) = self.index.write() {
             *g = None;
@@ -729,7 +730,10 @@ mod tests {
         let dir = folder("across");
         let (a, b) = (opener(&dir), opener(&dir));
         let k = a.put("blake3", b"put by the first").unwrap();
-        assert_eq!(b.get(&k).unwrap().as_deref(), Some(&b"put by the first"[..]));
+        assert_eq!(
+            b.get(&k).unwrap().as_deref(),
+            Some(&b"put by the first"[..])
+        );
         drop((a, b));
         let _ = fs::remove_dir_all(&dir);
     }
