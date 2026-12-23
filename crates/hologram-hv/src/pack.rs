@@ -588,4 +588,45 @@ mod tests {
         drop(s);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    /// How hologram-hv opens a store, as each machine start, image load and import does: today a
+    /// new instance each time.
+    fn opener(dir: &Path) -> std::sync::Arc<PackStore> {
+        std::sync::Arc::new(PackStore::open(dir).unwrap())
+    }
+
+    /// Two openers of one folder in one process (two machines running at once), each putting in
+    /// turn and flushing: after a reopen every record is present.
+    #[test]
+    fn two_openers_of_one_folder_keep_every_record() {
+        let dir = std::env::temp_dir().join(format!("hv-pack-two-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let records: [&[u8]; 4] = [
+            b"first machine, one",
+            b"second machine, one",
+            b"first, two",
+            b"second, two!",
+        ];
+        {
+            let (a, b) = (opener(&dir), opener(&dir));
+            for (i, r) in records.iter().enumerate() {
+                let s = if i % 2 == 0 { &a } else { &b };
+                s.put("blake3", r).unwrap();
+            }
+            a.flush().unwrap();
+            b.flush().unwrap();
+        }
+        let s = PackStore::open(&dir).unwrap();
+        for r in records {
+            let k = hologram_space::kappa::address_bytes(r);
+            assert_eq!(
+                s.get(&k).unwrap().as_deref(),
+                Some(r),
+                "{:?} after the reopen",
+                String::from_utf8_lossy(r)
+            );
+        }
+        drop(s);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
