@@ -599,8 +599,7 @@ mod tests {
     /// turn and flushing: after a reopen every record is present.
     #[test]
     fn two_openers_of_one_folder_keep_every_record() {
-        let dir = std::env::temp_dir().join(format!("hv-pack-two-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = folder("two");
         let records: [&[u8]; 4] = [
             b"first machine, one",
             b"second machine, one",
@@ -616,17 +615,120 @@ mod tests {
             a.flush().unwrap();
             b.flush().unwrap();
         }
-        let s = PackStore::open(&dir).unwrap();
+        all_present(&dir, &records);
+    }
+
+    /// A fresh folder for one test.
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hv-pack-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// Reopens `dir` and asserts every record is present by its κ, then removes the folder.
+    fn all_present(dir: &Path, records: &[&[u8]]) {
+        let s = PackStore::open(dir).unwrap();
         for r in records {
             let k = hologram_space::kappa::address_bytes(r);
             assert_eq!(
                 s.get(&k).unwrap().as_deref(),
-                Some(r),
+                Some(*r),
                 "{:?} after the reopen",
                 String::from_utf8_lossy(r)
             );
         }
         drop(s);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A later opener (a new machine's birth while another runs): it joins the store already
+    /// open, with that store's put not yet flushed.
+    #[test]
+    fn a_later_opener_keeps_every_record() {
+        let dir = folder("later");
+        let records: [&[u8]; 3] = [b"running machine", b"a birth", b"running again"];
+        {
+            let a = opener(&dir);
+            a.put("blake3", records[0]).unwrap();
+            let c = opener(&dir);
+            c.put("blake3", records[1]).unwrap();
+            a.put("blake3", records[2]).unwrap();
+            a.flush().unwrap();
+            c.flush().unwrap();
+        }
+        all_present(&dir, &records);
+    }
+
+    /// One folder named two ways is one store.
+    #[test]
+    fn two_spellings_of_one_folder_keep_every_record() {
+        let dir = folder("spelled");
+        let records: [&[u8]; 4] = [
+            b"spelled one way",
+            b"spelled another",
+            b"one way, two",
+            b"another, two",
+        ];
+        {
+            let (a, b) = (opener(&dir), opener(&dir.join(".")));
+            for (i, r) in records.iter().enumerate() {
+                let s = if i % 2 == 0 { &a } else { &b };
+                s.put("blake3", r).unwrap();
+            }
+            a.flush().unwrap();
+            b.flush().unwrap();
+        }
+        all_present(&dir, &records);
+    }
+
+    /// A put after the other opener's flush: the second flush keeps the first one's records.
+    #[test]
+    fn a_put_after_the_other_s_flush_keeps_every_record() {
+        let dir = folder("after");
+        let records: [&[u8]; 2] = [b"flushed first", b"flushed second"];
+        {
+            let (a, b) = (opener(&dir), opener(&dir));
+            a.put("blake3", records[0]).unwrap();
+            a.flush().unwrap();
+            b.put("blake3", records[1]).unwrap();
+            b.flush().unwrap();
+        }
+        all_present(&dir, &records);
+    }
+
+    /// Two openers of one folder read each other's puts before any flush.
+    #[test]
+    fn two_openers_read_each_other_s_puts() {
+        let dir = folder("across");
+        let (a, b) = (opener(&dir), opener(&dir));
+        let k = a.put("blake3", b"put by the first").unwrap();
+        assert_eq!(b.get(&k).unwrap().as_deref(), Some(&b"put by the first"[..]));
+        drop((a, b));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Once every opener is gone, the next opener reads the folder again: a put made meanwhile
+    /// by another program is seen.
+    #[test]
+    fn after_every_opener_is_gone_the_next_reads_the_folder_again() {
+        let dir = folder("again");
+        let records: [&[u8]; 2] = [b"before the drop", b"made meanwhile"];
+        {
+            let a = opener(&dir);
+            a.put("blake3", records[0]).unwrap();
+            a.flush().unwrap();
+        }
+        {
+            let other = PackStore::open(&dir).unwrap();
+            other.put("blake3", records[1]).unwrap();
+            other.flush().unwrap();
+        }
+        let c = opener(&dir);
+        for r in records {
+            let k = hologram_space::kappa::address_bytes(r);
+            assert_eq!(c.get(&k).unwrap().as_deref(), Some(r));
+        }
+        drop(c);
         let _ = fs::remove_dir_all(&dir);
     }
 }
