@@ -608,4 +608,32 @@ mod tests {
             }
         }
     }
+
+    /// The new words answer as their theorems say, on every case the host can ask.
+    #[test]
+    fn pages_fills_phases_records_and_a_halted_guest() {
+        for named in [false, true] {
+            for read in [false, true] {
+                for matches in [false, true] {
+                    let p = page(named, read, matches);
+                    assert_eq!(p == Page::Fill, named && read && matches);
+                    assert_eq!(p == Page::Zero, !named);
+                }
+            }
+        }
+        assert!(filled(Fill::Done) && filled(Fill::There) && !filled(Fill::Other));
+        assert_eq!(phase(false, 0, 4, false), Phase::Run);
+        assert_eq!(phase(true, 3, 4, true), Phase::Stop);
+        assert_eq!(phase(true, 4, 4, false), Phase::Stop);
+        assert_eq!(phase(true, 4, 4, true), Phase::Save);
+        assert_eq!(phase(true, 0, 0, true), Phase::Stop);
+        assert_eq!(record(true, true, After::Unknown, true), Record::Good);
+        assert_eq!(record(false, false, After::AtEnd, false), Record::Tail);
+        assert_eq!(record(false, false, After::AtEnd, true), Record::Unreadable);
+        assert_eq!(record(true, false, After::Good, false), Record::Skip);
+        assert_eq!(record(true, false, After::AtEnd, false), Record::Skip);
+        assert_eq!(record(true, false, After::Unknown, false), Record::Unreadable);
+        assert_eq!(next(State::Awake, Event::Halted), State::Asleep);
+        assert_eq!(next(State::Asleep, Event::Halted), State::Asleep);
+    }
 }

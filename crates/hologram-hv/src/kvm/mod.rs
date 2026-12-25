@@ -1486,6 +1486,10 @@ impl crate::machine::Engine for KvmMachine {
     fn sleep_now(&mut self) -> Result<(Snapshot, Stats), MachineError> {
         KvmMachine::sleep_now(self)
     }
+    fn halted(&self) -> Option<String> {
+        self.bus.stop.load(Ordering::SeqCst).then(|| self.why())
+    }
+
     fn power_off(&mut self) {
         KvmMachine::power_off(self);
     }

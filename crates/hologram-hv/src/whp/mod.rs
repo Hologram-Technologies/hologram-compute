@@ -1367,6 +1367,10 @@ impl crate::machine::Engine for WhpMachine {
     fn sleep_now(&mut self) -> Result<(Snapshot, Stats), MachineError> {
         WhpMachine::sleep_now(self)
     }
+    fn halted(&self) -> Option<String> {
+        self.bus.stop.load(Ordering::SeqCst).then(|| self.why())
+    }
+
     fn power_off(&mut self) {
         WhpMachine::power_off(self);
     }

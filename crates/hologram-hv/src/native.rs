@@ -120,11 +120,25 @@ pub fn clock_command(unix: u64) -> String {
 
 impl<E: Engine> Machine for NativeMachine<E> {
     fn state(&self) -> State {
-        self.life.state()
+        // A guest that stopped by itself is not awake: its state is what `hvNext` gives after
+        // `Halted`, though nothing has been told yet.
+        match self.running.as_ref().and_then(Engine::halted) {
+            Some(_) => crate::policy::next(self.life.state(), Event::Halted),
+            None => self.life.state(),
+        }
     }
 
     fn wake(&mut self, window: Window, from: Option<Snapshot>) -> Result<Woke, MachineError> {
         self.life.check(window, Call::Wake)?;
+        // A guest that stopped by itself is let go and the machine told so (`hvNext` after
+        // `Halted`); the wake then goes on from the last sleep, or from the base.
+        if let Some(m) = self.running.as_mut() {
+            if m.halted().is_some() {
+                m.power_off();
+                self.running = None;
+                self.life.on(Event::Halted);
+            }
+        }
         if self.running.is_some() {
             return Ok(Woke {
                 restored: false,
