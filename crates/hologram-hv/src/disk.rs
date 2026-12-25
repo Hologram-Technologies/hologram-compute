@@ -335,7 +335,11 @@ fn read_mark(mark: &Path) -> Result<Option<Vec<Entry>>, DiskError> {
 }
 
 /// The disk names of the sleep `slept`, with where each sits in the pack.
-fn sleep_map(store: &PackStore, slept: &KappaLabel71) -> Result<Vec<Entry>, DiskError> {
+fn sleep_map(
+    store: &PackStore,
+    slept: &KappaLabel71,
+    base: &KappaLabel71,
+) -> Result<Vec<Entry>, DiskError> {
     let (bytes, offsets) = match store.read_locator(slept) {
         Some((m, o, _)) => (m, Some(o)),
         None => (
@@ -351,6 +355,10 @@ fn sleep_map(store: &PackStore, slept: &KappaLabel71) -> Result<Vec<Entry>, Disk
         return Err(DiskError::Mismatch(u64::MAX));
     }
     let man = kappa::Manifest::decode(&bytes).map_err(|_| DiskError::Mismatch(u64::MAX))?;
+    // Blocks saved over one image never lie over another: a sleep of another image is refused.
+    if man.disk_base != *base {
+        return Err(DiskError::Refused(Refusal::Wake));
+    }
     let disk_offsets = offsets
         .filter(|o| o.len() == man.ram.len() + man.disk_blocks.len())
         .map(|o| o[man.ram.len()..].to_vec());
@@ -504,7 +512,7 @@ impl KappaDisk {
     ) -> Result<Self, DiskError> {
         let named = match (read_mark(mark)?, last_sleep) {
             (Some(list), _) => list,
-            (None, Some(k)) => sleep_map(&store, k)?,
+            (None, Some(k)) => sleep_map(&store, k, &base_kappa)?,
             (None, None) => Vec::new(),
         };
         Self::build(
@@ -1748,6 +1756,42 @@ mod tests {
             "a store never slept opens at the image"
         );
         drop((e, p));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 16b. A last sleep made over another image is refused by name, never laid over this one.
+    #[test]
+    fn a_last_sleep_of_another_image_is_refused() {
+        let dir = folder("t17");
+        let slept = {
+            let p = place(&dir);
+            let mut d = fresh(&p);
+            write_block(&mut d, 7, 6);
+            let (names, offsets, _) = d.sleep_names().unwrap();
+            let other = address_bytes(b"another image");
+            let man = kappa::Manifest {
+                mem_bytes: 0,
+                vcpus: 1,
+                backend: b"test".to_vec(),
+                machine: Vec::new(),
+                devices: Vec::new(),
+                disk_base: other,
+                disk_tree: other,
+                disk_bytes: d.len(),
+                disk_blocks: names,
+                ram: Vec::new(),
+            };
+            let k = p.store.put("blake3", &man.encode()).unwrap();
+            p.store.write_locator(&k, &offsets, &[]).unwrap();
+            p.store.flush().unwrap();
+            k
+        };
+        let p = place(&dir);
+        assert!(
+            matches!(reopened(&p, Some(&slept)), Err(DiskError::Refused(Refusal::Wake))),
+            "a sleep of another image is refused as disk.wake"
+        );
+        drop(p);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
