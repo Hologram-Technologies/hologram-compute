@@ -1195,6 +1195,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// One request of each kind, as Linux sends it: through the device's own queue, each within a
+    /// time limit, so a request that waits on itself fails here instead of freezing the machine.
+    #[test]
+    fn each_request_kind_passes_once_through_the_device() {
+        use crate::virtio::testmem::VecMem;
+        use crate::virtio::{blk::Blk, Device, GuestMem, Queue};
+        const T_IN: u32 = 0;
+        const T_OUT: u32 = 1;
+        const T_FLUSH: u32 = 4;
+        const T_GET_ID: u32 = 8;
+        let dir = folder("through-the-queue");
+        let p = place(&dir);
+        let disk = Arc::new(Mutex::new(fresh(&p)));
+        let mut dev = Blk::new(disk);
+        let mem = Arc::new(VecMem(Mutex::new(vec![0; 0x20000])));
+        let mut q = vec![Queue { size: 8, ready: true, desc: 0x1000, avail: 0x2000, used: 0x3000, ..Queue::default() }];
+        let desc = |m: &VecMem, i: u64, addr: u64, len: u32, flags: u16, next: u16| {
+            let mut d = addr.to_le_bytes().to_vec();
+            d.extend_from_slice(&len.to_le_bytes());
+            d.extend_from_slice(&flags.to_le_bytes());
+            d.extend_from_slice(&next.to_le_bytes());
+            m.write(0x1000 + i * 16, &d).unwrap();
+        };
+        let (next, write) = (1u16, 2u16);
+        // Each request: a 16-byte header, a 512-byte buffer when it has one, then the status byte.
+        let mut status_of = Vec::new();
+        for (n, (ty, data)) in [(T_OUT, Some(false)), (T_IN, Some(true)), (T_FLUSH, None), (T_GET_ID, Some(true))]
+            .into_iter()
+            .enumerate()
+        {
+            let n = n as u64;
+            let base = 0x4000 + n * 0x1000;
+            let mut hdr = ty.to_le_bytes().to_vec();
+            hdr.extend_from_slice(&[0; 4]);
+            hdr.extend_from_slice(&2u64.to_le_bytes());
+            mem.write(base, &hdr).unwrap();
+            if ty == T_OUT {
+                mem.write(base + 0x100, &[0x5a; 512]).unwrap();
+            }
+            let head = (n * 3) as u16;
+            let status = base + 0x800;
+            match data {
+                Some(writable) => {
+                    desc(&mem, u64::from(head), base, 16, next, head + 1);
+                    desc(&mem, u64::from(head) + 1, base + 0x100, 512, next | if writable { write } else { 0 }, head + 2);
+                    desc(&mem, u64::from(head) + 2, status, 1, write, 0);
+                }
+                None => {
+                    desc(&mem, u64::from(head), base, 16, next, head + 2);
+                    desc(&mem, u64::from(head) + 2, status, 1, write, 0);
+                }
+            }
+            mem.write(status, &[0xff]).unwrap();
+            mem.write(0x2004 + n * 2, &head.to_le_bytes()).unwrap();
+            mem.write(0x2002, &((n + 1) as u16).to_le_bytes()).unwrap();
+            status_of.push((ty, status, base + 0x100));
+        }
+        let (done, seen) = std::sync::mpsc::channel();
+        let m = mem.clone();
+        std::thread::spawn(move || {
+            let _ = done.send(dev.notify(0, &mut q, &*m));
+        });
+        assert_eq!(
+            seen.recv_timeout(Duration::from_secs(10)),
+            Ok(true),
+            "the four requests are answered within 10 s"
+        );
+        for (ty, status, buf) in status_of {
+            let mut s = [0xffu8];
+            mem.read(status, &mut s).unwrap();
+            assert_eq!(s[0], 0, "request kind {ty} is answered done");
+            let mut b = vec![0u8; 512];
+            mem.read(buf, &mut b).unwrap();
+            if ty == T_IN {
+                assert_eq!(b, vec![0x5a; 512], "the read gives back what was written");
+            }
+            if ty == T_GET_ID {
+                assert_eq!(&b[..11], b"hologram-hv");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // 3. HCI-120: a save that fails is never answered as done, until one saves.
     #[test]
     fn a_failed_save_is_never_told_done() {
@@ -1212,12 +1295,12 @@ mod tests {
                 d.fail_next(SaveStep::Sync);
             }
             assert_eq!(
-                crate::virtio::blk::flush_status(&disk),
+                crate::virtio::blk::flush_status(&mut disk.lock().unwrap()),
                 S_IOERR,
                 "the device answers S_IOERR while the save fails"
             );
             assert_eq!(
-                crate::virtio::blk::flush_status(&disk),
+                crate::virtio::blk::flush_status(&mut disk.lock().unwrap()),
                 S_OK,
                 "the device answers done once one saves"
             );
