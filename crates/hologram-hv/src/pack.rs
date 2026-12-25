@@ -26,6 +26,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use hologram_space::piece::{blake3_digest, blake3_kappa};
 use hologram_space::{Bytes, KappaLabel71, KappaStore, StoreError};
 
+use crate::policy::{self, After, Record};
+
 const HEADER: u64 = 36;
 const INDEX_MAGIC: &[u8; 8] = b"HVPACK01";
 
@@ -69,10 +71,55 @@ pub struct PackStore {
     read: AtomicU64,
 }
 
-fn load_index(dir: &Path, pack_path: &Path, end: u64) -> io::Result<(Index, u64)> {
+/// Keep the pack's bytes from `from` to `end` aside, in `aside-<κ>` beside it, written and read
+/// back equal before anything is cut. An aside already there under that name holds the same bytes.
+fn keep_aside(dir: &Path, pack_path: &Path, from: u64, end: u64) -> io::Result<()> {
+    let mut f = File::open(pack_path)?;
+    io::Seek::seek(&mut f, io::SeekFrom::Start(from))?;
+    let mut bytes = Vec::with_capacity((end - from) as usize);
+    (&mut f).take(end - from).read_to_end(&mut bytes)?;
+    let name = dir.join(format!("aside-{}", blake3::hash(&bytes).to_hex()));
+    fs::write(&name, &bytes)?;
+    File::open(&name)?.sync_all()?;
+    if fs::read(&name)? != bytes {
+        return Err(io::Error::other("the torn tail could not be kept aside"));
+    }
+    Ok(())
+}
+
+/// One record read whole at `at`: its digest, its length and whether its bytes are that digest;
+/// `None` when the record runs past `end` (or its header does).
+fn record_at(f: &mut File, at: u64, end: u64) -> io::Result<Option<([u8; 32], u32, bool)>> {
+    if at + HEADER > end {
+        return Ok(None);
+    }
+    io::Seek::seek(f, io::SeekFrom::Start(at))?;
+    let mut h = [0u8; HEADER as usize];
+    f.read_exact(&mut h)?;
+    let len = u32::from_le_bytes(h[32..36].try_into().unwrap_or_default());
+    if at + HEADER + u64::from(len) > end {
+        return Ok(None);
+    }
+    let mut body = vec![0u8; len as usize];
+    f.read_exact(&mut body)?;
+    let d: [u8; 32] = h[..32].try_into().unwrap_or_default();
+    Ok(Some((d, len, *blake3::hash(&body).as_bytes() == d)))
+}
+
+/// The index, the offset where the pack's sound records end, and whether a torn last record lies
+/// beyond it. What each record leads to is `hvRecord`'s answer: a damaged record is read past
+/// only when the pack ends right after it or the record after it is whole and its name; a torn
+/// record at the end is the tail only when no damage came before it; anything else refuses the
+/// store with the offset named, and nothing is cut or written.
+fn load_index(dir: &Path, pack_path: &Path, end: u64) -> io::Result<(Index, u64, bool)> {
     let mut index = HashMap::new();
     let mut covered = 0u64;
-    if let Ok(bytes) = fs::read(dir.join("index")) {
+    // An index that is absent is none; one that cannot be read now refuses the open (failed now).
+    let read = match fs::read(dir.join("index")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        other => Some(other?),
+    };
+    if let Some(bytes) = read {
         if bytes.len() < 16 || &bytes[..8] != INDEX_MAGIC || (bytes.len() - 16) % 44 != 0 {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -89,29 +136,36 @@ fn load_index(dir: &Path, pack_path: &Path, end: u64) -> io::Result<(Index, u64)
     // Records after the index: re-read and re-hashed, never trusted.
     let mut at = covered.min(end);
     let mut f = File::open(pack_path)?;
-    io::Seek::seek(&mut f, io::SeekFrom::Start(at))?;
-    let mut f = io::BufReader::new(f);
-    loop {
-        let mut h = [0u8; HEADER as usize];
-        if f.read_exact(&mut h).is_err() {
-            break;
+    let mut damaged = false;
+    while at < end {
+        let here = record_at(&mut f, at, end)?;
+        let (read, matches, len) = here.map_or((false, false, 0), |(_, len, ok)| (true, ok, len));
+        let next = at + HEADER + u64::from(len);
+        let after = if !read || matches || next == end {
+            After::AtEnd
+        } else if matches!(record_at(&mut f, next, end)?, Some((_, _, true))) {
+            After::Good
+        } else {
+            After::Unknown
+        };
+        match policy::record(read, matches, after, damaged) {
+            Record::Good => {
+                if let Some((d, len, _)) = here {
+                    index.insert(d, (at + HEADER, len));
+                }
+            }
+            Record::Skip => damaged = true,
+            Record::Tail => return Ok((index, at, true)),
+            Record::Unreadable => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("the pack cannot be read past its damaged record at offset {at}"),
+                ))
+            }
         }
-        let len = u32::from_le_bytes(h[32..36].try_into().unwrap_or_default());
-        let mut body = vec![0u8; len as usize];
-        if f.read_exact(&mut body).is_err() {
-            // A torn last record: the only thing cut.
-            break;
-        }
-        let d: [u8; 32] = h[..32].try_into().unwrap_or_default();
-        // A damaged record is skipped by its length and never indexed; the records after it
-        // stay. (A damaged length cannot be skipped safely: the scan stops there, and the
-        // records after it stay readable by their offsets.)
-        if *blake3::hash(&body).as_bytes() == d {
-            index.insert(d, (at + HEADER, len));
-        }
-        at += HEADER + u64::from(len);
+        at = next;
     }
-    Ok((index, at))
+    Ok((index, at, false))
 }
 
 impl PackStore {
@@ -166,15 +220,20 @@ impl PackStore {
             (&h[..8] == INDEX_MAGIC)
                 .then(|| u64::from_le_bytes(h[8..16].try_into().unwrap_or_default()))
         });
-        let (index, good) = if covered == Some(end) {
-            (None, end)
+        let (index, good, tail) = if covered == Some(end) {
+            (None, end, false)
         } else {
-            let (i, good) = load_index(&dir, &path, end)?;
-            (Some(i), good)
+            let (i, good, tail) = load_index(&dir, &path, end)?;
+            (Some(i), good, tail)
         };
-        if good < end {
-            // A torn tail: cut it, so the next append starts on a record boundary.
-            // (On Windows an append-only handle cannot truncate, so a write handle does it.)
+        if tail {
+            // A sleep cut short left a torn last record (`hvRecord`'s tail, never after damage).
+            // Its bytes are kept aside under their own κ and read back before the pack is set
+            // to end before them, so the next append starts on a record boundary and nothing is
+            // lost; if the aside cannot be written and read back, the open is refused and the
+            // pack stays as it is. (On Windows an append-only handle cannot truncate, so a write
+            // handle does it.)
+            keep_aside(&dir, &path, good, end)?;
             OpenOptions::new().write(true).open(&path)?.set_len(good)?;
         }
         Ok(Self {
@@ -209,7 +268,7 @@ impl PackStore {
                 .lock()
                 .map_err(|_| StoreError::BackendFailure("pack"))?
                 .1;
-            let (mut i, _) =
+            let (mut i, _, _) =
                 load_index(&self.dir, &self.dir.join("pack"), end).map_err(|e| io_err(&e))?;
             for (d, off, len) in self
                 .recent
@@ -580,6 +639,65 @@ mod tests {
         assert_eq!(&*s.get(&k1).unwrap().unwrap(), b"one page");
         assert!(s.contains(&hologram_space::kappa::address_bytes(b"after the index")));
         assert_eq!(s.approximate_count(), 2);
+        // The torn bytes were kept aside under their own κ before the cut.
+        let aside = dir.join(format!("aside-{}", blake3::hash(&[1, 2, 3]).to_hex()));
+        assert_eq!(fs::read(aside).unwrap(), vec![1, 2, 3]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Three records after the index; the middle one's bytes are changed. The pack goes on soundly
+    /// after it, so it is read past (`hvRecord`'s skip): the other two stay, it is not listed, and
+    /// nothing is cut.
+    #[test]
+    fn a_damaged_record_is_read_past_and_nothing_is_cut() {
+        let dir = folder("read-past");
+        let records: [&[u8]; 3] = [b"first record", b"middle record", b"last record"];
+        {
+            let s = PackStore::open(&dir).unwrap();
+            for r in records {
+                s.put("blake3", r).unwrap();
+            }
+        }
+        let pack = dir.join("pack");
+        let mut bytes = fs::read(&pack).unwrap();
+        let at = HEADER as usize + records[0].len() + HEADER as usize;
+        bytes[at] ^= 0xff;
+        fs::write(&pack, &bytes).unwrap();
+        let s = PackStore::open(&dir).unwrap();
+        for (i, r) in records.iter().enumerate() {
+            let k = hologram_space::kappa::address_bytes(r);
+            assert_eq!(s.contains(&k), i != 1, "record {i}");
+        }
+        assert_eq!(fs::metadata(&pack).unwrap().len(), bytes.len() as u64);
+        drop(s);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The middle record's length is changed, so what follows it cannot be shown sound: the open
+    /// is refused, naming the offset, and the pack is left exactly as it was.
+    #[test]
+    fn a_damaged_length_refuses_the_store_and_changes_nothing() {
+        let dir = folder("bad-length");
+        let records: [&[u8]; 3] = [b"first record", b"middle record", b"last record"];
+        {
+            let s = PackStore::open(&dir).unwrap();
+            for r in records {
+                s.put("blake3", r).unwrap();
+            }
+        }
+        let pack = dir.join("pack");
+        let mut bytes = fs::read(&pack).unwrap();
+        let at = HEADER as usize + records[0].len() + 32;
+        bytes[at] = bytes[at].wrapping_add(3);
+        fs::write(&pack, &bytes).unwrap();
+        let e = PackStore::open(&dir).err().expect("refused");
+        assert!(e.to_string().contains(&format!("offset {}", HEADER as usize + records[0].len())));
+        assert_eq!(fs::read(&pack).unwrap(), bytes);
+        assert!(!fs::read_dir(&dir).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("aside-")));
         let _ = fs::remove_dir_all(&dir);
     }
 

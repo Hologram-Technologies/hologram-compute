@@ -659,8 +659,22 @@ impl KvmMachine {
         let ram = Arc::new(GuestRam::new(man.mem_bytes).map_err(host("map ram"))?);
         let pager = Pager::register(&ram).map_err(host("userfaultfd"))?;
         let names = Arc::new(names);
+        // The pager stops the machine by name when a page cannot be had (`hvPage`, `hvFilled`);
+        // the bus it stops is made below, before any processor runs and so before any fault.
+        let bus_for_pager: Arc<std::sync::OnceLock<Arc<Bus>>> = Arc::new(std::sync::OnceLock::new());
+        let halt_slot = bus_for_pager.clone();
         pager
-            .serve(ram.host_addr(), ram.len(), names.clone(), store.clone())
+            .serve(
+                ram.host_addr(),
+                ram.len(),
+                names.clone(),
+                store.clone(),
+                Arc::new(move |why: &str| {
+                    if let Some(bus) = halt_slot.get() {
+                        bus.halt(why);
+                    }
+                }),
+            )
             .map_err(host("pager"))?;
         // `HV_PREFETCH=1`: the pages the last wake touched first; measured here without gain (they
         // are scattered across the pack). `HV_PREFETCH=all`: every named page, behind the guest, so
@@ -704,6 +718,7 @@ impl KvmMachine {
             man.vcpus,
         )?;
         rss_trace("assembled");
+        let _ = bus_for_pager.set(m.bus.clone());
         m.names = names;
         m.restore_machine(&man.machine, &fds)?;
         m.restore_devices(&man.devices)?;

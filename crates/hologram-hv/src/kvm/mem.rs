@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use crate::kappa;
 use crate::layout::PAGE;
+use crate::policy;
 use crate::pack::PackStore;
 use crate::virtio::{GuestMem, OutOfRange};
 
@@ -284,6 +285,16 @@ fn set_bit(f: &[AtomicU64], p: u64) {
     }
 }
 
+/// The label of a fill call's return, for `hvFilled`: 0 is done, `EEXIST` is a page another
+/// thread filled first, anything else a refusal that left the waiting processor asleep.
+fn fill_answer(r: libc::c_int) -> policy::Fill {
+    match (r, io::Error::last_os_error().raw_os_error()) {
+        (0, _) => policy::Fill::Done,
+        (_, Some(libc::EEXIST)) => policy::Fill::There,
+        _ => policy::Fill::Other,
+    }
+}
+
 impl Pager {
     /// Register all of `ram` for missing-page faults. Call before the memory is given to KVM.
     ///
@@ -339,6 +350,12 @@ impl Pager {
     ///
     /// `names` is `(page, digest, pack offset)`, ascending by page.
     ///
+    /// What becomes of each page is `hvPage`'s answer, and whether the machine may go on after a
+    /// fill call is `hvFilled`'s: a touched page whose piece is missing or is not its name, or a
+    /// fill the kernel refused, stops the machine through `halt` with the page named. Such a page
+    /// is never given to the guest blank. A neighbour read around the touched page that cannot be
+    /// had is left for its own first touch.
+    ///
     /// # Errors
     ///
     /// When the thread cannot start.
@@ -348,6 +365,7 @@ impl Pager {
         len: u64,
         names: Arc<Vec<(u64, [u8; 32], u64)>>,
         store: Arc<PackStore>,
+        halt: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> io::Result<std::thread::JoinHandle<()>> {
         let fd = self.uffd.try_clone()?;
         let stop = self.stop.clone();
@@ -395,17 +413,23 @@ impl Pager {
                                     i += 1;
                                     continue;
                                 }
-                                let ok = store.read_into(off, &mut page[..]).is_ok()
-                                    && kappa::digest(&page[..]) == d;
-                                if !ok {
-                                    // A missing or corrupt piece: the guest gets zeros, and the run is marked.
-                                    page.fill(0);
-                                    let _ = stats.failed.compare_exchange(
-                                        0,
-                                        p + 1,
-                                        Ordering::Relaxed,
-                                        Ordering::Relaxed,
-                                    );
+                                let read = store.read_into(off, &mut page[..]).is_ok();
+                                let matches = read && kappa::digest(&page[..]) == d;
+                                if policy::page(true, read, matches) != policy::Page::Fill {
+                                    // Not had, or not its name: the touched page stops the machine,
+                                    // a neighbour waits for its own touch. Nothing is filled.
+                                    if i == at {
+                                        let _ = stats.failed.compare_exchange(
+                                            0,
+                                            p + 1,
+                                            Ordering::Relaxed,
+                                            Ordering::Relaxed,
+                                        );
+                                        halt(&format!(
+                                            "page {p} is missing from the store or is not what its name names"
+                                        ));
+                                    }
+                                    break;
                                 }
                                 let mut c = UffdioCopy {
                                     dst: base + p * PAGE,
@@ -415,7 +439,11 @@ impl Pager {
                                     copy: 0,
                                 };
                                 // SAFETY: copies one page from our buffer into the registered range.
-                                unsafe { libc::ioctl(fd.as_raw_fd(), UFFDIO_COPY, &mut c) };
+                                let r = unsafe { libc::ioctl(fd.as_raw_fd(), UFFDIO_COPY, &mut c) };
+                                if !policy::filled(fill_answer(r)) {
+                                    halt(&format!("page {p} could not be filled: {}", io::Error::last_os_error()));
+                                    break;
+                                }
                                 set(&filled, p);
                                 stats.fetched.fetch_add(1, Ordering::Relaxed);
                                 stats.bytes.fetch_add(PAGE, Ordering::Relaxed);
@@ -441,7 +469,14 @@ impl Pager {
                                 zeropage: 0,
                             };
                             // SAFETY: maps zero pages over a range of the registered mapping.
-                            unsafe { libc::ioctl(fd.as_raw_fd(), UFFDIO_ZEROPAGE, &mut z) };
+                            let r = unsafe { libc::ioctl(fd.as_raw_fd(), UFFDIO_ZEROPAGE, &mut z) };
+                            if !policy::filled(fill_answer(r)) {
+                                halt(&format!(
+                                    "pages {lo} to {hi} could not be filled: {}",
+                                    io::Error::last_os_error()
+                                ));
+                                continue;
+                            }
                             for p in lo..hi {
                                 set(&filled, p);
                             }
@@ -514,7 +549,9 @@ impl Pager {
                             }
                             let at = k * STRIDE as usize;
                             let page = &buf[at..at + PAGE as usize];
-                            if kappa::digest(page) != *d {
+                            // `hvPage`: only a page that is its name is brought ahead; any other
+                            // is left for its first touch, where the fault server stops the machine.
+                            if policy::page(true, true, kappa::digest(page) == *d) != policy::Page::Fill {
                                 continue;
                             }
                             let mut c = UffdioCopy {

@@ -129,6 +129,8 @@ pub enum Event {
     Slept = 3,
     /// What began did not finish.
     Failed = 4,
+    /// The guest ended itself (powered off, reset, or a fault the machine cannot go on from).
+    Halted = 5,
 }
 
 /// Which window calls: Hologram's own, or any other.
@@ -285,6 +287,117 @@ pub fn gpu_admit(
 #[must_use]
 pub fn input(kind: u8, a: u32, b: u32) -> bool {
     hologram_hv_policy::hv_input::run(u64::from(kind), u64::from(a), u64::from(b))
+}
+
+/// `hvPage`'s answer for a page the guest touched or the prefetcher reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// Its piece was read and is what its name says: copy it in.
+    Fill,
+    /// The page has no name: it was zero at the sleep.
+    Zero,
+    /// Its piece is missing or is not what its name says: the machine stops and names the page.
+    Stop,
+}
+
+/// `hvPage` (proved `damagedNeverFilled`, `namedNeverBlank`): what becomes of a page, given
+/// whether it is named, whether its piece was read, and whether the bytes are its name.
+#[must_use]
+pub fn page(named: bool, read: bool, matches: bool) -> Page {
+    match hologram_hv_policy::hv_page::run(u64::from(named), u64::from(read), u64::from(matches)) {
+        0 => Page::Fill,
+        1 => Page::Zero,
+        _ => Page::Stop,
+    }
+}
+
+/// What the kernel answered a call that fills pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fill {
+    /// Filled.
+    Done = 0,
+    /// Another thread filled it first (`EEXIST`).
+    There = 1,
+    /// Anything else: the waiting processor was not woken.
+    Other = 2,
+}
+
+/// `hvFilled` (proved `otherFillNeverGoesOn`): whether the machine may go on after a fill call.
+#[must_use]
+pub fn filled(answer: Fill) -> bool {
+    hologram_hv_policy::hv_filled::run(answer as u64)
+}
+
+/// `hvPhase`'s answer: what one processor does next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// No pause is asked: run.
+    Run,
+    /// A pause is asked and not everything has stopped: stay stopped, read nothing.
+    Stop,
+    /// Every processor has stopped and the devices have ended: read the state.
+    Save,
+}
+
+/// `hvPhase` (proved `saveOnlyWhenAllStopped`, `runOnlyUnasked`): a processor's step, given
+/// whether a pause is asked, how many of the machine's `vcpus` have stopped, and whether the
+/// device threads have ended. Nothing runs once the first state is read.
+#[must_use]
+pub fn phase(asked: bool, stopped: u32, vcpus: u32, ended: bool) -> Phase {
+    match hologram_hv_policy::hv_phase::run(
+        u64::from(asked),
+        u64::from(stopped),
+        u64::from(vcpus),
+        u64::from(ended),
+    ) {
+        0 => Phase::Run,
+        2 => Phase::Save,
+        _ => Phase::Stop,
+    }
+}
+
+/// What lies after a damaged pack record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    /// It ends exactly where the pack ends.
+    AtEnd = 0,
+    /// The record after it is whole and is what its name says.
+    Good = 1,
+    /// Neither can be shown.
+    Unknown = 2,
+}
+
+/// `hvRecord`'s answer for one record of a pack being opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Record {
+    /// Whole and what its name says.
+    Good,
+    /// Its bytes are not their name, but the pack goes on soundly after it: read past it. Its
+    /// piece is not listed, so only a machine that needs it is refused, by name.
+    Skip,
+    /// It runs past the pack's end and nothing before it was damaged: a sleep cut short. It is
+    /// kept aside before the pack is set to end before it.
+    Tail,
+    /// Nothing after it can be read: the store is refused and its files stay as they are.
+    Unreadable,
+}
+
+/// `hvRecord` (proved `tailNeverAfterDamage`, `goodOnlyWhenItMatches`, `skipOnlyWithSoundGround`):
+/// what one record of a pack leads to, given whether its whole body was read, whether the
+/// bytes are its name, what lies after it, and whether a damaged record was met before it.
+#[must_use]
+pub fn record(read: bool, matches: bool, after: After, damaged: bool) -> Record {
+    match hologram_hv_policy::hv_record::run(
+        u64::from(read),
+        u64::from(matches),
+        after as u64,
+        u64::from(damaged),
+    ) {
+        0 => Record::Good,
+        1 => Record::Skip,
+        2 => Record::Tail,
+        _ => Record::Unreadable,
+    }
 }
 
 /// Why a forward was refused.

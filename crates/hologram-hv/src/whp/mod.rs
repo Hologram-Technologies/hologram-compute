@@ -1270,7 +1270,12 @@ fn fill(
                         for &i in &order[a..b] {
                             let (p, d, off) = names[i as usize];
                             let page = &span[(off - start) as usize..][..PAGE as usize];
-                            if kappa::digest(page) != d || ram.load(p * PAGE, page).is_err() {
+                            // `hvPage`, the rule the KVM pager asks too: only a page that is its
+                            // name is loaded; any other refuses the wake, naming the page.
+                            if crate::policy::page(true, true, kappa::digest(page) == d)
+                                != crate::policy::Page::Fill
+                                || ram.load(p * PAGE, page).is_err()
+                            {
                                 return Some(p);
                             }
                         }

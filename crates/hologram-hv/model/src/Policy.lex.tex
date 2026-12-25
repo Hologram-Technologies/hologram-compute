@@ -87,11 +87,13 @@ definition{name: eventSlept, parameters: [], result: Nat, body: 3, executable: t
 
 definition{name: eventFailed, parameters: [], result: Nat, body: 4, executable: true}
 
+definition{name: eventHalted, parameters: [], result: Nat, body: 5, executable: true}
+
 definition{
   name: hvNext,
   parameters: [state : Nat, event : Nat],
   result: Nat,
-  body: (if (3 <? state) then (stateAsleep) else (if ((state =? (stateAsleep)) && (event =? (eventWake))) then (stateWaking) else (if ((state =? (stateWaking)) && (event =? (eventReady))) then (stateAwake) else (if ((state =? (stateWaking)) && (event =? (eventFailed))) then (stateAsleep) else (if ((state =? (stateAwake)) && (event =? (eventSleep))) then (stateSleeping) else (if ((state =? (stateSleeping)) && (event =? (eventSlept))) then (stateAsleep) else (if ((state =? (stateSleeping)) && (event =? (eventFailed))) then (stateAwake) else state))))))),
+  body: (if (3 <? state) then (stateAsleep) else (if ((state =? (stateAsleep)) && (event =? (eventWake))) then (stateWaking) else (if ((state =? (stateWaking)) && (event =? (eventReady))) then (stateAwake) else (if ((state =? (stateWaking)) && (event =? (eventFailed))) then (stateAsleep) else (if ((state =? (stateAwake)) && (event =? (eventSleep))) then (stateSleeping) else (if ((state =? (stateAwake)) && (event =? (eventHalted))) then (stateAsleep) else (if ((state =? (stateSleeping)) && (event =? (eventSlept))) then (stateAsleep) else (if ((state =? (stateSleeping)) && (event =? (eventFailed))) then (stateAwake) else state)))))))),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }
@@ -305,6 +307,82 @@ definition{
   parameters: [kind : Nat, context : Nat, contextKnown : Nat, resourceKnown : Nat, contexts : Nat, resources : Nat],
   result: Nat,
   body: (if (kind =? (gpuContextMake)) then (if ((0 <? context) && ((contextKnown =? 0) && (contexts <? 256))) then (gpuAdmit) else (gpuNoContext)) else (if (kind =? (gpuContextUse)) then (if (contextKnown =? 1) then (gpuAdmit) else (gpuNoContext)) else (if (kind =? (gpuContextResource)) then (if (contextKnown =? 1) then (if (resourceKnown =? 1) then (gpuAdmit) else (gpuNoResource)) else (gpuNoContext)) else (if (kind =? (gpuResourceMake)) then (if ((resourceKnown =? 0) && (resources <? 65536)) then (gpuAdmit) else (gpuNoResource)) else (if (kind =? (gpuResourceUse)) then (if (resourceKnown =? 1) then (gpuAdmit) else (gpuNoResource)) else (gpuNoCommand)))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: pageFill, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: pageZero, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: pageStop, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: hvPage,
+  parameters: [named : Nat, read : Nat, matches : Nat],
+  result: Nat,
+  body: (if (named =? 0) then (pageZero) else (if ((read =? 1) && (matches =? 1)) then (pageFill) else (pageStop))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: fillDone, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: fillThere, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: fillOther, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: hvFilled,
+  parameters: [answer : Nat],
+  result: Bool,
+  body: ((answer =? (fillDone)) || (answer =? (fillThere))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: phaseRun, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: phaseStop, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: phaseSave, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: allStopped,
+  parameters: [stopped : Nat, vcpus : Nat, ended : Nat],
+  result: Bool,
+  body: ((0 <? vcpus) && ((stopped =? vcpus) && (ended =? 1))),
+  executable: true
+}
+
+definition{
+  name: hvPhase,
+  parameters: [asked : Nat, stopped : Nat, vcpus : Nat, ended : Nat],
+  result: Nat,
+  body: (if (asked =? 0) then (phaseRun) else (if (allStopped stopped vcpus ended) then (phaseSave) else (phaseStop))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: recordGood, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: recordSkip, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: recordTail, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: recordUnreadable, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: afterAtEnd, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: afterGood, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: afterUnknown, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: hvRecord,
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat],
+  result: Nat,
+  body: (if ((read =? 1) && (matches =? 1)) then (recordGood) else (if (read =? 0) then (if (damaged =? 0) then (recordTail) else (recordUnreadable)) else (if ((after =? (afterAtEnd)) || (after =? (afterGood))) then (recordSkip) else (recordUnreadable)))),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }
