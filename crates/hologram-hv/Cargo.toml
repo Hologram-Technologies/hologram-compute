@@ -46,6 +46,10 @@ windows = { version = "0.58", features = ["Win32_System_Hypervisor", "Win32_Foun
 # For its own test only: the renderer reads a guest's commands inside the engine's process,
 # unconfined. `scripts/gpu3d-off.py` fails CI if any other build turns it on.
 gpu3d = ["dep:rutabaga_gfx"]
+# For the silent-wake test only: a sleep waits 50 ms inside its pause, so that a fault in the
+# order of stopping and saving the processors shows nearly every time instead of once in a dozen.
+# Never in a release build.
+wide-pause-gap = []
 
 [[bin]]
 name = "hv"

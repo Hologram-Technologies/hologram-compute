@@ -813,6 +813,10 @@ impl KvmMachine {
                     .map_err(|_| MachineError::Host("poisoned".into()))?;
                 if let Some(r) = s.saved.take() {
                     out.push(r.map_err(MachineError::Host)?);
+                    // The silent-wake test: widen the gap between saving one processor and
+                    // stopping the next, while the others still run.
+                    #[cfg(feature = "wide-pause-gap")]
+                    std::thread::sleep(Duration::from_millis(50));
                     break;
                 }
                 if Instant::now() > deadline {
