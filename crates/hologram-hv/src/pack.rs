@@ -74,17 +74,47 @@ pub struct PackStore {
 /// Keep the pack's bytes from `from` to `end` aside, in `aside-<κ>` beside it, written and read
 /// back equal before anything is cut. An aside already there under that name holds the same bytes.
 fn keep_aside(dir: &Path, pack_path: &Path, from: u64, end: u64) -> io::Result<()> {
+    // A tail is cut only when it is at most `TAIL_MAX` (`nothing_follows`), so this read is small.
     let mut f = File::open(pack_path)?;
     io::Seek::seek(&mut f, io::SeekFrom::Start(from))?;
     let mut bytes = Vec::with_capacity((end - from) as usize);
     (&mut f).take(end - from).read_to_end(&mut bytes)?;
     let name = dir.join(format!("aside-{}", blake3::hash(&bytes).to_hex()));
-    fs::write(&name, &bytes)?;
-    File::open(&name)?.sync_all()?;
+    // Written and made durable through one handle that may write (Windows flushes only such a
+    // handle), then read back; on Unix the folder too, so the name is kept with the bytes.
+    {
+        let mut w = File::create(&name)?;
+        w.write_all(&bytes)?;
+        w.sync_all()?;
+    }
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
     if fs::read(&name)? != bytes {
         return Err(io::Error::other("the torn tail could not be kept aside"));
     }
     Ok(())
+}
+
+/// The most a torn tail may hold for it to be cut: beyond this the pack is refused untouched, and
+/// the tail is never read whole into memory.
+const TAIL_MAX: u64 = 1 << 20;
+
+/// Whether the bytes from `at` to `end` hold no whole record that is its name, starting after
+/// `at`: the evidence that a record running past the end is the last one torn, and not a
+/// damaged length with good records behind it. False when there is more than [`TAIL_MAX`].
+fn nothing_follows(f: &mut File, at: u64, end: u64) -> io::Result<bool> {
+    if end - at > TAIL_MAX {
+        return Ok(false);
+    }
+    io::Seek::seek(f, io::SeekFrom::Start(at))?;
+    let mut tail = Vec::with_capacity((end - at) as usize);
+    f.take(end - at).read_to_end(&mut tail)?;
+    let h = HEADER as usize;
+    Ok(!(1..tail.len().saturating_sub(h - 1)).any(|i| {
+        let len = u32::from_le_bytes(tail[i + 32..i + h].try_into().unwrap_or_default()) as usize;
+        tail.get(i + h..i + h + len)
+            .is_some_and(|body| blake3::hash(body).as_bytes()[..] == tail[i..i + 32])
+    }))
 }
 
 /// One record read whole at `at`: its digest, its length and whether its bytes are that digest;
@@ -148,7 +178,8 @@ fn load_index(dir: &Path, pack_path: &Path, end: u64) -> io::Result<(Index, u64,
         } else {
             After::Unknown
         };
-        match policy::record(read, matches, after, damaged) {
+        let alone = !read && nothing_follows(&mut f, at, end)?;
+        match policy::record(read, matches, after, damaged, alone) {
             Record::Good => {
                 if let Some((d, len, _)) = here {
                     index.insert(d, (at + HEADER, len));
@@ -670,6 +701,29 @@ mod tests {
         }
         assert_eq!(fs::metadata(&pack).unwrap().len(), bytes.len() as u64);
         drop(s);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The middle record's length gets a new top byte, so it runs past the end of the pack: it is
+    /// not taken for a torn tail, since a whole record follows it. The open is refused and the
+    /// pack, with the last record, stays exactly as it was.
+    #[test]
+    fn a_length_damaged_past_the_end_is_not_a_torn_tail() {
+        let dir = folder("long-length");
+        let records: [&[u8]; 3] = [b"first record", b"middle record", b"last record"];
+        {
+            let s = PackStore::open(&dir).unwrap();
+            for r in records {
+                s.put("blake3", r).unwrap();
+            }
+        }
+        let pack = dir.join("pack");
+        let mut bytes = fs::read(&pack).unwrap();
+        let top = HEADER as usize + records[0].len() + 35;
+        bytes[top] ^= 0x40;
+        fs::write(&pack, &bytes).unwrap();
+        assert!(PackStore::open(&dir).is_err());
+        assert_eq!(fs::read(&pack).unwrap(), bytes);
         let _ = fs::remove_dir_all(&dir);
     }
 

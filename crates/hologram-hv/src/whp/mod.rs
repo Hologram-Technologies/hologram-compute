@@ -1368,7 +1368,13 @@ impl crate::machine::Engine for WhpMachine {
         WhpMachine::sleep_now(self)
     }
     fn halted(&self) -> Option<String> {
-        self.bus.stop.load(Ordering::SeqCst).then(|| self.why())
+        // Stopped by itself: every such stop names its reason; a sleep's own end of the devices
+        // names none.
+        self.bus.why.lock().ok().and_then(|w| w.clone())
+    }
+
+    fn ended(&self) -> bool {
+        self.bus.stop.load(Ordering::SeqCst) && self.halted().is_none()
     }
 
     fn power_off(&mut self) {

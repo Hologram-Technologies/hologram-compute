@@ -380,9 +380,9 @@ definition{name: afterUnknown, parameters: [], result: Nat, body: 2, executable:
 
 definition{
   name: hvRecord,
-  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat],
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
   result: Nat,
-  body: (if ((read =? 1) && (matches =? 1)) then (recordGood) else (if (read =? 0) then (if (damaged =? 0) then (recordTail) else (recordUnreadable)) else (if ((after =? (afterAtEnd)) || (after =? (afterGood))) then (recordSkip) else (recordUnreadable)))),
+  body: (if ((read =? 1) && (matches =? 1)) then (recordGood) else (if (read =? 0) then (if ((damaged =? 0) && (alone =? 1)) then (recordTail) else (recordUnreadable)) else (if ((after =? (afterAtEnd)) || (after =? (afterGood))) then (recordSkip) else (recordUnreadable)))),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }

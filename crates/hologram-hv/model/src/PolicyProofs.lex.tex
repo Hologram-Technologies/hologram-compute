@@ -828,15 +828,15 @@ theorem{
 
 definition{
   name: breaksTailNeverAfterDamage,
-  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat],
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
   result: Bool,
-  body: (((Policy::hvRecord read matches after damaged) =? (Policy::recordTail)) && (not (damaged =? 0)))
+  body: (((Policy::hvRecord read matches after damaged alone) =? (Policy::recordTail)) && (not (damaged =? 0)))
 }
 
 theorem{
   name: tailNeverAfterDamage,
-  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat],
-  statement: ((breaksTailNeverAfterDamage read matches after damaged) = false),
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  statement: ((breaksTailNeverAfterDamage read matches after damaged alone) = false),
   proof: linear_arithmetic{
     definitions: [
       Policy::afterAtEnd,
@@ -854,15 +854,15 @@ theorem{
 
 definition{
   name: breaksGoodOnlyWhenItMatches,
-  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat],
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
   result: Bool,
-  body: (((Policy::hvRecord read matches after damaged) =? (Policy::recordGood)) && (not ((read =? 1) && (matches =? 1))))
+  body: (((Policy::hvRecord read matches after damaged alone) =? (Policy::recordGood)) && (not ((read =? 1) && (matches =? 1))))
 }
 
 theorem{
   name: goodOnlyWhenItMatches,
-  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat],
-  statement: ((breaksGoodOnlyWhenItMatches read matches after damaged) = false),
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  statement: ((breaksGoodOnlyWhenItMatches read matches after damaged alone) = false),
   proof: linear_arithmetic{
     definitions: [
       Policy::afterAtEnd,
@@ -880,15 +880,15 @@ theorem{
 
 definition{
   name: breaksSkipOnlyWithSoundGround,
-  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat],
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
   result: Bool,
-  body: (((Policy::hvRecord read matches after damaged) =? (Policy::recordSkip)) && (not ((read =? 1) && ((not (matches =? 1)) && ((after =? (Policy::afterAtEnd)) || (after =? (Policy::afterGood)))))))
+  body: (((Policy::hvRecord read matches after damaged alone) =? (Policy::recordSkip)) && (not ((read =? 1) && ((not (matches =? 1)) && ((after =? (Policy::afterAtEnd)) || (after =? (Policy::afterGood)))))))
 }
 
 theorem{
   name: skipOnlyWithSoundGround,
-  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat],
-  statement: ((breaksSkipOnlyWithSoundGround read matches after damaged) = false),
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  statement: ((breaksSkipOnlyWithSoundGround read matches after damaged alone) = false),
   proof: linear_arithmetic{
     definitions: [
       Policy::afterAtEnd,
@@ -902,6 +902,48 @@ theorem{
     ]
   },
   axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksTailOnlyWhenNothingFollows,
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  result: Bool,
+  body: (((Policy::hvRecord read matches after damaged alone) =? (Policy::recordTail)) && (not (alone =? 1)))
+}
+
+theorem{
+  name: tailOnlyWhenNothingFollows,
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  statement: ((breaksTailOnlyWhenNothingFollows read matches after damaged alone) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::afterAtEnd,
+      Policy::afterGood,
+      Policy::hvRecord,
+      Policy::recordGood,
+      Policy::recordSkip,
+      Policy::recordTail,
+      Policy::recordUnreadable,
+      breaksTailOnlyWhenNothingFollows
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: plantedTailOnLengthAlone,
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  result: Nat,
+  body: (if ((read =? 1) && (matches =? 1)) then (Policy::recordGood) else (if (read =? 0) then (if (damaged =? 0) then (Policy::recordTail) else (Policy::recordUnreadable)) else (Policy::recordUnreadable))),
+  executable: true
+}
+
+theorem{
+  name: aTailTakenOnItsLengthAloneIsRefused,
+  parameters: [],
+  statement: (((((plantedTailOnLengthAlone 0 0 0 0 0) =? (Policy::recordTail)) && (not (0 =? 1)))) = true),
+  proof: reflexivity{},
+  axioms: []
 }
 \end{semanticmodule}
 \end{lexlean}

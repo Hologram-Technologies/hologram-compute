@@ -89,6 +89,32 @@ impl<E: Engine> NativeMachine<E> {
 }
 
 impl<E: Engine> NativeMachine<E> {
+    /// Lets go of a running machine that can no longer run, keeping its files: its workspace
+    /// becomes the asleep one, which the next wake adopts, and the life model is told
+    /// (`hvNext` after `Halted`).
+    fn let_go(&mut self, mut m: E) {
+        let mut ws = Vec::new();
+        if let Ok(w) = m.workspace().lock() {
+            w.snapshot_into(&mut ws);
+        }
+        m.power_off();
+        self.asleep_ws = Some(ws);
+        self.asleep_ws_dirty = true;
+        self.life.on(Event::Halted);
+    }
+
+    /// Every call that needs the machine asks here first, the one place a guest that stopped by
+    /// itself is found and let go, so no call goes on to it as if it were awake.
+    fn check(&mut self, window: Window, call: Call) -> Result<Answer, MachineError> {
+        if let Some(m) = self.running.take() {
+            match m.halted() {
+                Some(_) => self.let_go(m),
+                None => self.running = Some(m),
+            }
+        }
+        self.life.check(window, call)
+    }
+
     /// Change the workspace: the running machine's, or (asleep) the one kept at sleep, which the
     /// next wake adopts.
     fn with_workspace_mut(&mut self, f: impl FnOnce(&mut Fs9p)) -> Result<(), MachineError> {
@@ -129,16 +155,7 @@ impl<E: Engine> Machine for NativeMachine<E> {
     }
 
     fn wake(&mut self, window: Window, from: Option<Snapshot>) -> Result<Woke, MachineError> {
-        self.life.check(window, Call::Wake)?;
-        // A guest that stopped by itself is let go and the machine told so (`hvNext` after
-        // `Halted`); the wake then goes on from the last sleep, or from the base.
-        if let Some(m) = self.running.as_mut() {
-            if m.halted().is_some() {
-                m.power_off();
-                self.running = None;
-                self.life.on(Event::Halted);
-            }
-        }
+        self.check(window, Call::Wake)?;
         if self.running.is_some() {
             return Ok(Woke {
                 restored: false,
@@ -197,7 +214,7 @@ impl<E: Engine> Machine for NativeMachine<E> {
         cwd: &str,
         timeout: Duration,
     ) -> Result<Output, MachineError> {
-        if self.life.check(window, Call::Run)? == Answer::WakeFirst {
+        if self.check(window, Call::Run)? == Answer::WakeFirst {
             self.wake(window, None)?;
         }
         self.awake()?.run_cmd(command, cwd, timeout)
@@ -207,14 +224,14 @@ impl<E: Engine> Machine for NativeMachine<E> {
         &mut self,
         window: Window,
     ) -> Result<Option<crate::agent_proto::Commands>, MachineError> {
-        if self.life.check(window, Call::Run)? == Answer::WakeFirst {
+        if self.check(window, Call::Run)? == Answer::WakeFirst {
             self.wake(window, None)?;
         }
         Ok(self.awake()?.commands())
     }
 
     fn type_keys(&mut self, window: Window, bytes: &[u8]) -> Result<(), MachineError> {
-        if self.life.check(window, Call::Type)? == Answer::WakeFirst {
+        if self.check(window, Call::Type)? == Answer::WakeFirst {
             self.wake(window, None)?;
         }
         self.awake()?.type_bytes(bytes);
@@ -240,7 +257,7 @@ impl<E: Engine> Machine for NativeMachine<E> {
     }
 
     fn read_file(&mut self, window: Window, path: &str) -> Result<Option<Vec<u8>>, MachineError> {
-        self.life.check(window, Call::Files)?;
+        self.check(window, Call::Files)?;
         match &self.running {
             Some(m) => Ok(m
                 .workspace()
@@ -252,7 +269,7 @@ impl<E: Engine> Machine for NativeMachine<E> {
     }
 
     fn write_file(&mut self, window: Window, path: &str, data: &[u8]) -> Result<(), MachineError> {
-        self.life.check(window, Call::Files)?;
+        self.check(window, Call::Files)?;
         self.with_workspace_mut(|fs| fs.write_path(path, data))
     }
 
@@ -261,7 +278,7 @@ impl<E: Engine> Machine for NativeMachine<E> {
         window: Window,
         path: &str,
     ) -> Result<Option<Vec<Entry>>, MachineError> {
-        self.life.check(window, Call::Files)?;
+        self.check(window, Call::Files)?;
         let list = |fs: &Fs9p| {
             let path = path.trim_matches('/');
             let raw = if path.is_empty() {
@@ -286,14 +303,14 @@ impl<E: Engine> Machine for NativeMachine<E> {
     }
 
     fn remove_file(&mut self, window: Window, path: &str) -> Result<bool, MachineError> {
-        self.life.check(window, Call::Files)?;
+        self.check(window, Call::Files)?;
         let mut gone = false;
         self.with_workspace_mut(|fs| gone = fs.delete_path(path))?;
         Ok(gone)
     }
 
     fn sleep(&mut self, window: Window) -> Result<Slept, MachineError> {
-        self.life.check(window, Call::Sleep)?;
+        self.check(window, Call::Sleep)?;
         let Some(mut m) = self.running.take() else {
             // Already asleep: its label stands.
             return self
@@ -324,15 +341,22 @@ impl<E: Engine> Machine for NativeMachine<E> {
                 })
             }
             Err(e) => {
-                self.running = Some(m);
                 self.life.on(Event::Failed);
+                // A sleep that failed after the machine's devices were ended cannot run on: it is
+                // let go with its files kept, as a guest that stopped. One that failed before
+                // runs on as it was.
+                if m.ended() {
+                    self.let_go(m);
+                } else {
+                    self.running = Some(m);
+                }
                 Err(e)
             }
         }
     }
 
     fn look(&mut self, window: Window, whole: bool) -> Result<Frame, MachineError> {
-        if self.life.check(window, Call::Look)? == Answer::WakeFirst {
+        if self.check(window, Call::Look)? == Answer::WakeFirst {
             self.wake(window, None)?;
         }
         Ok(self.awake()?.look(whole))
@@ -344,14 +368,14 @@ impl<E: Engine> Machine for NativeMachine<E> {
         whole: bool,
         out: &mut Vec<u8>,
     ) -> Result<Frame, MachineError> {
-        if self.life.check(window, Call::Look)? == Answer::WakeFirst {
+        if self.check(window, Call::Look)? == Answer::WakeFirst {
             self.wake(window, None)?;
         }
         Ok(self.awake()?.look_tiles(whole, out))
     }
 
     fn pointer_image(&mut self, window: Window) -> Result<Vec<u8>, MachineError> {
-        if self.life.check(window, Call::Look)? == Answer::WakeFirst {
+        if self.check(window, Call::Look)? == Answer::WakeFirst {
             self.wake(window, None)?;
         }
         Ok(self.awake()?.display().pointer_image())
@@ -407,7 +431,7 @@ impl<E: Engine> Machine for NativeMachine<E> {
     }
 
     fn unforward(&mut self, window: Window, host_port: u16) -> Result<bool, MachineError> {
-        self.life.check(window, Call::Forward)?;
+        self.check(window, Call::Forward)?;
         Ok(self
             .running
             .as_ref()
@@ -415,7 +439,7 @@ impl<E: Engine> Machine for NativeMachine<E> {
     }
 
     fn stop(&mut self, window: Window) -> Result<(), MachineError> {
-        self.life.check(window, Call::Stop)?;
+        self.check(window, Call::Stop)?;
         if let Some(mut m) = self.running.take() {
             m.power_off();
             // Back to the last sleep (or the base): nothing since it is kept.
@@ -433,5 +457,47 @@ mod clock_tests {
     #[test]
     fn the_time_of_day_is_given_as_seconds_since_1970() {
         assert_eq!(clock_command(1_796_774_400), "date -u -s @1796774400");
+    }
+}
+
+/// A guest that powers itself off keeps its files. Like tests/whp_machine.rs, it needs the pinned
+/// machine in a store and runs only where `HV_STORE` and `HV_BASE` are set.
+#[cfg(all(test, windows))]
+mod a_stopped_guest {
+    use super::*;
+    use crate::whp::{load_base, WhpMachine};
+
+    #[test]
+    fn keeps_the_files_written_since_its_last_sleep() {
+        let (Ok(store), Ok(base)) = (std::env::var("HV_STORE"), std::env::var("HV_BASE")) else {
+            eprintln!("not run: set HV_STORE and HV_BASE to a store with the pinned machine");
+            return;
+        };
+        let cfg = Config {
+            mem_mib: 1024,
+            vcpus: 2,
+            store: PathBuf::from(store),
+            ..Config::default()
+        };
+        let label = hologram_space::KappaLabel71::from_bytes(base.as_bytes()).expect("a label");
+        let base = load_base(&cfg.store, &label).expect("base");
+        let limit = Duration::from_secs(60);
+        let mut m = NativeMachine::<WhpMachine>::new(cfg, base);
+        m.run(Window::Own, "echo kept > /workspace/written", "", limit).expect("write");
+        // The guest ends itself; the run may or may not answer.
+        let _ = m.run(Window::Own, "poweroff -f", "", Duration::from_secs(5));
+        let t0 = Instant::now();
+        while m.state() == State::Awake {
+            assert!(t0.elapsed() < Duration::from_secs(30), "the stop was never seen");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // In between, asleep: the files are read, listed and written from the kept workspace.
+        assert_eq!(m.read_file(Window::Own, "written").expect("read").as_deref(), Some(&b"kept\n"[..]));
+        assert!(m.list_files(Window::Own, "").expect("list").is_some());
+        m.write_file(Window::Own, "after", b"too").expect("write asleep");
+        // Woken again: both are there for the guest.
+        let o = m.run(Window::Own, "cat /workspace/written /workspace/after", "", limit).expect("run");
+        assert_eq!(o.stdout, b"kept\ntoo");
+        m.stop(Window::Own).expect("stop");
     }
 }

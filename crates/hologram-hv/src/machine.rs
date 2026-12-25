@@ -520,6 +520,9 @@ pub trait Engine: Sized {
     /// Why the guest has stopped by itself (powered off, reset, or a fault it cannot go on
     /// from), or `None` while it runs. Its machine answers as `hvNext` says after `Halted`.
     fn halted(&self) -> Option<String>;
+    /// Whether this machine's devices were ended for a sleep, so that it cannot run on although
+    /// its guest did not stop by itself.
+    fn ended(&self) -> bool;
     /// The screen's host side.
     fn display(&self) -> crate::virtio::gpu::Display;
     /// The rectangles of the screen that changed since the last look (`whole`: all of it).

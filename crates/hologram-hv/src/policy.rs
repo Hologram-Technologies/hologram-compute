@@ -382,16 +382,19 @@ pub enum Record {
     Unreadable,
 }
 
-/// `hvRecord` (proved `tailNeverAfterDamage`, `goodOnlyWhenItMatches`, `skipOnlyWithSoundGround`):
-/// what one record of a pack leads to, given whether its whole body was read, whether the
-/// bytes are its name, what lies after it, and whether a damaged record was met before it.
+/// `hvRecord` (proved `tailNeverAfterDamage`, `tailOnlyWhenNothingFollows`,
+/// `goodOnlyWhenItMatches`, `skipOnlyWithSoundGround`): what one record of a pack leads to, given
+/// whether its whole body was read, whether the bytes are its name, what lies after it, whether
+/// a damaged record was met before it, and, for one that runs past the end, whether it was shown
+/// that no whole record that is its name starts after it (`alone`).
 #[must_use]
-pub fn record(read: bool, matches: bool, after: After, damaged: bool) -> Record {
+pub fn record(read: bool, matches: bool, after: After, damaged: bool, alone: bool) -> Record {
     match hologram_hv_policy::hv_record::run(
         u64::from(read),
         u64::from(matches),
         after as u64,
         u64::from(damaged),
+        u64::from(alone),
     ) {
         0 => Record::Good,
         1 => Record::Skip,
@@ -627,12 +630,13 @@ mod tests {
         assert_eq!(phase(true, 4, 4, false), Phase::Stop);
         assert_eq!(phase(true, 4, 4, true), Phase::Save);
         assert_eq!(phase(true, 0, 0, true), Phase::Stop);
-        assert_eq!(record(true, true, After::Unknown, true), Record::Good);
-        assert_eq!(record(false, false, After::AtEnd, false), Record::Tail);
-        assert_eq!(record(false, false, After::AtEnd, true), Record::Unreadable);
-        assert_eq!(record(true, false, After::Good, false), Record::Skip);
-        assert_eq!(record(true, false, After::AtEnd, false), Record::Skip);
-        assert_eq!(record(true, false, After::Unknown, false), Record::Unreadable);
+        assert_eq!(record(true, true, After::Unknown, true, false), Record::Good);
+        assert_eq!(record(false, false, After::AtEnd, false, true), Record::Tail);
+        assert_eq!(record(false, false, After::AtEnd, false, false), Record::Unreadable);
+        assert_eq!(record(false, false, After::AtEnd, true, true), Record::Unreadable);
+        assert_eq!(record(true, false, After::Good, false, false), Record::Skip);
+        assert_eq!(record(true, false, After::AtEnd, false, false), Record::Skip);
+        assert_eq!(record(true, false, After::Unknown, false, false), Record::Unreadable);
         assert_eq!(next(State::Awake, Event::Halted), State::Asleep);
         assert_eq!(next(State::Asleep, Event::Halted), State::Asleep);
     }

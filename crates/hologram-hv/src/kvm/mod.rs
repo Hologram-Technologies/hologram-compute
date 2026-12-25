@@ -248,8 +248,11 @@ fn run_vcpu(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
         let step = {
-            let s = lock();
-            policy::phase(s.pause, s.counts.0, s.counts.1, s.counts.2)
+            let mut s = lock();
+            let step = policy::phase(s.pause, s.counts.0, s.counts.1, s.counts.2);
+            // A pause lifted before anything was saved: this processor runs on, no longer stopped.
+            s.stopped &= step != policy::Phase::Run;
+            step
         };
         match step {
             policy::Phase::Run => {}
@@ -824,30 +827,49 @@ impl KvmMachine {
         }
         let deadline = Instant::now() + Duration::from_secs(5);
         let n = self.vcpus.len();
+        let all = u32::try_from(n).unwrap_or(u32::MAX);
+        // Each processor is told the true count as it stands (`hvPhase` answers it Stop until
+        // every one has stopped and the devices have ended); the wait ends when the same rule
+        // would answer Save once the devices end.
         let mut stopped = 0;
-        while stopped < n {
+        while policy::phase(true, stopped, all, true) != policy::Phase::Save {
             if Instant::now() > deadline {
+                // Nothing was saved and the devices still run: the pause is lifted, and the guest
+                // runs on as it was. The sleep fails.
+                for t in &self.vcpus {
+                    if let Ok(mut s) = t.ctl.state.lock() {
+                        s.pause = false;
+                        s.counts = (0, 0, false);
+                    }
+                    t.ctl.cv.notify_all();
+                }
                 return Err(MachineError::Host(format!(
                     "{} of {n} processors did not stop",
-                    n - stopped
+                    all - stopped
                 )));
             }
             for t in &self.vcpus {
                 kick_thread(&t.handle);
             }
             std::thread::sleep(Duration::from_millis(1));
-            stopped = self
-                .vcpus
-                .iter()
-                .filter(|t| t.ctl.state.lock().is_ok_and(|s| s.stopped))
-                .count();
+            stopped = u32::try_from(
+                self.vcpus
+                    .iter()
+                    .filter(|t| t.ctl.state.lock().is_ok_and(|s| s.stopped))
+                    .count(),
+            )
+            .unwrap_or(u32::MAX);
+            for t in &self.vcpus {
+                if let Ok(mut s) = t.ctl.state.lock() {
+                    s.counts = (stopped, all, false);
+                }
+            }
         }
         // No device may write RAM or raise an interrupt past this point: the device threads end.
         self.end_devices();
         // The silent-wake test, the repaired order: the same gap, now after everything stopped.
         #[cfg(feature = "wide-pause-gap")]
         std::thread::sleep(Duration::from_millis(50));
-        let all = u32::try_from(n).unwrap_or(u32::MAX);
         for t in &self.vcpus {
             t.ctl.state.lock().map_err(poisoned)?.counts = (all, all, true);
             t.ctl.cv.notify_all();
@@ -1489,7 +1511,13 @@ impl crate::machine::Engine for KvmMachine {
         KvmMachine::sleep_now(self)
     }
     fn halted(&self) -> Option<String> {
-        self.bus.stop.load(Ordering::SeqCst).then(|| self.why())
+        // Stopped by itself: every such stop names its reason (`Bus::halt`); a sleep's own end of
+        // the devices names none.
+        self.bus.why.lock().ok().and_then(|w| w.clone())
+    }
+
+    fn ended(&self) -> bool {
+        self.bus.stop.load(Ordering::SeqCst) && self.halted().is_none()
     }
 
     fn power_off(&mut self) {
