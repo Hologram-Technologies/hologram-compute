@@ -3,6 +3,32 @@
   "roots": [
     {
       "package": {
+        "name": "hv_again",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Policy.hvAgain",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_append",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Policy.hvAppend",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
         "name": "hv_call",
         "version": "3.0.0"
       },
@@ -46,6 +72,19 @@
         "version": "2.0.0"
       },
       "root": "HvPolicy.Policy.hvEngine",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_filled",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Policy.hvFilled",
       "targets": [
         {
           "id": "rust-core",
@@ -134,9 +173,61 @@
     {
       "package": {
         "name": "hv_next",
-        "version": "1.0.0"
+        "version": "2.0.0"
       },
       "root": "HvPolicy.Policy.hvNext",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_page",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Policy.hvPage",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_phase",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Policy.hvPhase",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_record",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Policy.hvRecord",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_release",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Policy.hvRelease",
       "targets": [
         {
           "id": "rust-core",

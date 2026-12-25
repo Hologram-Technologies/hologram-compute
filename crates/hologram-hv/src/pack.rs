@@ -282,22 +282,15 @@ impl PackStore {
             (&h[..8] == INDEX_MAGIC)
                 .then(|| u64::from_le_bytes(h[8..16].try_into().unwrap_or_default()))
         });
-        let (index, good, tail) = if covered == Some(end) {
+        let (index, good, _) = if covered == Some(end) {
             (None, end, false)
         } else {
             let (i, good, tail) = load_index(&dir, &path, end)?;
             (Some(i), good, tail)
         };
-        // Only the program holding the writer lock may cut: a torn tail may be a record another
-        // program is writing now. An opener that cannot take the lock leaves the pack as it is
-        // and works up to its last whole record.
-        let mut writer = None;
-        if tail {
-            if let Some(lock) = writer_lock(&dir)? {
-                cut_tail(&dir, &path, good, end)?;
-                writer = Some(lock);
-            }
-        }
+        // An open never cuts: a torn tail may be a record another program is finishing now. It
+        // works up to the last whole record; the first put takes the writer lock, reads the pack
+        // again and cuts a tail still torn then (`take_writer`).
         Ok(Self {
             dir,
             pack,
@@ -308,7 +301,7 @@ impl PackStore {
             written: AtomicU64::new(0),
             read: AtomicU64::new(0),
             end: AtomicU64::new(good),
-            writer: Mutex::new(writer),
+            writer: Mutex::new(None),
         })
     }
 
@@ -761,6 +754,8 @@ mod tests {
         assert_eq!(&*s.get(&k1).unwrap().unwrap(), b"one page");
         assert!(s.contains(&hologram_space::kappa::address_bytes(b"after the index")));
         assert_eq!(s.approximate_count(), 2);
+        // The open cut nothing; the first put, under the writer lock, cuts.
+        s.put("blake3", b"the first put").unwrap();
         // The torn bytes were kept aside under their own κ before the cut.
         let aside = dir.join(format!("aside-{}", blake3::hash(&[1, 2, 3]).to_hex()));
         assert_eq!(fs::read(aside).unwrap(), vec![1, 2, 3]);
@@ -1086,6 +1081,39 @@ mod tests {
         assert_eq!(b.get(&k).unwrap().as_deref(), Some(&b"a whole record"[..]));
         drop((a, b));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Half a record stands at the end when program B opens; program A then finishes it. B's
+    /// first put reads the pack again under the lock, so A's record is kept, not cut on the old
+    /// look, and after a reopen both read back.
+    #[test]
+    fn a_record_finished_after_an_open_is_kept() {
+        let (dir, other) = (folder("finished"), folder("finished-record"));
+        let a_bytes: &[u8] = b"finished by program A";
+        let record = {
+            let s = PackStore::open(&other).unwrap();
+            s.put("blake3", a_bytes).unwrap();
+            drop(s);
+            fs::read(other.join("pack")).unwrap()
+        };
+        fs::create_dir_all(&dir).unwrap();
+        let half = record.len() / 2;
+        fs::write(dir.join("pack"), &record[..half]).unwrap();
+        let b = PackStore::open(&dir).unwrap();
+        let mut f = OpenOptions::new().append(true).open(dir.join("pack")).unwrap();
+        f.write_all(&record[half..]).unwrap();
+        drop(f);
+        b.put("blake3", b"then B's first put").unwrap();
+        b.flush().unwrap();
+        drop(b);
+        let c = PackStore::open(&dir).unwrap();
+        for r in [a_bytes, &b"then B's first put"[..]] {
+            let k = hologram_space::kappa::address_bytes(r);
+            assert_eq!(c.get(&k).unwrap().as_deref(), Some(r), "each record reads back");
+        }
+        drop(c);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&other);
     }
 
     /// One thread puts, one reads, one forgets the index, for two seconds: none waits on another
