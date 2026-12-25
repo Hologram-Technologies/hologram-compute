@@ -71,6 +71,8 @@ struct Bus {
     kick: EventFd,
     stop: AtomicBool,
     why: Mutex<Option<String>>,
+    /// How many processor threads may still run a guest step.
+    running: std::sync::atomic::AtomicU32,
     /// Whether the screen device's work is done on its own thread, not the processor's that
     /// rang it (the 3D device: the host may draw for milliseconds, and the guest should not
     /// stand still for them).
@@ -421,6 +423,7 @@ impl KvmMachine {
             kick: EventFd::new(libc::EFD_NONBLOCK).map_err(host("eventfd"))?,
             stop: AtomicBool::new(false),
             why: Mutex::new(None),
+            running: std::sync::atomic::AtomicU32::new(0),
             gpu_later,
             gpu_due: (Mutex::new(false), Condvar::new()),
         });
@@ -483,11 +486,20 @@ impl KvmMachine {
                 ready.clone(),
             );
             let c = ctl.clone();
+            // Counted before it can run, and uncounted when it has returned (`hvRelease`).
+            self.bus.running.fetch_add(1, Ordering::SeqCst);
             let handle = std::thread::Builder::new()
                 .name(format!("hv-vcpu{i}"))
                 .stack_size(1 << 20)
-                .spawn(move || run_vcpu(v, bus, c, msrs, ready))
-                .map_err(host("spawn vcpu"))?;
+                .spawn(move || {
+                    let counted = bus.clone();
+                    run_vcpu(v, bus, c, msrs, ready);
+                    counted.running.fetch_sub(1, Ordering::SeqCst);
+                })
+                .map_err(|e| {
+                    self.bus.running.fetch_sub(1, Ordering::SeqCst);
+                    host("spawn vcpu")(e)
+                })?;
             self.vcpus.push(VcpuThread { handle, ctl });
         }
         let bus = self.bus.clone();
@@ -689,17 +701,33 @@ impl KvmMachine {
         // The pager stops the machine by name when a page cannot be had (`hvPage`, `hvFilled`);
         // the bus it stops is made below, before any processor runs and so before any fault.
         let bus_for_pager: Arc<std::sync::OnceLock<Arc<Bus>>> = Arc::new(std::sync::OnceLock::new());
-        let halt_slot = bus_for_pager.clone();
+        // A page that cannot be had before the bus is there (our own reads while the machine is
+        // put together): its reason is kept here, and the wake answers it by name.
+        let early: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let (halt_slot, halt_early) = (bus_for_pager.clone(), early.clone());
+        let (state_slot, state_early) = (bus_for_pager.clone(), early.clone());
         pager
             .serve(
                 ram.host_addr(),
                 ram.len(),
                 names.clone(),
                 store.clone(),
-                Arc::new(move |why: &str| {
-                    if let Some(bus) = halt_slot.get() {
-                        bus.halt(why);
+                Arc::new(move |why: &str| match halt_slot.get() {
+                    Some(bus) => bus.halt(why),
+                    None => {
+                        if let Ok(mut e) = halt_early.lock() {
+                            e.get_or_insert_with(|| why.to_string());
+                        }
                     }
+                }),
+                // Whether the machine is stopped, and how many of its processors still run: no
+                // processor runs before the bus is there.
+                Arc::new(move || match state_slot.get() {
+                    Some(bus) => (
+                        bus.why.lock().map_or(true, |w| w.is_some()),
+                        bus.running.load(Ordering::SeqCst),
+                    ),
+                    None => (state_early.lock().map_or(true, |e| e.is_some()), 0),
                 }),
             )
             .map_err(host("pager"))?;
@@ -746,9 +774,17 @@ impl KvmMachine {
         )?;
         rss_trace("assembled");
         let _ = bus_for_pager.set(m.bus.clone());
+        if let Some(why) = early.lock().ok().and_then(|e| e.clone()) {
+            m.bus.halt(&why);
+        }
         m.names = names;
         m.restore_machine(&man.machine, &fds)?;
         m.restore_devices(&man.devices)?;
+        // A page that could not be had while the machine was put together: no processor has
+        // run, and the wake is refused with the page named.
+        if let Some(why) = m.bus.why.lock().ok().and_then(|w| w.clone()) {
+            return Err(MachineError::Store(why));
+        }
         rss_trace("restored");
         m.life.on(Event::Wake);
         m.start(fds, msrs)?;

@@ -931,6 +931,66 @@ theorem{
 }
 
 definition{
+  name: breaksBlankOnlyWhenNothingRuns,
+  parameters: [halted : Nat, running : Nat],
+  result: Bool,
+  body: ((Policy::hvRelease halted running) && (not ((halted =? 1) && (running =? 0))))
+}
+
+theorem{
+  name: blankOnlyWhenNothingRuns,
+  parameters: [halted : Nat, running : Nat],
+  statement: ((breaksBlankOnlyWhenNothingRuns halted running) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::hvRelease,
+      breaksBlankOnlyWhenNothingRuns
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: plantedBlankWhileHalted,
+  parameters: [halted : Nat, running : Nat],
+  result: Bool,
+  body: (halted =? 1),
+  executable: true
+}
+
+theorem{
+  name: aBlankWhileAProcessorRunsIsRefused,
+  parameters: [],
+  statement: (((plantedBlankWhileHalted 1 1) && (not ((1 =? 1) && (1 =? 0)))) = true),
+  proof: reflexivity{},
+  axioms: []
+}
+
+definition{
+  name: breaksAgainIsNeverFilled,
+  parameters: [answer : Nat],
+  result: Bool,
+  body: ((Policy::hvAgain answer) && (Policy::hvFilled answer))
+}
+
+theorem{
+  name: againIsNeverFilled,
+  parameters: [answer : Nat],
+  statement: ((breaksAgainIsNeverFilled answer) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::fillAgain,
+      Policy::fillDone,
+      Policy::fillThere,
+      Policy::hvAgain,
+      Policy::hvFilled,
+      breaksAgainIsNeverFilled
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
   name: plantedTailOnLengthAlone,
   parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
   result: Nat,

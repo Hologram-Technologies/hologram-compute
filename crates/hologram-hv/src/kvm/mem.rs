@@ -291,9 +291,14 @@ fn fill_answer(r: libc::c_int) -> policy::Fill {
     match (r, io::Error::last_os_error().raw_os_error()) {
         (0, _) => policy::Fill::Done,
         (_, Some(libc::EEXIST)) => policy::Fill::There,
+        // The range's mapping was changing, or only part was filled: made again.
+        (_, Some(libc::EAGAIN)) => policy::Fill::Again,
         _ => policy::Fill::Other,
     }
 }
+
+/// How many times a fill call is made again on "try again" before it counts as refused.
+const AGAIN: u32 = 1000;
 
 impl Pager {
     /// Register all of `ram` for missing-page faults. Call before the memory is given to KVM.
@@ -366,6 +371,7 @@ impl Pager {
         names: Arc<Vec<(u64, [u8; 32], u64)>>,
         store: Arc<PackStore>,
         halt: Arc<dyn Fn(&str) + Send + Sync>,
+        machine: Arc<dyn Fn() -> (bool, u32) + Send + Sync>,
     ) -> io::Result<std::thread::JoinHandle<()>> {
         let fd = self.uffd.try_clone()?;
         let stop = self.stop.clone();
@@ -381,6 +387,67 @@ impl Pager {
                 let set = |f: &[AtomicU64], p: u64| set_bit(f, p);
                 let mut msg = [0u8; 32];
                 let mut page = Box::new([0u8; PAGE as usize]);
+                let raw = fd.as_raw_fd();
+                // One page from `bytes`, asked again while the kernel answers "try again"
+                // (`hvAgain`), at most `AGAIN` times.
+                let copy = |p: u64, bytes: &[u8]| {
+                    for _ in 0..AGAIN {
+                        let mut c = UffdioCopy {
+                            dst: base + p * PAGE,
+                            src: bytes.as_ptr() as u64,
+                            len: PAGE,
+                            mode: 0,
+                            copy: 0,
+                        };
+                        // SAFETY: copies one page from our buffer into the registered range.
+                        let answer = fill_answer(unsafe { libc::ioctl(raw, UFFDIO_COPY, &mut c) });
+                        if !policy::again(answer) {
+                            return answer;
+                        }
+                    }
+                    policy::Fill::Other
+                };
+                // Zero pages over `lo..hi`: each page the call reports done is marked through
+                // `mark`; a page found already there is passed; "try again" goes on from where it
+                // stopped. Gives how many were zeroed and the last answer.
+                let zero = |lo: u64, hi: u64, mark: &mut dyn FnMut(u64)| {
+                    let (mut p, mut done, mut tries) = (lo, 0, 0);
+                    while p < hi && tries < AGAIN {
+                        tries += 1;
+                        let mut z =
+                            UffdioZeropage { start: base + p * PAGE, len: (hi - p) * PAGE, mode: 0, zeropage: 0 };
+                        // SAFETY: maps zero pages over a range of the registered mapping.
+                        let answer = fill_answer(unsafe { libc::ioctl(raw, UFFDIO_ZEROPAGE, &mut z) });
+                        let n = u64::try_from(z.zeropage).unwrap_or(0) / PAGE;
+                        for q in p..p + n {
+                            mark(q);
+                        }
+                        (p, done) = (p + n, done + n);
+                        match answer {
+                            policy::Fill::Done => return (done, answer),
+                            policy::Fill::There => {
+                                mark(p);
+                                p += 1;
+                            }
+                            a if policy::again(a) => {}
+                            a => return (done, a),
+                        }
+                    }
+                    (done, if p >= hi { policy::Fill::Done } else { policy::Fill::Other })
+                };
+                // A page that cannot be had is given blank only to free our own threads asleep on
+                // it, and only once `hvRelease` says no processor can step (`machine`); until then
+                // whoever touched it stays asleep.
+                let free = |p: u64| {
+                    while !stop.load(Ordering::Relaxed) {
+                        let (halted, running) = machine();
+                        if policy::release(halted, running) {
+                            let _ = zero(p, p + 1, &mut |_| {});
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                };
                 while !stop.load(Ordering::Relaxed) {
                     let mut pfd = libc::pollfd {
                         fd: fd.as_raw_fd(),
@@ -417,7 +484,8 @@ impl Pager {
                                 let matches = read && kappa::digest(&page[..]) == d;
                                 if policy::page(true, read, matches) != policy::Page::Fill {
                                     // Not had, or not its name: the touched page stops the machine,
-                                    // a neighbour waits for its own touch. Nothing is filled.
+                                    // a neighbour waits for its own touch. Nothing is filled while
+                                    // the guest can step; then only our own waiting threads are freed.
                                     if i == at {
                                         let _ = stats.failed.compare_exchange(
                                             0,
@@ -428,20 +496,14 @@ impl Pager {
                                         halt(&format!(
                                             "page {p} is missing from the store or is not what its name names"
                                         ));
+                                        free(p);
                                     }
                                     break;
                                 }
-                                let mut c = UffdioCopy {
-                                    dst: base + p * PAGE,
-                                    src: page.as_ptr() as u64,
-                                    len: PAGE,
-                                    mode: 0,
-                                    copy: 0,
-                                };
-                                // SAFETY: copies one page from our buffer into the registered range.
-                                let r = unsafe { libc::ioctl(fd.as_raw_fd(), UFFDIO_COPY, &mut c) };
-                                if !policy::filled(fill_answer(r)) {
-                                    halt(&format!("page {p} could not be filled: {}", io::Error::last_os_error()));
+                                let answer = copy(p, &page[..]);
+                                if !policy::filled(answer) {
+                                    halt(&format!("page {p} could not be filled: {answer:?}"));
+                                    free(p);
                                     break;
                                 }
                                 set(&filled, p);
@@ -462,25 +524,13 @@ impl Pager {
                             while hi < hi_named.min(window + 512) && !is(&filled, hi) {
                                 hi += 1;
                             }
-                            let mut z = UffdioZeropage {
-                                start: base + lo * PAGE,
-                                len: (hi - lo) * PAGE,
-                                mode: 0,
-                                zeropage: 0,
-                            };
-                            // SAFETY: maps zero pages over a range of the registered mapping.
-                            let r = unsafe { libc::ioctl(fd.as_raw_fd(), UFFDIO_ZEROPAGE, &mut z) };
-                            if !policy::filled(fill_answer(r)) {
-                                halt(&format!(
-                                    "pages {lo} to {hi} could not be filled: {}",
-                                    io::Error::last_os_error()
-                                ));
-                                continue;
+                            // Only the pages the call reports done are marked; an existing page
+                            // is passed, and the rest asked again.
+                            let (done, answer) = zero(lo, hi, &mut |p| set(&filled, p));
+                            stats.zeroed.fetch_add(done, Ordering::Relaxed);
+                            if !policy::filled(answer) {
+                                halt(&format!("pages {lo} to {hi} could not be filled: {answer:?}"));
                             }
-                            for p in lo..hi {
-                                set(&filled, p);
-                            }
-                            stats.zeroed.fetch_add(hi - lo, Ordering::Relaxed);
                         }
                     }
                 }

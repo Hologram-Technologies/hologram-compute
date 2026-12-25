@@ -341,6 +341,26 @@ definition{
   production: {effects: [], targets: [rust-core]}
 }
 
+definition{name: fillAgain, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{
+  name: hvAgain,
+  parameters: [answer : Nat],
+  result: Bool,
+  body: (answer =? (fillAgain)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvRelease,
+  parameters: [halted : Nat, running : Nat],
+  result: Bool,
+  body: ((halted =? 1) && (running =? 0)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
 definition{name: phaseRun, parameters: [], result: Nat, body: 0, executable: true}
 
 definition{name: phaseStop, parameters: [], result: Nat, body: 1, executable: true}

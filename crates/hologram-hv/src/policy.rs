@@ -320,12 +320,28 @@ pub enum Fill {
     There = 1,
     /// Anything else: the waiting processor was not woken.
     Other = 2,
+    /// The call must be made again (`EAGAIN`): the mapping was changing, or it filled only part.
+    Again = 3,
 }
 
 /// `hvFilled` (proved `otherFillNeverGoesOn`): whether the machine may go on after a fill call.
 #[must_use]
 pub fn filled(answer: Fill) -> bool {
     hologram_hv_policy::hv_filled::run(answer as u64)
+}
+
+/// `hvAgain` (proved `againIsNeverFilled`): whether a fill call is made again.
+#[must_use]
+pub fn again(answer: Fill) -> bool {
+    hologram_hv_policy::hv_again::run(answer as u64)
+}
+
+/// `hvRelease` (proved `blankOnlyWhenNothingRuns`): whether a page that cannot be had may be
+/// given blank, only to free our own threads waiting on it: once the machine is stopped and no
+/// processor of it runs, so no guest step can see it.
+#[must_use]
+pub fn release(halted: bool, running: u32) -> bool {
+    hologram_hv_policy::hv_release::run(u64::from(halted), u64::from(running))
 }
 
 /// `hvPhase`'s answer: what one processor does next.
