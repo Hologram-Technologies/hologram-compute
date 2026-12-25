@@ -931,6 +931,42 @@ theorem{
 }
 
 definition{
+  name: breaksAppendOnlyWhenAloneAndKnown,
+  parameters: [locked : Nat, same : Nat],
+  result: Bool,
+  body: ((Policy::hvAppend locked same) && (not ((locked =? 1) && (same =? 1))))
+}
+
+theorem{
+  name: appendOnlyWhenAloneAndKnown,
+  parameters: [locked : Nat, same : Nat],
+  statement: ((breaksAppendOnlyWhenAloneAndKnown locked same) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::hvAppend,
+      breaksAppendOnlyWhenAloneAndKnown
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: plantedAppendOnTheLockAlone,
+  parameters: [locked : Nat, same : Nat],
+  result: Bool,
+  body: (locked =? 1),
+  executable: true
+}
+
+theorem{
+  name: anAppendPastAnUnknownEndIsRefused,
+  parameters: [],
+  statement: (((plantedAppendOnTheLockAlone 1 0) && (not ((1 =? 1) && (0 =? 1)))) = true),
+  proof: reflexivity{},
+  axioms: []
+}
+
+definition{
   name: breaksBlankOnlyWhenNothingRuns,
   parameters: [halted : Nat, running : Nat],
   result: Bool,

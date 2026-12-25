@@ -293,7 +293,9 @@ fn run_vcpu(
                 bus.halt(&format!("entry failed: reason {r:#x} cpu {c}"))
             }
             Ok(VcpuExit::InternalError) => bus.halt("KVM internal error"),
-            Ok(_) => {}
+            // With the kernel's own interrupt chip, no other stop reaches us in a sound run
+            // (hlt and the interrupt window stay in the kernel): any other halts, named.
+            Ok(other) => bus.halt(&format!("the processor stopped for a reason this backend does not handle: {other:?}")),
             Err(e) if e.errno() == libc::EINTR || e.errno() == libc::EAGAIN => {}
             Err(e) => bus.halt(&format!("KVM_RUN: {e}")),
         }
@@ -561,12 +563,18 @@ impl KvmMachine {
         let t0 = Instant::now();
         mem::tune_allocator();
         let store = PackStore::shared(&cfg.store).map_err(store_err("open store"))?;
+        // The store reads by its index, unverified: the kernel and the start files are compared
+        // with their names, as a wake compares its manifest, before any byte is placed.
         let get = |k: &KappaLabel71, what: &'static str| -> Result<Vec<u8>, MachineError> {
-            store
+            let bytes = store
                 .get(k)
                 .map_err(store_err(what))?
                 .map(|b| b.to_vec())
-                .ok_or_else(|| MachineError::Store(format!("{what} not in the store")))
+                .ok_or_else(|| MachineError::Store(format!("{what} not in the store")))?;
+            if hologram_space::kappa::address_bytes(&bytes) != *k {
+                return Err(MachineError::Store(format!("the {what} is not what its name names")));
+            }
+            Ok(bytes)
         };
         let elf = get(&base.kernel, "kernel")?;
         let kernel = boot::Kernel::parse(&elf).map_err(|e| MachineError::Boot(format!("{e:?}")))?;

@@ -69,6 +69,8 @@ pub struct PackStore {
     pins: Mutex<HashSet<[u8; 32]>>,
     written: AtomicU64,
     read: AtomicU64,
+    /// The writer lock's file, once this store has taken it (at its first put); dropped with it.
+    writer: Mutex<Option<File>>,
 }
 
 /// Keep the pack's bytes from `from` to `end` aside, in `aside-<κ>` beside it, written and read
@@ -276,6 +278,7 @@ impl PackStore {
             pins: Mutex::new(HashSet::new()),
             written: AtomicU64::new(0),
             read: AtomicU64::new(0),
+            writer: Mutex::new(None),
         })
     }
 
@@ -399,6 +402,19 @@ impl PackStore {
         if let Some(off) = self.held(digest) {
             return Ok((off, false));
         }
+        // One program writes to a store at a time: the first put takes the writer lock (the
+        // system's own, released when the program ends, even killed) and then reads what another
+        // program appended since this store opened, so its end is the pack's. `hvAppend` lets a
+        // record go only with the lock held and the pack's length the end this store knows.
+        let locked = self.take_writer(&mut g)?;
+        let same = g.0.metadata().map_err(|e| io_err(&e))?.len() == g.1;
+        if !policy::append(locked, same) {
+            return Err(StoreError::BackendFailure(if locked {
+                "the pack changed outside this store; nothing was written"
+            } else {
+                "another program is writing to this store; nothing was written"
+            }));
+        }
         let mut rec = Vec::with_capacity(HEADER as usize + bytes.len());
         rec.extend_from_slice(digest);
         rec.extend_from_slice(&len.to_le_bytes());
@@ -415,6 +431,53 @@ impl PackStore {
             .push((*digest, off, len));
         self.written.fetch_add(u64::from(len), Ordering::Relaxed);
         Ok((off, true))
+    }
+
+    /// Whether this store holds the writer lock, taking it if no program does. On taking it, the
+    /// records another program appended since this store last knew the end are read, each whole
+    /// and its name, into the index, and the end moves to the pack's; a record that is not is
+    /// refused, and nothing is written.
+    fn take_writer(&self, g: &mut (File, u64)) -> Result<bool, StoreError> {
+        let mut w = self
+            .writer
+            .lock()
+            .map_err(|_| StoreError::BackendFailure("pack"))?;
+        if w.is_some() {
+            return Ok(true);
+        }
+        let f = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join("writer"))
+            .map_err(|e| io_err(&e))?;
+        match f.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Ok(false),
+            Err(fs::TryLockError::Error(e)) => return Err(io_err(&e)),
+        }
+        let end = g.0.metadata().map_err(|e| io_err(&e))?.len();
+        let mut r = File::open(self.dir.join("pack")).map_err(|e| io_err(&e))?;
+        let mut at = g.1;
+        while at < end {
+            let Some((d, len, true)) = record_at(&mut r, at, end).map_err(|e| io_err(&e))? else {
+                return Err(StoreError::BackendFailure(
+                    "another program left a record that is not whole; nothing was written",
+                ));
+            };
+            let off = at + HEADER;
+            self.with_index_mut(|i| {
+                i.insert(d, (off, len));
+            })?;
+            self.recent
+                .lock()
+                .map_err(|_| StoreError::BackendFailure("pack"))?
+                .push((d, off, len));
+            at = off + u64::from(len);
+        }
+        g.1 = end;
+        *w = Some(f);
+        Ok(true)
     }
 
     /// Where a good copy of the piece named by `digest` is held: the copy the index names is read
@@ -932,6 +995,49 @@ mod tests {
             assert_eq!(c.get(&k).unwrap().as_deref(), Some(r));
         }
         drop(c);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Two programs, played by two instances: B opens, A writes and ends, then B writes. B reads
+    /// what A appended when it takes the lock, so after a reopen both pieces read back right.
+    #[test]
+    fn a_writer_after_another_program_ended_reads_its_records_first() {
+        let dir = folder("after-another");
+        let (a_bytes, b_bytes): (&[u8], &[u8]) = (b"written by program A", b"then by program B");
+        let b = PackStore::open(&dir).unwrap();
+        {
+            let a = PackStore::open(&dir).unwrap();
+            a.put("blake3", a_bytes).unwrap();
+            a.flush().unwrap();
+        }
+        b.put("blake3", b_bytes).unwrap();
+        b.flush().unwrap();
+        drop(b);
+        let c = PackStore::open(&dir).unwrap();
+        for r in [a_bytes, b_bytes] {
+            let k = hologram_space::kappa::address_bytes(r);
+            assert_eq!(c.get(&k).unwrap().as_deref(), Some(r), "each piece reads back right");
+        }
+        drop(c);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// While program A holds the store, program B's write is refused by name and nothing of it is
+    /// written; A's record stays where it was.
+    #[test]
+    fn a_second_program_writing_is_refused_by_name() {
+        let dir = folder("second-writer");
+        let a = PackStore::open(&dir).unwrap();
+        a.put("blake3", b"A holds the store").unwrap();
+        let len = fs::metadata(dir.join("pack")).unwrap().len();
+        let b = PackStore::open(&dir).unwrap();
+        let refused = b.put("blake3", b"B tries to write").unwrap_err();
+        assert!(
+            matches!(refused, StoreError::BackendFailure(why) if why.contains("another program")),
+            "refused by name, not {refused:?}"
+        );
+        assert_eq!(fs::metadata(dir.join("pack")).unwrap().len(), len, "nothing of B is written");
+        drop((a, b));
         let _ = fs::remove_dir_all(&dir);
     }
 }

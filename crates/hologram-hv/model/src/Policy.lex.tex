@@ -341,6 +341,15 @@ definition{
   production: {effects: [], targets: [rust-core]}
 }
 
+definition{
+  name: hvAppend,
+  parameters: [locked : Nat, same : Nat],
+  result: Bool,
+  body: ((locked =? 1) && (same =? 1)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
 definition{name: fillAgain, parameters: [], result: Nat, body: 3, executable: true}
 
 definition{

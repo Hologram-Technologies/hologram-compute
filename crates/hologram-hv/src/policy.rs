@@ -330,6 +330,14 @@ pub fn filled(answer: Fill) -> bool {
     hologram_hv_policy::hv_filled::run(answer as u64)
 }
 
+/// `hvAppend` (proved `appendOnlyWhenAloneAndKnown`): whether a record may be appended to the
+/// pack: only by the program that holds the store's writer lock (`locked`), and only when the
+/// pack's length is the end this store knows (`same`), so no record lands where another wrote.
+#[must_use]
+pub fn append(locked: bool, same: bool) -> bool {
+    hologram_hv_policy::hv_append::run(u64::from(locked), u64::from(same))
+}
+
 /// `hvAgain` (proved `againIsNeverFilled`): whether a fill call is made again.
 #[must_use]
 pub fn again(answer: Fill) -> bool {
