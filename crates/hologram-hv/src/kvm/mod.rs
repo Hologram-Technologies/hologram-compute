@@ -816,7 +816,9 @@ impl KvmMachine {
     /// threads end, so nothing can write memory or raise an interrupt; only then does each
     /// processor read its own state. A signal can no longer reach a processor already saved.
     fn pause(&mut self) -> Result<Vec<Vec<u8>>, MachineError> {
-        let poisoned = |_| MachineError::Host("poisoned".into());
+        fn poisoned<T>(_: T) -> MachineError {
+            MachineError::Host("poisoned".into())
+        }
         for t in &self.vcpus {
             t.ctl.state.lock().map_err(poisoned)?.pause = true;
         }
