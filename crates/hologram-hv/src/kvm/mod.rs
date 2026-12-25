@@ -38,7 +38,7 @@ use crate::kappa::{self, Manifest, Reader};
 use crate::layout::{self, Slot, PAGE};
 use crate::machine::{Base, Config, Lifecycle, MachineError, Output, Snapshot, Stats};
 use crate::pack::PackStore;
-use crate::policy::Event;
+use crate::policy::{self, Event};
 use crate::virtio::blk::Blk;
 use crate::virtio::fs::{Workspace, P9};
 use crate::virtio::gpu::{Display, Frame, Gpu};
@@ -200,7 +200,13 @@ struct Ctl {
 
 #[derive(Default)]
 struct CtlState {
+    /// A pause is asked.
     pause: bool,
+    /// This processor has stopped and said so.
+    stopped: bool,
+    /// What the pause has seen, for `hvPhase`: processors stopped, processors in all, and whether
+    /// the device threads have ended. Set only once all of them hold.
+    counts: (u32, u32, bool),
     saved: Option<Result<Vec<u8>, String>>,
 }
 
@@ -233,25 +239,43 @@ fn run_vcpu(
     seccomp::confine(seccomp::Role::Vcpu);
     ready.wait();
     loop {
-        if bus.stop.load(Ordering::SeqCst) {
-            return;
-        }
-        {
-            let mut s = ctl
-                .state
+        // This processor's step is `hvPhase`'s answer: run; stand still once a pause is asked;
+        // read its state only when every processor has stopped and the devices have ended.
+        // Nothing runs once the first state is read.
+        let lock = || {
+            ctl.state
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if s.pause {
-                s.saved = Some(vcpu::save(&v, &msrs));
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let step = {
+            let s = lock();
+            policy::phase(s.pause, s.counts.0, s.counts.1, s.counts.2)
+        };
+        match step {
+            policy::Phase::Run => {}
+            policy::Phase::Stop => {
+                // Finish an access the last exit left half done, without entering the guest,
+                // then stand still and say so.
+                v.set_kvm_immediate_exit(1);
+                let _ = v.run();
+                v.set_kvm_immediate_exit(0);
+                let mut s = lock();
+                s.stopped = true;
                 ctl.cv.notify_all();
-                while s.pause && !bus.stop.load(Ordering::SeqCst) {
-                    s = ctl
-                        .cv
-                        .wait(s)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                }
+                let _ = ctl.cv.wait_timeout(s, Duration::from_millis(10));
                 continue;
             }
+            policy::Phase::Save => {
+                let mut s = lock();
+                s.saved = Some(vcpu::save(&v, &msrs));
+                // Back to standing still until the machine is let go.
+                s.counts = (0, 0, false);
+                ctl.cv.notify_all();
+                continue;
+            }
+        }
+        if bus.stop.load(Ordering::SeqCst) {
+            return;
         }
         match v.run() {
             Ok(VcpuExit::IoOut(port, data)) => bus.pio_out(port, data),
@@ -788,49 +812,87 @@ impl KvmMachine {
         Ok(())
     }
 
-    fn pause(&self) -> Result<Vec<Vec<u8>>, MachineError> {
+    /// Pause in two rounds, as `hvPhase` asks: every processor stops and says so; the device
+    /// threads end, so nothing can write memory or raise an interrupt; only then does each
+    /// processor read its own state. A signal can no longer reach a processor already saved.
+    fn pause(&mut self) -> Result<Vec<Vec<u8>>, MachineError> {
+        let poisoned = |_| MachineError::Host("poisoned".into());
         for t in &self.vcpus {
-            t.ctl
-                .state
-                .lock()
-                .map_err(|_| MachineError::Host("poisoned".into()))?
-                .pause = true;
+            t.ctl.state.lock().map_err(poisoned)?.pause = true;
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let n = self.vcpus.len();
+        let mut stopped = 0;
+        while stopped < n {
+            if Instant::now() > deadline {
+                return Err(MachineError::Host(format!(
+                    "{} of {n} processors did not stop",
+                    n - stopped
+                )));
+            }
+            for t in &self.vcpus {
+                kick_thread(&t.handle);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            stopped = self
+                .vcpus
+                .iter()
+                .filter(|t| t.ctl.state.lock().is_ok_and(|s| s.stopped))
+                .count();
+        }
+        // No device may write RAM or raise an interrupt past this point: the device threads end.
+        self.end_devices();
+        // The silent-wake test, the repaired order: the same gap, now after everything stopped.
+        #[cfg(feature = "wide-pause-gap")]
+        std::thread::sleep(Duration::from_millis(50));
+        let all = u32::try_from(n).unwrap_or(u32::MAX);
+        for t in &self.vcpus {
+            t.ctl.state.lock().map_err(poisoned)?.counts = (all, all, true);
+            t.ctl.cv.notify_all();
         }
         let mut out = Vec::new();
         for t in &self.vcpus {
-            let deadline = Instant::now() + Duration::from_secs(5);
             loop {
-                kick_thread(&t.handle);
-                let s = t
-                    .ctl
-                    .state
-                    .lock()
-                    .map_err(|_| MachineError::Host("poisoned".into()))?;
+                let s = t.ctl.state.lock().map_err(poisoned)?;
                 let (mut s, _) = t
                     .ctl
                     .cv
                     .wait_timeout(s, Duration::from_millis(1))
-                    .map_err(|_| MachineError::Host("poisoned".into()))?;
+                    .map_err(poisoned)?;
                 if let Some(r) = s.saved.take() {
                     out.push(r.map_err(MachineError::Host)?);
-                    // The silent-wake test: widen the gap between saving one processor and
-                    // stopping the next, while the others still run.
-                    #[cfg(feature = "wide-pause-gap")]
-                    std::thread::sleep(Duration::from_millis(50));
                     break;
                 }
                 if Instant::now() > deadline {
-                    return Err(MachineError::Host("a vCPU did not pause".into()));
+                    return Err(MachineError::Host("a processor did not save".into()));
                 }
             }
         }
         Ok(out)
     }
 
+    /// End the device threads: the network and vsock thread, then the 3D queue.
+    fn end_devices(&mut self) {
+        self.bus.stop.store(true, Ordering::SeqCst);
+        let _ = self.bus.kick.write(1);
+        if let Some(d) = self.device.take() {
+            let _ = d.join();
+        }
+        self.bus.gpu_due.1.notify_all();
+        if let Some(d) = self.gpu_queue.take() {
+            let _ = d.join();
+        }
+    }
+
     fn halt_threads(&mut self) {
         self.bus.stop.store(true, Ordering::SeqCst);
         let _ = self.bus.kick.write(1);
         for t in self.vcpus.drain(..) {
+            // A processor standing still in a pause is let go, so it sees the stop and ends.
+            if let Ok(mut s) = t.ctl.state.lock() {
+                s.pause = false;
+                s.counts = (0, 0, false);
+            }
             t.ctl.cv.notify_all();
             while !t.handle.is_finished() {
                 kick_thread(&t.handle);
@@ -1184,17 +1246,8 @@ impl KvmMachine {
         let written_before = self.store.bytes_written();
         let mut stats = self.read_stats();
         self.agent = None;
+        // The device threads end inside the pause, before any processor's state is read.
         let vcpu_states = self.pause()?;
-        // No device may write RAM past this point: the device thread ends.
-        self.bus.stop.store(true, Ordering::SeqCst);
-        let _ = self.bus.kick.write(1);
-        if let Some(d) = self.device.take() {
-            let _ = d.join();
-        }
-        self.bus.gpu_due.1.notify_all();
-        if let Some(d) = self.gpu_queue.take() {
-            let _ = d.join();
-        }
         self.vsock.drop_all();
 
         let mut machine = Vec::new();
