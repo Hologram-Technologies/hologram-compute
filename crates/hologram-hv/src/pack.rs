@@ -69,8 +69,37 @@ pub struct PackStore {
     pins: Mutex<HashSet<[u8; 32]>>,
     written: AtomicU64,
     read: AtomicU64,
+    /// The end of the pack's last whole record this store knows, set only with `append` held; read
+    /// without it, so loading the index never waits on a put (one lock order: `append`, then
+    /// `index`).
+    end: AtomicU64,
     /// The writer lock's file, once this store has taken it (at its first put); dropped with it.
     writer: Mutex<Option<File>>,
+}
+
+/// The store's writer lock (the system's own, on `writer` beside the pack), or `None` when another
+/// program holds it. It is released when its file closes, also when the program is killed.
+fn writer_lock(dir: &Path) -> io::Result<Option<File>> {
+    let f = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("writer"))?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// A sleep cut short left a torn last record (`hvRecord`'s tail, never after damage). Its bytes
+/// are kept aside under their own κ and read back before the pack is set to end before them, so
+/// the next append starts on a record boundary and nothing is lost; if the aside cannot be
+/// written and read back, nothing is cut. (On Windows an append-only handle cannot truncate, so a
+/// write handle does it.) Called only with the writer lock held.
+fn cut_tail(dir: &Path, path: &Path, good: u64, end: u64) -> io::Result<()> {
+    keep_aside(dir, path, good, end)?;
+    OpenOptions::new().write(true).open(path)?.set_len(good)
 }
 
 /// Keep the pack's bytes from `from` to `end` aside, in `aside-<κ>` beside it, written and read
@@ -259,15 +288,15 @@ impl PackStore {
             let (i, good, tail) = load_index(&dir, &path, end)?;
             (Some(i), good, tail)
         };
+        // Only the program holding the writer lock may cut: a torn tail may be a record another
+        // program is writing now. An opener that cannot take the lock leaves the pack as it is
+        // and works up to its last whole record.
+        let mut writer = None;
         if tail {
-            // A sleep cut short left a torn last record (`hvRecord`'s tail, never after damage).
-            // Its bytes are kept aside under their own κ and read back before the pack is set
-            // to end before them, so the next append starts on a record boundary and nothing is
-            // lost; if the aside cannot be written and read back, the open is refused and the
-            // pack stays as it is. (On Windows an append-only handle cannot truncate, so a write
-            // handle does it.)
-            keep_aside(&dir, &path, good, end)?;
-            OpenOptions::new().write(true).open(&path)?.set_len(good)?;
+            if let Some(lock) = writer_lock(&dir)? {
+                cut_tail(&dir, &path, good, end)?;
+                writer = Some(lock);
+            }
         }
         Ok(Self {
             dir,
@@ -278,7 +307,8 @@ impl PackStore {
             pins: Mutex::new(HashSet::new()),
             written: AtomicU64::new(0),
             read: AtomicU64::new(0),
-            writer: Mutex::new(None),
+            end: AtomicU64::new(good),
+            writer: Mutex::new(writer),
         })
     }
 
@@ -297,11 +327,8 @@ impl PackStore {
             .write()
             .map_err(|_| StoreError::BackendFailure("pack"))?;
         if g.is_none() {
-            let end = self
-                .append
-                .lock()
-                .map_err(|_| StoreError::BackendFailure("pack"))?
-                .1;
+            // Never `append` here: a put holds it while it waits for `index`.
+            let end = self.end.load(Ordering::SeqCst);
             let (mut i, _, _) =
                 load_index(&self.dir, &self.dir.join("pack"), end).map_err(|e| io_err(&e))?;
             for (d, off, len) in self
@@ -340,6 +367,11 @@ impl PackStore {
             g.0.sync_data()?;
             g.1
         };
+        // Only the writer rewrites the index (one name, `index.tmp`, for every program); for any
+        // other the pack is synced and the records after the index are read again at an open.
+        if self.writer.lock().map_or(true, |w| w.is_none()) {
+            return Ok(());
+        }
         let mut entries: Vec<([u8; 32], u64, u32)> = self
             .with_index(|i| i.iter().map(|(d, (o, l))| (*d, *o, *l)).collect())
             .map_err(|_| io::Error::other("index"))?;
@@ -422,6 +454,7 @@ impl PackStore {
         g.0.write_all(&rec).map_err(|e| io_err(&e))?;
         let off = g.1 + HEADER;
         g.1 += rec.len() as u64;
+        self.end.store(g.1, Ordering::SeqCst);
         self.with_index_mut(|i| {
             i.insert(*digest, (off, len));
         })?;
@@ -434,9 +467,11 @@ impl PackStore {
     }
 
     /// Whether this store holds the writer lock, taking it if no program does. On taking it, the
-    /// records another program appended since this store last knew the end are read, each whole
-    /// and its name, into the index, and the end moves to the pack's; a record that is not is
-    /// refused, and nothing is written.
+    /// pack is read again as an open reads it (`hvRecord` for each record after the index), so
+    /// what another program appended since this store opened is in the index; a torn tail it left
+    /// is kept aside and cut now, by the lock's holder; and the end moves to the pack's last
+    /// whole record. A pack that cannot be read past a damaged record is refused, and nothing is
+    /// written.
     fn take_writer(&self, g: &mut (File, u64)) -> Result<bool, StoreError> {
         let mut w = self
             .writer
@@ -445,38 +480,31 @@ impl PackStore {
         if w.is_some() {
             return Ok(true);
         }
-        let f = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.dir.join("writer"))
-            .map_err(|e| io_err(&e))?;
-        match f.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => return Ok(false),
-            Err(fs::TryLockError::Error(e)) => return Err(io_err(&e)),
-        }
+        let Some(lock) = writer_lock(&self.dir).map_err(|e| io_err(&e))? else {
+            return Ok(false);
+        };
+        let path = self.dir.join("pack");
         let end = g.0.metadata().map_err(|e| io_err(&e))?.len();
-        let mut r = File::open(self.dir.join("pack")).map_err(|e| io_err(&e))?;
-        let mut at = g.1;
-        while at < end {
-            let Some((d, len, true)) = record_at(&mut r, at, end).map_err(|e| io_err(&e))? else {
-                return Err(StoreError::BackendFailure(
-                    "another program left a record that is not whole; nothing was written",
-                ));
-            };
-            let off = at + HEADER;
-            self.with_index_mut(|i| {
-                i.insert(d, (off, len));
-            })?;
-            self.recent
-                .lock()
-                .map_err(|_| StoreError::BackendFailure("pack"))?
-                .push((d, off, len));
-            at = off + u64::from(len);
+        let (mut index, good, tail) = load_index(&self.dir, &path, end).map_err(|e| io_err(&e))?;
+        if tail {
+            cut_tail(&self.dir, &path, good, end).map_err(|e| io_err(&e))?;
         }
-        g.1 = end;
-        *w = Some(f);
+        // Every record this store put is in the pack before `good`, so the read index holds them.
+        for (d, off, len) in self
+            .recent
+            .lock()
+            .map_err(|_| StoreError::BackendFailure("pack"))?
+            .iter()
+        {
+            index.insert(*d, (*off, *len));
+        }
+        *self
+            .index
+            .write()
+            .map_err(|_| StoreError::BackendFailure("pack"))? = Some(index);
+        g.1 = good;
+        self.end.store(good, Ordering::SeqCst);
+        *w = Some(lock);
         Ok(true)
     }
 
@@ -490,7 +518,7 @@ impl PackStore {
 
     /// The pack's length: where the next record goes.
     pub fn end(&self) -> u64 {
-        self.append.lock().map_or(0, |g| g.1)
+        self.end.load(Ordering::SeqCst)
     }
 
     fn with_index_mut(&self, f: impl FnOnce(&mut Index)) -> Result<(), StoreError> {
@@ -683,7 +711,7 @@ impl KappaStore for PackStore {
     }
 
     fn approximate_bytes(&self) -> u64 {
-        self.append.lock().map(|g| g.1).unwrap_or(0)
+        self.end.load(Ordering::SeqCst)
     }
 }
 
@@ -1038,6 +1066,63 @@ mod tests {
         );
         assert_eq!(fs::metadata(dir.join("pack")).unwrap().len(), len, "nothing of B is written");
         drop((a, b));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Half a record stands at the end while program A holds the store (A may be writing it):
+    /// program B's open cuts nothing and reads the whole records.
+    #[test]
+    fn an_opener_without_the_lock_cuts_nothing() {
+        let dir = folder("no-cut");
+        let a = PackStore::open(&dir).unwrap();
+        let k = a.put("blake3", b"a whole record").unwrap();
+        a.flush().unwrap();
+        let mut half = OpenOptions::new().append(true).open(dir.join("pack")).unwrap();
+        half.write_all(&[0xAB; 20]).unwrap();
+        drop(half);
+        let len = fs::metadata(dir.join("pack")).unwrap().len();
+        let b = PackStore::open(&dir).unwrap();
+        assert_eq!(fs::metadata(dir.join("pack")).unwrap().len(), len, "the pack is as it was");
+        assert_eq!(b.get(&k).unwrap().as_deref(), Some(&b"a whole record"[..]));
+        drop((a, b));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// One thread puts, one reads, one forgets the index, for two seconds: none waits on another
+    /// for good (loading the index once took `append` while a put held it and waited for `index`).
+    #[test]
+    fn put_read_and_forget_together_never_hang() {
+        let dir = folder("no-hang");
+        let s = Arc::new(PackStore::open(&dir).unwrap());
+        let k = s.put("blake3", b"read me").unwrap();
+        let (done, all) = std::sync::mpsc::channel();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut threads = Vec::new();
+        for job in 0..3u8 {
+            let (s, done) = (Arc::clone(&s), done.clone());
+            threads.push(std::thread::spawn(move || {
+                let mut n = 0u64;
+                while std::time::Instant::now() < until {
+                    match job {
+                        0 => {
+                            s.put("blake3", &n.to_le_bytes()).unwrap();
+                        }
+                        1 => assert!(s.get(&k).unwrap().is_some()),
+                        _ => s.forget_index(),
+                    }
+                    n += 1;
+                }
+                let _ = done.send(());
+            }));
+        }
+        drop(done);
+        for _ in 0..3 {
+            all.recv_timeout(std::time::Duration::from_secs(20))
+                .expect("a thread hung on the store's locks");
+        }
+        for t in threads {
+            t.join().unwrap();
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }
