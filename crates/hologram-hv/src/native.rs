@@ -382,7 +382,7 @@ impl<E: Engine> Machine for NativeMachine<E> {
     }
 
     fn screen(&mut self, window: Window, width: u32, height: u32) -> Result<(), MachineError> {
-        let answer = self.life.check(window, Call::Screen)?;
+        let answer = self.check(window, Call::Screen)?;
         if !policy::screen(width, height) {
             return Err(MachineError::Outside("screen size"));
         }
@@ -396,7 +396,7 @@ impl<E: Engine> Machine for NativeMachine<E> {
     }
 
     fn input(&mut self, window: Window, input: Input) -> Result<(), MachineError> {
-        let answer = self.life.check(window, Call::Input)?;
+        let answer = self.check(window, Call::Input)?;
         let (kind, a, b) = input.words();
         if !policy::input(kind, a, b) {
             return Err(MachineError::Outside("input event"));
@@ -417,7 +417,7 @@ impl<E: Engine> Machine for NativeMachine<E> {
         guest_port: u16,
         host_port: u16,
     ) -> Result<u16, MachineError> {
-        let answer = self.life.check(window, Call::Forward)?;
+        let answer = self.check(window, Call::Forward)?;
         if policy::forward(guest_port, host_port).is_err() {
             return Err(MachineError::Outside("port"));
         }
@@ -515,6 +515,31 @@ mod a_stopped_guest {
             )
             .expect("run");
         assert_eq!(o.stdout, b"kept\ntoo");
+        // Stopped again before each of these: the call wakes the machine, never reaches the stopped one.
+        for call in ["screen", "input", "forward"] {
+            let _ = m.run(Window::Own, "poweroff -f", "", Duration::from_secs(5));
+            let t0 = Instant::now();
+            while m.state() == State::Awake {
+                assert!(
+                    t0.elapsed() < Duration::from_secs(30),
+                    "no stop before {call}"
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // What the woken guest makes of it is not asked here: it may not take input yet.
+            let _ = match call {
+                "screen" => m.screen(Window::Own, 1280, 800),
+                "input" => m.input(
+                    Window::Own,
+                    Input::Key {
+                        code: 30,
+                        down: true,
+                    },
+                ),
+                _ => m.forward(Window::Own, 8080, 0).map(drop),
+            };
+            assert_eq!(m.state(), State::Awake, "{call} did not wake the machine");
+        }
         m.stop(Window::Own).expect("stop");
     }
 }

@@ -540,3 +540,202 @@ pub trait Engine: Sized {
     /// The ports forwarded to the guest.
     fn forwards(&self) -> crate::virtio::net::Forwards;
 }
+
+/// One named page of RAM: its number, its digest, and where its bytes are in the pack.
+pub(crate) type Named = (u64, [u8; 32], u64);
+
+/// Name the pages `pages` of a machine being slept, by both engines: each is read (`read`, `false`
+/// when it can't be), hashed, and kept (`put`, `None` when it can't be) unless its name is
+/// unchanged; an all-zero page has no name. `names` then holds these beside the old names of the
+/// pages not looked at. Both lists ascend by page.
+///
+/// Every page is named or none is: a page not read, not kept, or whose thread died refuses the
+/// whole, and `names` stays as it was. An old name kept for a changed page would wake as old
+/// memory.
+///
+/// # Errors
+///
+/// [`MachineError::Store`].
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) fn name_pages(
+    names: &mut std::sync::Arc<Vec<Named>>,
+    pages: &[u64],
+    read: impl Fn(u64, &mut [u8; crate::layout::PAGE as usize]) -> bool + Sync,
+    put: impl Fn(&[u8; 32], &[u8]) -> Option<u64> + Sync,
+) -> Result<(), MachineError> {
+    use crate::kappa;
+    use crate::layout::PAGE;
+    type Looked = (u64, Option<([u8; 32], u64)>);
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8);
+    let chunk = pages.len().div_ceil(threads).max(1);
+    let old: &[Named] = names;
+    let (read, put) = (&read, &put);
+    let refused = |why: &str| MachineError::Store(why.into());
+    let results: Vec<Result<Vec<Looked>, MachineError>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = pages
+            .chunks(chunk)
+            .map(|part| {
+                sc.spawn(move || {
+                    let mut buf = Box::new([0u8; PAGE as usize]);
+                    part.iter()
+                        .map(|&i| {
+                            if !read(i, &mut buf) {
+                                return Err(refused("a page could not be read"));
+                            }
+                            if kappa::is_zero(&buf[..]) {
+                                return Ok((i, None));
+                            }
+                            let d = kappa::digest(&buf[..]);
+                            // Unchanged since it was named: nothing to store.
+                            if let Ok(k) = old.binary_search_by_key(&i, |n| n.0) {
+                                if old[k].1 == d {
+                                    return Ok((i, Some((d, old[k].2))));
+                                }
+                            }
+                            match put(&d, &buf[..]) {
+                                Some(off) => Ok((i, Some((d, off)))),
+                                None => Err(refused("a page could not be stored")),
+                            }
+                        })
+                        .collect()
+                })
+            })
+            .collect();
+        // Every thread is joined before any answer is read: one left unjoined would pass its
+        // panic on.
+        hs.into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err(refused("a page was not looked at")))
+            })
+            .collect()
+    });
+    let results: Vec<Vec<Looked>> = results.into_iter().collect::<Result<_, _>>()?;
+    // Merge: the old names of pages not looked at, and the new name (or none) of each page
+    // that was. Both lists ascend.
+    let new: Vec<Looked> = results.into_iter().flatten().collect();
+    let mut merged = Vec::with_capacity(old.len() + new.len() / 2);
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() || j < new.len() {
+        if j < new.len() && (i >= old.len() || new[j].0 <= old[i].0) {
+            if i < old.len() && old[i].0 == new[j].0 {
+                i += 1;
+            }
+            if let Some((d, o)) = new[j].1 {
+                merged.push((new[j].0, d, o));
+            }
+            j += 1;
+        } else {
+            merged.push(old[i]);
+            i += 1;
+        }
+    }
+    *names = std::sync::Arc::new(merged);
+    Ok(())
+}
+
+#[cfg(all(test, any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
+mod tests {
+    use super::*;
+    use crate::kappa;
+    use crate::layout::PAGE;
+    use std::sync::Arc;
+
+    /// Page `i` full of `byte`.
+    fn page(byte: u8) -> [u8; PAGE as usize] {
+        [byte; PAGE as usize]
+    }
+
+    /// A machine slept once: pages 0 to 3 and 9 named, each full of its number plus one.
+    fn slept() -> Arc<Vec<Named>> {
+        Arc::new(
+            [0u64, 1, 2, 3, 9]
+                .iter()
+                .map(|&i| (i, kappa::digest(&page(i as u8 + 1)), 100 + i))
+                .collect(),
+        )
+    }
+
+    /// Where a test's store keeps a page: told from its bytes, past every old place.
+    fn kept(_: &[u8; 32], bytes: &[u8]) -> Option<u64> {
+        Some(1000 + u64::from(bytes[0]))
+    }
+
+    /// What `names` says of each page: its number, its digest's first four bytes, its place.
+    fn said(names: &[Named]) -> Vec<(u64, String, u64)> {
+        names
+            .iter()
+            .map(|(i, d, o)| (*i, d[..4].iter().map(|b| format!("{b:02x}")).collect(), *o))
+            .collect()
+    }
+
+    /// (1) A hashing thread that dies refuses the sleep: its page's old name is not kept.
+    #[test]
+    fn a_page_whose_thread_died_refuses_the_sleep() {
+        let mut names = slept();
+        let read = |i: u64, b: &mut [u8; PAGE as usize]| {
+            assert!(i != 1, "planted: the thread dies at page 1");
+            *b = page(50);
+            true
+        };
+        let r = name_pages(&mut names, &[0, 1, 2], read, kept);
+        assert!(r.is_err(), "slept with {:?}", said(&names));
+        assert_eq!(names, slept(), "the old names stand");
+    }
+
+    /// (2) A page that can't be read refuses the sleep: it is not taken for a blank one.
+    #[test]
+    fn a_page_that_cannot_be_read_refuses_the_sleep() {
+        let mut names = slept();
+        let read = |i: u64, b: &mut [u8; PAGE as usize]| {
+            *b = page(50);
+            i != 1
+        };
+        let r = name_pages(&mut names, &[0, 1, 2], read, kept);
+        assert!(r.is_err(), "slept with {:?}", said(&names));
+        assert_eq!(names, slept(), "the old names stand");
+    }
+
+    /// (3) A page the store refuses leaves every name as it was.
+    #[test]
+    fn a_page_that_cannot_be_kept_leaves_the_names_as_they_were() {
+        let mut names = slept();
+        let read = |i: u64, b: &mut [u8; PAGE as usize]| {
+            *b = page(50 + i as u8);
+            true
+        };
+        let put = |d: &[u8; 32], b: &[u8]| if b[0] == 51 { None } else { kept(d, b) };
+        assert!(name_pages(&mut names, &[0, 1, 2], read, put).is_err());
+        assert_eq!(names, slept(), "the old names stand");
+    }
+
+    /// (4) Page 0 unchanged, 1 changed, 2 now blank, 3 and 9 not looked at, 5 new, 6 new and
+    /// blank, 12 new: the names are those the code gave before it was one function.
+    #[test]
+    fn the_names_are_those_given_before() {
+        let mut names = slept();
+        let read = |i: u64, b: &mut [u8; PAGE as usize]| {
+            *b = page([1, 50, 0, 0, 0, 55, 0, 0, 0, 0, 0, 0, 62][i as usize]);
+            true
+        };
+        let put = |d: &[u8; 32], b: &[u8]| {
+            assert!(b[0] != 1, "an unchanged page is not stored again");
+            kept(d, b)
+        };
+        name_pages(&mut names, &[0, 1, 2, 5, 6, 12], read, put).unwrap();
+        let want = [
+            (0, "ed6fa966", 100),
+            (1, "1efb5d91", 1050),
+            (3, "c1bf71b6", 103),
+            (5, "0bd6b64b", 1055),
+            (9, "a347c950", 109),
+            (12, "c66481a7", 1062),
+        ];
+        assert_eq!(
+            said(&names),
+            want.map(|(i, d, o): (u64, &str, u64)| (i, d.to_string(), o))
+        );
+    }
+}

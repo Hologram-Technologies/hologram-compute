@@ -566,10 +566,10 @@ impl KappaDisk {
         let count = saved.len() as u64;
         #[cfg(test)]
         Self::stopped(stop, SaveStep::Write)?;
-        // Sync: the pack and its index.
+        // Sync: the pack. Its index is written at the sleep; an open reads past it again.
         #[cfg(test)]
         self.cut(SaveStep::Sync)?;
-        self.store.flush()?;
+        self.store.sync()?;
         #[cfg(test)]
         Self::stopped(stop, SaveStep::Sync)?;
         // A save that failed after its list moved in, while this disk ran on, left `list.prev` as
