@@ -713,6 +713,12 @@ impl Plic {
 
     /// True if `context` has a deliverable external interrupt (drives `*EIP`).
     fn pending_for(&self, context: usize) -> bool {
+        // Nothing both pending and enabled means nothing to rank. `tick` asks this for two contexts
+        // on every instruction, and the answer is almost always no; `best` would scan all 31
+        // sources to return 0.
+        if self.pending & self.enable[context] == 0 {
+            return false;
+        }
         self.best(context) != 0
     }
 
