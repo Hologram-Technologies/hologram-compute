@@ -614,7 +614,9 @@ impl WhpMachine {
                 .map(|b| b.to_vec())
                 .ok_or_else(|| MachineError::Store(format!("{what} not in the store")))?;
             if hologram_space::kappa::address_bytes(&bytes) != *k {
-                return Err(MachineError::Store(format!("the {what} is not what its name names")));
+                return Err(MachineError::Store(format!(
+                    "the {what} is not what its name names"
+                )));
             }
             Ok(bytes)
         };

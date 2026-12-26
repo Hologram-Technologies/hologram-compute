@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use crate::kappa;
 use crate::layout::PAGE;
-use crate::policy;
 use crate::pack::PackStore;
+use crate::policy;
 use crate::virtio::{GuestMem, OutOfRange};
 
 /// Keep the monitor's heap small: one malloc arena (the threads allocate little and briefly),
@@ -601,7 +601,9 @@ impl Pager {
                             let page = &buf[at..at + PAGE as usize];
                             // `hvPage`: only a page that is its name is brought ahead; any other
                             // is left for its first touch, where the fault server stops the machine.
-                            if policy::page(true, true, kappa::digest(page) == *d) != policy::Page::Fill {
+                            if policy::page(true, true, kappa::digest(page) == *d)
+                                != policy::Page::Fill
+                            {
                                 continue;
                             }
                             let mut c = UffdioCopy {

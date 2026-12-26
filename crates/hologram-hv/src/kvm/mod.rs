@@ -295,7 +295,9 @@ fn run_vcpu(
             Ok(VcpuExit::InternalError) => bus.halt("KVM internal error"),
             // With the kernel's own interrupt chip, no other stop reaches us in a sound run
             // (hlt and the interrupt window stay in the kernel): any other halts, named.
-            Ok(other) => bus.halt(&format!("the processor stopped for a reason this backend does not handle: {other:?}")),
+            Ok(other) => bus.halt(&format!(
+                "the processor stopped for a reason this backend does not handle: {other:?}"
+            )),
             Err(e) if e.errno() == libc::EINTR || e.errno() == libc::EAGAIN => {}
             Err(e) => bus.halt(&format!("KVM_RUN: {e}")),
         }
@@ -572,7 +574,9 @@ impl KvmMachine {
                 .map(|b| b.to_vec())
                 .ok_or_else(|| MachineError::Store(format!("{what} not in the store")))?;
             if hologram_space::kappa::address_bytes(&bytes) != *k {
-                return Err(MachineError::Store(format!("the {what} is not what its name names")));
+                return Err(MachineError::Store(format!(
+                    "the {what} is not what its name names"
+                )));
             }
             Ok(bytes)
         };
@@ -708,7 +712,8 @@ impl KvmMachine {
         let names = Arc::new(names);
         // The pager stops the machine by name when a page cannot be had (`hvPage`, `hvFilled`);
         // the bus it stops is made below, before any processor runs and so before any fault.
-        let bus_for_pager: Arc<std::sync::OnceLock<Arc<Bus>>> = Arc::new(std::sync::OnceLock::new());
+        let bus_for_pager: Arc<std::sync::OnceLock<Arc<Bus>>> =
+            Arc::new(std::sync::OnceLock::new());
         // A page that cannot be had before the bus is there (our own reads while the machine is
         // put together): its reason is kept here, and the wake answers it by name.
         let early: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));

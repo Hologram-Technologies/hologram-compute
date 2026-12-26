@@ -483,20 +483,37 @@ mod a_stopped_guest {
         let base = load_base(&cfg.store, &label).expect("base");
         let limit = Duration::from_secs(60);
         let mut m = NativeMachine::<WhpMachine>::new(cfg, base);
-        m.run(Window::Own, "echo kept > /workspace/written", "", limit).expect("write");
+        m.run(Window::Own, "echo kept > /workspace/written", "", limit)
+            .expect("write");
         // The guest ends itself; the run may or may not answer.
         let _ = m.run(Window::Own, "poweroff -f", "", Duration::from_secs(5));
         let t0 = Instant::now();
         while m.state() == State::Awake {
-            assert!(t0.elapsed() < Duration::from_secs(30), "the stop was never seen");
+            assert!(
+                t0.elapsed() < Duration::from_secs(30),
+                "the stop was never seen"
+            );
             std::thread::sleep(Duration::from_millis(100));
         }
         // In between, asleep: the files are read, listed and written from the kept workspace.
-        assert_eq!(m.read_file(Window::Own, "written").expect("read").as_deref(), Some(&b"kept\n"[..]));
+        assert_eq!(
+            m.read_file(Window::Own, "written")
+                .expect("read")
+                .as_deref(),
+            Some(&b"kept\n"[..])
+        );
         assert!(m.list_files(Window::Own, "").expect("list").is_some());
-        m.write_file(Window::Own, "after", b"too").expect("write asleep");
+        m.write_file(Window::Own, "after", b"too")
+            .expect("write asleep");
         // Woken again: both are there for the guest.
-        let o = m.run(Window::Own, "cat /workspace/written /workspace/after", "", limit).expect("run");
+        let o = m
+            .run(
+                Window::Own,
+                "cat /workspace/written /workspace/after",
+                "",
+                limit,
+            )
+            .expect("run");
         assert_eq!(o.stdout, b"kept\ntoo");
         m.stop(Window::Own).expect("stop");
     }

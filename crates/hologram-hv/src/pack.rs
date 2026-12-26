@@ -831,7 +831,9 @@ mod tests {
         bytes[at] = bytes[at].wrapping_add(3);
         fs::write(&pack, &bytes).unwrap();
         let e = PackStore::open(&dir).err().expect("refused");
-        assert!(e.to_string().contains(&format!("offset {}", HEADER as usize + records[0].len())));
+        assert!(e
+            .to_string()
+            .contains(&format!("offset {}", HEADER as usize + records[0].len())));
         assert_eq!(fs::read(&pack).unwrap(), bytes);
         assert!(!fs::read_dir(&dir).unwrap().any(|e| e
             .unwrap()
@@ -1039,7 +1041,11 @@ mod tests {
         let c = PackStore::open(&dir).unwrap();
         for r in [a_bytes, b_bytes] {
             let k = hologram_space::kappa::address_bytes(r);
-            assert_eq!(c.get(&k).unwrap().as_deref(), Some(r), "each piece reads back right");
+            assert_eq!(
+                c.get(&k).unwrap().as_deref(),
+                Some(r),
+                "each piece reads back right"
+            );
         }
         drop(c);
         let _ = fs::remove_dir_all(&dir);
@@ -1059,7 +1065,11 @@ mod tests {
             matches!(refused, StoreError::BackendFailure(why) if why.contains("another program")),
             "refused by name, not {refused:?}"
         );
-        assert_eq!(fs::metadata(dir.join("pack")).unwrap().len(), len, "nothing of B is written");
+        assert_eq!(
+            fs::metadata(dir.join("pack")).unwrap().len(),
+            len,
+            "nothing of B is written"
+        );
         drop((a, b));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1072,12 +1082,19 @@ mod tests {
         let a = PackStore::open(&dir).unwrap();
         let k = a.put("blake3", b"a whole record").unwrap();
         a.flush().unwrap();
-        let mut half = OpenOptions::new().append(true).open(dir.join("pack")).unwrap();
+        let mut half = OpenOptions::new()
+            .append(true)
+            .open(dir.join("pack"))
+            .unwrap();
         half.write_all(&[0xAB; 20]).unwrap();
         drop(half);
         let len = fs::metadata(dir.join("pack")).unwrap().len();
         let b = PackStore::open(&dir).unwrap();
-        assert_eq!(fs::metadata(dir.join("pack")).unwrap().len(), len, "the pack is as it was");
+        assert_eq!(
+            fs::metadata(dir.join("pack")).unwrap().len(),
+            len,
+            "the pack is as it was"
+        );
         assert_eq!(b.get(&k).unwrap().as_deref(), Some(&b"a whole record"[..]));
         drop((a, b));
         let _ = fs::remove_dir_all(&dir);
@@ -1100,7 +1117,10 @@ mod tests {
         let half = record.len() / 2;
         fs::write(dir.join("pack"), &record[..half]).unwrap();
         let b = PackStore::open(&dir).unwrap();
-        let mut f = OpenOptions::new().append(true).open(dir.join("pack")).unwrap();
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(dir.join("pack"))
+            .unwrap();
         f.write_all(&record[half..]).unwrap();
         drop(f);
         b.put("blake3", b"then B's first put").unwrap();
@@ -1109,7 +1129,11 @@ mod tests {
         let c = PackStore::open(&dir).unwrap();
         for r in [a_bytes, &b"then B's first put"[..]] {
             let k = hologram_space::kappa::address_bytes(r);
-            assert_eq!(c.get(&k).unwrap().as_deref(), Some(r), "each record reads back");
+            assert_eq!(
+                c.get(&k).unwrap().as_deref(),
+                Some(r),
+                "each record reads back"
+            );
         }
         drop(c);
         let _ = fs::remove_dir_all(&dir);

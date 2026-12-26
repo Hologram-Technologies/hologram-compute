@@ -654,13 +654,31 @@ mod tests {
         assert_eq!(phase(true, 4, 4, false), Phase::Stop);
         assert_eq!(phase(true, 4, 4, true), Phase::Save);
         assert_eq!(phase(true, 0, 0, true), Phase::Stop);
-        assert_eq!(record(true, true, After::Unknown, true, false), Record::Good);
-        assert_eq!(record(false, false, After::AtEnd, false, true), Record::Tail);
-        assert_eq!(record(false, false, After::AtEnd, false, false), Record::Unreadable);
-        assert_eq!(record(false, false, After::AtEnd, true, true), Record::Unreadable);
+        assert_eq!(
+            record(true, true, After::Unknown, true, false),
+            Record::Good
+        );
+        assert_eq!(
+            record(false, false, After::AtEnd, false, true),
+            Record::Tail
+        );
+        assert_eq!(
+            record(false, false, After::AtEnd, false, false),
+            Record::Unreadable
+        );
+        assert_eq!(
+            record(false, false, After::AtEnd, true, true),
+            Record::Unreadable
+        );
         assert_eq!(record(true, false, After::Good, false, false), Record::Skip);
-        assert_eq!(record(true, false, After::AtEnd, false, false), Record::Skip);
-        assert_eq!(record(true, false, After::Unknown, false, false), Record::Unreadable);
+        assert_eq!(
+            record(true, false, After::AtEnd, false, false),
+            Record::Skip
+        );
+        assert_eq!(
+            record(true, false, After::Unknown, false, false),
+            Record::Unreadable
+        );
         assert_eq!(next(State::Awake, Event::Halted), State::Asleep);
         assert_eq!(next(State::Asleep, Event::Halted), State::Asleep);
     }
