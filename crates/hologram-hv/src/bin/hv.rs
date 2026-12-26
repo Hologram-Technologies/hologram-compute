@@ -79,6 +79,7 @@ fn main() {
             .get("scratch")
             .map_or_else(std::env::temp_dir, PathBuf::from),
         disk_dir: None,
+        last_sleep: None,
         allow: a
             .get("allow")
             .map(|v| v.split(',').map(str::to_string).collect())

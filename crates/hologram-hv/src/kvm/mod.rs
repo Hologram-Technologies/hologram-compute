@@ -38,7 +38,7 @@ use crate::kappa::{self, Manifest, Reader};
 use crate::layout::{self, Slot, PAGE};
 use crate::machine::{Base, Config, Lifecycle, MachineError, Output, Snapshot, Stats};
 use crate::pack::PackStore;
-use crate::policy::Event;
+use crate::policy::{self, Event};
 use crate::virtio::blk::Blk;
 use crate::virtio::fs::{Workspace, P9};
 use crate::virtio::gpu::{Display, Frame, Gpu};
@@ -71,6 +71,8 @@ struct Bus {
     kick: EventFd,
     stop: AtomicBool,
     why: Mutex<Option<String>>,
+    /// How many processor threads may still run a guest step.
+    running: std::sync::atomic::AtomicU32,
     /// Whether the screen device's work is done on its own thread, not the processor's that
     /// rang it (the 3D device: the host may draw for milliseconds, and the guest should not
     /// stand still for them).
@@ -200,7 +202,13 @@ struct Ctl {
 
 #[derive(Default)]
 struct CtlState {
+    /// A pause is asked.
     pause: bool,
+    /// This processor has stopped and said so.
+    stopped: bool,
+    /// What the pause has seen, for `hvPhase`: processors stopped, processors in all, and whether
+    /// the device threads have ended. Set only once all of them hold.
+    counts: (u32, u32, bool),
     saved: Option<Result<Vec<u8>, String>>,
 }
 
@@ -233,25 +241,46 @@ fn run_vcpu(
     seccomp::confine(seccomp::Role::Vcpu);
     ready.wait();
     loop {
-        if bus.stop.load(Ordering::SeqCst) {
-            return;
-        }
-        {
-            let mut s = ctl
-                .state
+        // This processor's step is `hvPhase`'s answer: run; stand still once a pause is asked;
+        // read its state only when every processor has stopped and the devices have ended.
+        // Nothing runs once the first state is read.
+        let lock = || {
+            ctl.state
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if s.pause {
-                s.saved = Some(vcpu::save(&v, &msrs));
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let step = {
+            let mut s = lock();
+            let step = policy::phase(s.pause, s.counts.0, s.counts.1, s.counts.2);
+            // A pause lifted before anything was saved: this processor runs on, no longer stopped.
+            s.stopped &= step != policy::Phase::Run;
+            step
+        };
+        match step {
+            policy::Phase::Run => {}
+            policy::Phase::Stop => {
+                // Finish an access the last exit left half done, without entering the guest,
+                // then stand still and say so.
+                v.set_kvm_immediate_exit(1);
+                let _ = v.run();
+                v.set_kvm_immediate_exit(0);
+                let mut s = lock();
+                s.stopped = true;
                 ctl.cv.notify_all();
-                while s.pause && !bus.stop.load(Ordering::SeqCst) {
-                    s = ctl
-                        .cv
-                        .wait(s)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                }
+                let _ = ctl.cv.wait_timeout(s, Duration::from_millis(10));
                 continue;
             }
+            policy::Phase::Save => {
+                let mut s = lock();
+                s.saved = Some(vcpu::save(&v, &msrs));
+                // Back to standing still until the machine is let go.
+                s.counts = (0, 0, false);
+                ctl.cv.notify_all();
+                continue;
+            }
+        }
+        if bus.stop.load(Ordering::SeqCst) {
+            return;
         }
         match v.run() {
             Ok(VcpuExit::IoOut(port, data)) => bus.pio_out(port, data),
@@ -264,7 +293,11 @@ fn run_vcpu(
                 bus.halt(&format!("entry failed: reason {r:#x} cpu {c}"))
             }
             Ok(VcpuExit::InternalError) => bus.halt("KVM internal error"),
-            Ok(_) => {}
+            // With the kernel's own interrupt chip, no other stop reaches us in a sound run
+            // (hlt and the interrupt window stay in the kernel): any other halts, named.
+            Ok(other) => bus.halt(&format!(
+                "the processor stopped for a reason this backend does not handle: {other:?}"
+            )),
             Err(e) if e.errno() == libc::EINTR || e.errno() == libc::EAGAIN => {}
             Err(e) => bus.halt(&format!("KVM_RUN: {e}")),
         }
@@ -394,6 +427,7 @@ impl KvmMachine {
             kick: EventFd::new(libc::EFD_NONBLOCK).map_err(host("eventfd"))?,
             stop: AtomicBool::new(false),
             why: Mutex::new(None),
+            running: std::sync::atomic::AtomicU32::new(0),
             gpu_later,
             gpu_due: (Mutex::new(false), Condvar::new()),
         });
@@ -456,11 +490,20 @@ impl KvmMachine {
                 ready.clone(),
             );
             let c = ctl.clone();
+            // Counted before it can run, and uncounted when it has returned (`hvRelease`).
+            self.bus.running.fetch_add(1, Ordering::SeqCst);
             let handle = std::thread::Builder::new()
                 .name(format!("hv-vcpu{i}"))
                 .stack_size(1 << 20)
-                .spawn(move || run_vcpu(v, bus, c, msrs, ready))
-                .map_err(host("spawn vcpu"))?;
+                .spawn(move || {
+                    let counted = bus.clone();
+                    run_vcpu(v, bus, c, msrs, ready);
+                    counted.running.fetch_sub(1, Ordering::SeqCst);
+                })
+                .map_err(|e| {
+                    self.bus.running.fetch_sub(1, Ordering::SeqCst);
+                    host("spawn vcpu")(e)
+                })?;
             self.vcpus.push(VcpuThread { handle, ctl });
         }
         let bus = self.bus.clone();
@@ -521,13 +564,21 @@ impl KvmMachine {
     pub fn boot(cfg: Config, base: &Base) -> Result<Self, MachineError> {
         let t0 = Instant::now();
         mem::tune_allocator();
-        let store = Arc::new(PackStore::open(&cfg.store).map_err(store_err("open store"))?);
+        let store = PackStore::shared(&cfg.store).map_err(store_err("open store"))?;
+        // The store reads by its index, unverified: the kernel and the start files are compared
+        // with their names, as a wake compares its manifest, before any byte is placed.
         let get = |k: &KappaLabel71, what: &'static str| -> Result<Vec<u8>, MachineError> {
-            store
+            let bytes = store
                 .get(k)
                 .map_err(store_err(what))?
                 .map(|b| b.to_vec())
-                .ok_or_else(|| MachineError::Store(format!("{what} not in the store")))
+                .ok_or_else(|| MachineError::Store(format!("{what} not in the store")))?;
+            if hologram_space::kappa::address_bytes(&bytes) != *k {
+                return Err(MachineError::Store(format!(
+                    "the {what} is not what its name names"
+                )));
+            }
+            Ok(bytes)
         };
         let elf = get(&base.kernel, "kernel")?;
         let kernel = boot::Kernel::parse(&elf).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
@@ -606,7 +657,7 @@ impl KvmMachine {
     pub fn wake(cfg: Config, snapshot: &Snapshot, disk_path: &Path) -> Result<Self, MachineError> {
         let t0 = Instant::now();
         mem::tune_allocator();
-        let store = Arc::new(PackStore::open(&cfg.store).map_err(store_err("open store"))?);
+        let store = PackStore::shared(&cfg.store).map_err(store_err("open store"))?;
         // The locator the sleep wrote says where the manifest and every named piece are, and
         // which pages the guest needed first; without it the index answers by name.
         rss_trace("store open");
@@ -659,8 +710,39 @@ impl KvmMachine {
         let ram = Arc::new(GuestRam::new(man.mem_bytes).map_err(host("map ram"))?);
         let pager = Pager::register(&ram).map_err(host("userfaultfd"))?;
         let names = Arc::new(names);
+        // The pager stops the machine by name when a page cannot be had (`hvPage`, `hvFilled`);
+        // the bus it stops is made below, before any processor runs and so before any fault.
+        let bus_for_pager: Arc<std::sync::OnceLock<Arc<Bus>>> =
+            Arc::new(std::sync::OnceLock::new());
+        // A page that cannot be had before the bus is there (our own reads while the machine is
+        // put together): its reason is kept here, and the wake answers it by name.
+        let early: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let (halt_slot, halt_early) = (bus_for_pager.clone(), early.clone());
+        let (state_slot, state_early) = (bus_for_pager.clone(), early.clone());
         pager
-            .serve(ram.host_addr(), ram.len(), names.clone(), store.clone())
+            .serve(
+                ram.host_addr(),
+                ram.len(),
+                names.clone(),
+                store.clone(),
+                Arc::new(move |why: &str| match halt_slot.get() {
+                    Some(bus) => bus.halt(why),
+                    None => {
+                        if let Ok(mut e) = halt_early.lock() {
+                            e.get_or_insert_with(|| why.to_string());
+                        }
+                    }
+                }),
+                // Whether the machine is stopped, and how many of its processors still run: no
+                // processor runs before the bus is there.
+                Arc::new(move || match state_slot.get() {
+                    Some(bus) => (
+                        bus.why.lock().map_or(true, |w| w.is_some()),
+                        bus.running.load(Ordering::SeqCst),
+                    ),
+                    None => (state_early.lock().map_or(true, |e| e.is_some()), 0),
+                }),
+            )
             .map_err(host("pager"))?;
         // `HV_PREFETCH=1`: the pages the last wake touched first; measured here without gain (they
         // are scattered across the pack). `HV_PREFETCH=all`: every named page, behind the guest, so
@@ -704,9 +786,18 @@ impl KvmMachine {
             man.vcpus,
         )?;
         rss_trace("assembled");
+        let _ = bus_for_pager.set(m.bus.clone());
+        if let Some(why) = early.lock().ok().and_then(|e| e.clone()) {
+            m.bus.halt(&why);
+        }
         m.names = names;
         m.restore_machine(&man.machine, &fds)?;
         m.restore_devices(&man.devices)?;
+        // A page that could not be had while the machine was put together: no processor has
+        // run, and the wake is refused with the page named.
+        if let Some(why) = m.bus.why.lock().ok().and_then(|w| w.clone()) {
+            return Err(MachineError::Store(why));
+        }
         rss_trace("restored");
         m.life.on(Event::Wake);
         m.start(fds, msrs)?;
@@ -773,45 +864,108 @@ impl KvmMachine {
         Ok(())
     }
 
-    fn pause(&self) -> Result<Vec<Vec<u8>>, MachineError> {
+    /// Pause in two rounds, as `hvPhase` asks: every processor stops and says so; the device
+    /// threads end, so nothing can write memory or raise an interrupt; only then does each
+    /// processor read its own state. A signal can no longer reach a processor already saved.
+    fn pause(&mut self) -> Result<Vec<Vec<u8>>, MachineError> {
+        fn poisoned<T>(_: T) -> MachineError {
+            MachineError::Host("poisoned".into())
+        }
         for t in &self.vcpus {
-            t.ctl
-                .state
-                .lock()
-                .map_err(|_| MachineError::Host("poisoned".into()))?
-                .pause = true;
+            t.ctl.state.lock().map_err(poisoned)?.pause = true;
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let n = self.vcpus.len();
+        let all = u32::try_from(n).unwrap_or(u32::MAX);
+        // Each processor is told the true count as it stands (`hvPhase` answers it Stop until
+        // every one has stopped and the devices have ended); the wait ends when the same rule
+        // would answer Save once the devices end.
+        let mut stopped = 0;
+        while policy::phase(true, stopped, all, true) != policy::Phase::Save {
+            if Instant::now() > deadline {
+                // Nothing was saved and the devices still run: the pause is lifted, and the guest
+                // runs on as it was. The sleep fails.
+                for t in &self.vcpus {
+                    if let Ok(mut s) = t.ctl.state.lock() {
+                        s.pause = false;
+                        s.counts = (0, 0, false);
+                    }
+                    t.ctl.cv.notify_all();
+                }
+                return Err(MachineError::Host(format!(
+                    "{} of {n} processors did not stop",
+                    all - stopped
+                )));
+            }
+            for t in &self.vcpus {
+                kick_thread(&t.handle);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            stopped = u32::try_from(
+                self.vcpus
+                    .iter()
+                    .filter(|t| t.ctl.state.lock().is_ok_and(|s| s.stopped))
+                    .count(),
+            )
+            .unwrap_or(u32::MAX);
+            for t in &self.vcpus {
+                if let Ok(mut s) = t.ctl.state.lock() {
+                    s.counts = (stopped, all, false);
+                }
+            }
+        }
+        // No device may write RAM or raise an interrupt past this point: the device threads end.
+        self.end_devices();
+        // The silent-wake test, the repaired order: the same gap, now after everything stopped.
+        #[cfg(feature = "wide-pause-gap")]
+        std::thread::sleep(Duration::from_millis(50));
+        for t in &self.vcpus {
+            t.ctl.state.lock().map_err(poisoned)?.counts = (all, all, true);
+            t.ctl.cv.notify_all();
         }
         let mut out = Vec::new();
         for t in &self.vcpus {
-            let deadline = Instant::now() + Duration::from_secs(5);
             loop {
-                kick_thread(&t.handle);
-                let s = t
-                    .ctl
-                    .state
-                    .lock()
-                    .map_err(|_| MachineError::Host("poisoned".into()))?;
+                let s = t.ctl.state.lock().map_err(poisoned)?;
                 let (mut s, _) = t
                     .ctl
                     .cv
                     .wait_timeout(s, Duration::from_millis(1))
-                    .map_err(|_| MachineError::Host("poisoned".into()))?;
+                    .map_err(poisoned)?;
                 if let Some(r) = s.saved.take() {
                     out.push(r.map_err(MachineError::Host)?);
                     break;
                 }
                 if Instant::now() > deadline {
-                    return Err(MachineError::Host("a vCPU did not pause".into()));
+                    return Err(MachineError::Host("a processor did not save".into()));
                 }
             }
         }
         Ok(out)
     }
 
+    /// End the device threads: the network and vsock thread, then the 3D queue.
+    fn end_devices(&mut self) {
+        self.bus.stop.store(true, Ordering::SeqCst);
+        let _ = self.bus.kick.write(1);
+        if let Some(d) = self.device.take() {
+            let _ = d.join();
+        }
+        self.bus.gpu_due.1.notify_all();
+        if let Some(d) = self.gpu_queue.take() {
+            let _ = d.join();
+        }
+    }
+
     fn halt_threads(&mut self) {
         self.bus.stop.store(true, Ordering::SeqCst);
         let _ = self.bus.kick.write(1);
         for t in self.vcpus.drain(..) {
+            // A processor standing still in a pause is let go, so it sees the stop and ends.
+            if let Ok(mut s) = t.ctl.state.lock() {
+                s.pause = false;
+                s.counts = (0, 0, false);
+            }
             t.ctl.cv.notify_all();
             while !t.handle.is_finished() {
                 kick_thread(&t.handle);
@@ -1165,17 +1319,8 @@ impl KvmMachine {
         let written_before = self.store.bytes_written();
         let mut stats = self.read_stats();
         self.agent = None;
+        // The device threads end inside the pause, before any processor's state is read.
         let vcpu_states = self.pause()?;
-        // No device may write RAM past this point: the device thread ends.
-        self.bus.stop.store(true, Ordering::SeqCst);
-        let _ = self.bus.kick.write(1);
-        if let Some(d) = self.device.take() {
-            let _ = d.join();
-        }
-        self.bus.gpu_due.1.notify_all();
-        if let Some(d) = self.gpu_queue.take() {
-            let _ = d.join();
-        }
         self.vsock.drop_all();
 
         let mut machine = Vec::new();
@@ -1414,6 +1559,16 @@ impl crate::machine::Engine for KvmMachine {
     fn sleep_now(&mut self) -> Result<(Snapshot, Stats), MachineError> {
         KvmMachine::sleep_now(self)
     }
+    fn halted(&self) -> Option<String> {
+        // Stopped by itself: every such stop names its reason (`Bus::halt`); a sleep's own end of
+        // the devices names none.
+        self.bus.why.lock().ok().and_then(|w| w.clone())
+    }
+
+    fn ended(&self) -> bool {
+        self.bus.stop.load(Ordering::SeqCst) && self.halted().is_none()
+    }
+
     fn power_off(&mut self) {
         KvmMachine::power_off(self);
     }

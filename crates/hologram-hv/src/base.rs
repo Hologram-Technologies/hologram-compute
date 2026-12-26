@@ -80,7 +80,8 @@ pub(crate) fn open_disk(
     let mark = cfg.disk_dir.as_ref().map(|d| d.join("mark"));
     let opened = match (&mark, woken) {
         (Some(m), None) => {
-            KappaDisk::reopen(file, base, tree, tree_k, overlay, store.clone(), m, None)
+            let last = cfg.last_sleep.as_ref();
+            KappaDisk::reopen(file, base, tree, tree_k, overlay, store.clone(), m, last)
         }
         (Some(m), Some(k)) => disk::wake_check(store, k, m).and_then(|()| {
             KappaDisk::new(
@@ -162,7 +163,7 @@ pub fn import(
     modules: &Path,
     disk: &Path,
 ) -> Result<(KappaLabel71, Base), MachineError> {
-    let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
+    let store = PackStore::shared(store_dir).map_err(store_err("open store"))?;
     let bz = std::fs::read(vmlinuz).map_err(host("read vmlinuz"))?;
     let elf = boot::vmlinux_from_bzimage(&bz).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
     boot::Kernel::parse(&elf).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
@@ -216,7 +217,7 @@ pub fn import(
 ///
 /// [`MachineError::Store`].
 pub fn workspace_of(store_dir: &Path, snapshot: &Snapshot) -> Result<Vec<u8>, MachineError> {
-    let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
+    let store = PackStore::shared(store_dir).map_err(store_err("open store"))?;
     let bytes = match store.read_locator(snapshot) {
         Some((m, _, _)) => m,
         None => store
@@ -248,7 +249,7 @@ pub fn workspace_of(store_dir: &Path, snapshot: &Snapshot) -> Result<Vec<u8>, Ma
 ///
 /// [`MachineError::Store`].
 pub fn load_base(store_dir: &Path, k: &KappaLabel71) -> Result<Base, MachineError> {
-    let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
+    let store = PackStore::shared(store_dir).map_err(store_err("open store"))?;
     let b = store
         .get(k)
         .map_err(store_err("base"))?
@@ -372,6 +373,33 @@ mod tests {
         );
         drop(a);
         assert!(open().is_ok(), "once closed, the folder opens again");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A cold start of a folder with no mark opens at the machine's last sleep when one is named:
+    /// a sleep the store does not hold is refused, where without one the disk opens as the image.
+    #[test]
+    fn a_folder_without_a_mark_opens_at_the_named_last_sleep() {
+        let (dir, store, base, tree_k) = image_place("last-sleep");
+        let img = dir.join("img");
+        let names = Vec::new();
+        let plain = Config {
+            disk_dir: Some(dir.join("m")),
+            ..Config::default()
+        };
+        assert!(open_disk(&plain, &store, base, tree_k, &img, &names, None, None).is_ok());
+        let named = Config {
+            disk_dir: Some(dir.join("n")),
+            last_sleep: Some(hologram_space::kappa::address_bytes(
+                b"a sleep not in the store",
+            )),
+            ..Config::default()
+        };
+        assert!(
+            open_disk(&named, &store, base, tree_k, &img, &names, None, None).is_err(),
+            "the named last sleep is read, not passed over"
+        );
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }

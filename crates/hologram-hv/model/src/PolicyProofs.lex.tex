@@ -253,6 +253,7 @@ theorem{
   proof: linear_arithmetic{
     definitions: [
       Policy::eventFailed,
+      Policy::eventHalted,
       Policy::eventReady,
       Policy::eventSleep,
       Policy::eventSlept,
@@ -282,6 +283,7 @@ theorem{
   proof: linear_arithmetic{
     definitions: [
       Policy::eventFailed,
+      Policy::eventHalted,
       Policy::eventReady,
       Policy::eventSleep,
       Policy::eventSlept,
@@ -677,6 +679,367 @@ theorem{
     ]
   },
   axioms: [Quot.sound, propext]
+}
+definition{
+  name: breaksDamagedNeverFilled,
+  parameters: [named : Nat, read : Nat, matches : Nat],
+  result: Bool,
+  body: (((Policy::hvPage named read matches) =? (Policy::pageFill)) && (not ((named =? 1) && ((read =? 1) && (matches =? 1)))))
+}
+
+theorem{
+  name: damagedNeverFilled,
+  parameters: [named : Nat, read : Nat, matches : Nat],
+  statement: ((breaksDamagedNeverFilled named read matches) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::hvPage,
+      Policy::pageFill,
+      Policy::pageStop,
+      Policy::pageZero,
+      breaksDamagedNeverFilled
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksNamedNeverBlank,
+  parameters: [named : Nat, read : Nat, matches : Nat],
+  result: Bool,
+  body: ((not (named =? 0)) && ((Policy::hvPage named read matches) =? (Policy::pageZero)))
+}
+
+theorem{
+  name: namedNeverBlank,
+  parameters: [named : Nat, read : Nat, matches : Nat],
+  statement: ((breaksNamedNeverBlank named read matches) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::hvPage,
+      Policy::pageFill,
+      Policy::pageStop,
+      Policy::pageZero,
+      breaksNamedNeverBlank
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksOtherFillNeverGoesOn,
+  parameters: [answer : Nat],
+  result: Bool,
+  body: ((Policy::hvFilled answer) && (not ((answer =? (Policy::fillDone)) || (answer =? (Policy::fillThere)))))
+}
+
+theorem{
+  name: otherFillNeverGoesOn,
+  parameters: [answer : Nat],
+  statement: ((breaksOtherFillNeverGoesOn answer) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::fillDone,
+      Policy::fillThere,
+      Policy::hvFilled,
+      breaksOtherFillNeverGoesOn
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksHaltedIsNeverAwake,
+  parameters: [state : Nat],
+  result: Bool,
+  body: ((state =? (Policy::stateAwake)) && (not ((Policy::hvNext state (Policy::eventHalted)) =? (Policy::stateAsleep))))
+}
+
+theorem{
+  name: haltedIsNeverAwake,
+  parameters: [state : Nat],
+  statement: ((breaksHaltedIsNeverAwake state) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::eventFailed,
+      Policy::eventHalted,
+      Policy::eventReady,
+      Policy::eventSleep,
+      Policy::eventSlept,
+      Policy::eventWake,
+      Policy::hvNext,
+      Policy::stateAsleep,
+      Policy::stateAwake,
+      Policy::stateSleeping,
+      Policy::stateWaking,
+      breaksHaltedIsNeverAwake
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksSaveOnlyWhenAllStopped,
+  parameters: [asked : Nat, stopped : Nat, vcpus : Nat, ended : Nat],
+  result: Bool,
+  body: (((Policy::hvPhase asked stopped vcpus ended) =? (Policy::phaseSave)) && (not ((not (asked =? 0)) && ((0 <? vcpus) && ((stopped =? vcpus) && (ended =? 1))))))
+}
+
+theorem{
+  name: saveOnlyWhenAllStopped,
+  parameters: [asked : Nat, stopped : Nat, vcpus : Nat, ended : Nat],
+  statement: ((breaksSaveOnlyWhenAllStopped asked stopped vcpus ended) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::allStopped,
+      Policy::hvPhase,
+      Policy::phaseRun,
+      Policy::phaseSave,
+      Policy::phaseStop,
+      breaksSaveOnlyWhenAllStopped
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksRunOnlyUnasked,
+  parameters: [asked : Nat, stopped : Nat, vcpus : Nat, ended : Nat],
+  result: Bool,
+  body: (((Policy::hvPhase asked stopped vcpus ended) =? (Policy::phaseRun)) && (not (asked =? 0)))
+}
+
+theorem{
+  name: runOnlyUnasked,
+  parameters: [asked : Nat, stopped : Nat, vcpus : Nat, ended : Nat],
+  statement: ((breaksRunOnlyUnasked asked stopped vcpus ended) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::allStopped,
+      Policy::hvPhase,
+      Policy::phaseRun,
+      Policy::phaseSave,
+      Policy::phaseStop,
+      breaksRunOnlyUnasked
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksTailNeverAfterDamage,
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  result: Bool,
+  body: (((Policy::hvRecord read matches after damaged alone) =? (Policy::recordTail)) && (not (damaged =? 0)))
+}
+
+theorem{
+  name: tailNeverAfterDamage,
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  statement: ((breaksTailNeverAfterDamage read matches after damaged alone) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::afterAtEnd,
+      Policy::afterGood,
+      Policy::hvRecord,
+      Policy::recordGood,
+      Policy::recordSkip,
+      Policy::recordTail,
+      Policy::recordUnreadable,
+      breaksTailNeverAfterDamage
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksGoodOnlyWhenItMatches,
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  result: Bool,
+  body: (((Policy::hvRecord read matches after damaged alone) =? (Policy::recordGood)) && (not ((read =? 1) && (matches =? 1))))
+}
+
+theorem{
+  name: goodOnlyWhenItMatches,
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  statement: ((breaksGoodOnlyWhenItMatches read matches after damaged alone) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::afterAtEnd,
+      Policy::afterGood,
+      Policy::hvRecord,
+      Policy::recordGood,
+      Policy::recordSkip,
+      Policy::recordTail,
+      Policy::recordUnreadable,
+      breaksGoodOnlyWhenItMatches
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksSkipOnlyWithSoundGround,
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  result: Bool,
+  body: (((Policy::hvRecord read matches after damaged alone) =? (Policy::recordSkip)) && (not ((read =? 1) && ((not (matches =? 1)) && ((after =? (Policy::afterAtEnd)) || (after =? (Policy::afterGood)))))))
+}
+
+theorem{
+  name: skipOnlyWithSoundGround,
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  statement: ((breaksSkipOnlyWithSoundGround read matches after damaged alone) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::afterAtEnd,
+      Policy::afterGood,
+      Policy::hvRecord,
+      Policy::recordGood,
+      Policy::recordSkip,
+      Policy::recordTail,
+      Policy::recordUnreadable,
+      breaksSkipOnlyWithSoundGround
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksTailOnlyWhenNothingFollows,
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  result: Bool,
+  body: (((Policy::hvRecord read matches after damaged alone) =? (Policy::recordTail)) && (not (alone =? 1)))
+}
+
+theorem{
+  name: tailOnlyWhenNothingFollows,
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  statement: ((breaksTailOnlyWhenNothingFollows read matches after damaged alone) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::afterAtEnd,
+      Policy::afterGood,
+      Policy::hvRecord,
+      Policy::recordGood,
+      Policy::recordSkip,
+      Policy::recordTail,
+      Policy::recordUnreadable,
+      breaksTailOnlyWhenNothingFollows
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksAppendOnlyWhenAloneAndKnown,
+  parameters: [locked : Nat, same : Nat],
+  result: Bool,
+  body: ((Policy::hvAppend locked same) && (not ((locked =? 1) && (same =? 1))))
+}
+
+theorem{
+  name: appendOnlyWhenAloneAndKnown,
+  parameters: [locked : Nat, same : Nat],
+  statement: ((breaksAppendOnlyWhenAloneAndKnown locked same) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::hvAppend,
+      breaksAppendOnlyWhenAloneAndKnown
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: plantedAppendOnTheLockAlone,
+  parameters: [locked : Nat, same : Nat],
+  result: Bool,
+  body: (locked =? 1),
+  executable: true
+}
+
+theorem{
+  name: anAppendPastAnUnknownEndIsRefused,
+  parameters: [],
+  statement: (((plantedAppendOnTheLockAlone 1 0) && (not ((1 =? 1) && (0 =? 1)))) = true),
+  proof: reflexivity{},
+  axioms: []
+}
+
+definition{
+  name: breaksBlankOnlyWhenNothingRuns,
+  parameters: [halted : Nat, running : Nat],
+  result: Bool,
+  body: ((Policy::hvRelease halted running) && (not ((halted =? 1) && (running =? 0))))
+}
+
+theorem{
+  name: blankOnlyWhenNothingRuns,
+  parameters: [halted : Nat, running : Nat],
+  statement: ((breaksBlankOnlyWhenNothingRuns halted running) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::hvRelease,
+      breaksBlankOnlyWhenNothingRuns
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: plantedBlankWhileHalted,
+  parameters: [halted : Nat, running : Nat],
+  result: Bool,
+  body: (halted =? 1),
+  executable: true
+}
+
+theorem{
+  name: aBlankWhileAProcessorRunsIsRefused,
+  parameters: [],
+  statement: (((plantedBlankWhileHalted 1 1) && (not ((1 =? 1) && (1 =? 0)))) = true),
+  proof: reflexivity{},
+  axioms: []
+}
+
+definition{
+  name: breaksAgainIsNeverFilled,
+  parameters: [answer : Nat],
+  result: Bool,
+  body: ((Policy::hvAgain answer) && (Policy::hvFilled answer))
+}
+
+theorem{
+  name: againIsNeverFilled,
+  parameters: [answer : Nat],
+  statement: ((breaksAgainIsNeverFilled answer) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::fillAgain,
+      Policy::fillDone,
+      Policy::fillThere,
+      Policy::hvAgain,
+      Policy::hvFilled,
+      breaksAgainIsNeverFilled
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: plantedTailOnLengthAlone,
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  result: Nat,
+  body: (if ((read =? 1) && (matches =? 1)) then (Policy::recordGood) else (if (read =? 0) then (if (damaged =? 0) then (Policy::recordTail) else (Policy::recordUnreadable)) else (Policy::recordUnreadable))),
+  executable: true
+}
+
+theorem{
+  name: aTailTakenOnItsLengthAloneIsRefused,
+  parameters: [],
+  statement: ((((plantedTailOnLengthAlone 0 0 0 0 0) =? (Policy::recordTail)) && (not (0 =? 1))) = true),
+  proof: reflexivity{},
+  axioms: []
 }
 \end{semanticmodule}
 \end{lexlean}

@@ -604,13 +604,21 @@ impl WhpMachine {
     /// [`MachineError`].
     pub fn boot(cfg: Config, base: &Base) -> Result<Self, MachineError> {
         let t0 = Instant::now();
-        let store = Arc::new(PackStore::open(&cfg.store).map_err(store_err("open store"))?);
+        let store = PackStore::shared(&cfg.store).map_err(store_err("open store"))?;
+        // The store reads by its index, unverified: the kernel and the start files are compared
+        // with their names, as a wake compares its manifest, before any byte is placed.
         let get = |k: &KappaLabel71, what: &'static str| -> Result<Vec<u8>, MachineError> {
-            store
+            let bytes = store
                 .get(k)
                 .map_err(store_err(what))?
                 .map(|b| b.to_vec())
-                .ok_or_else(|| MachineError::Store(format!("{what} not in the store")))
+                .ok_or_else(|| MachineError::Store(format!("{what} not in the store")))?;
+            if hologram_space::kappa::address_bytes(&bytes) != *k {
+                return Err(MachineError::Store(format!(
+                    "the {what} is not what its name names"
+                )));
+            }
+            Ok(bytes)
         };
         let elf = get(&base.kernel, "kernel")?;
         let kernel = boot::Kernel::parse(&elf).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
@@ -674,7 +682,7 @@ impl WhpMachine {
     /// [`MachineError`]. A machine that slept on another backend is refused by name.
     pub fn wake(cfg: Config, snapshot: &Snapshot, disk_path: &Path) -> Result<Self, MachineError> {
         let t0 = Instant::now();
-        let store = Arc::new(PackStore::open(&cfg.store).map_err(store_err("open store"))?);
+        let store = PackStore::shared(&cfg.store).map_err(store_err("open store"))?;
         let located = store.read_locator(snapshot);
         let bytes = match &located {
             Some((m, _, _)) => m.clone(),
@@ -1270,7 +1278,12 @@ fn fill(
                         for &i in &order[a..b] {
                             let (p, d, off) = names[i as usize];
                             let page = &span[(off - start) as usize..][..PAGE as usize];
-                            if kappa::digest(page) != d || ram.load(p * PAGE, page).is_err() {
+                            // `hvPage`, the rule the KVM pager asks too: only a page that is its
+                            // name is loaded; any other refuses the wake, naming the page.
+                            if crate::policy::page(true, true, kappa::digest(page) == d)
+                                != crate::policy::Page::Fill
+                                || ram.load(p * PAGE, page).is_err()
+                            {
                                 return Some(p);
                             }
                         }
@@ -1362,6 +1375,16 @@ impl crate::machine::Engine for WhpMachine {
     fn sleep_now(&mut self) -> Result<(Snapshot, Stats), MachineError> {
         WhpMachine::sleep_now(self)
     }
+    fn halted(&self) -> Option<String> {
+        // Stopped by itself: every such stop names its reason; a sleep's own end of the devices
+        // names none.
+        self.bus.why.lock().ok().and_then(|w| w.clone())
+    }
+
+    fn ended(&self) -> bool {
+        self.bus.stop.load(Ordering::SeqCst) && self.halted().is_none()
+    }
+
     fn power_off(&mut self) {
         WhpMachine::power_off(self);
     }

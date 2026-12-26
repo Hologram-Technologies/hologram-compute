@@ -27,6 +27,9 @@ pub struct Config {
     /// The machine's own disk folder: its saved disk (the mark and its list), its overlay while
     /// it runs, and its lock. `None` is a disk that keeps nothing once the machine stops.
     pub disk_dir: Option<PathBuf>,
+    /// The machine's last sleep, for a cold start of a disk folder with no mark (one saved before
+    /// marks were kept, after a PC restart): its disk opens as that sleep left it.
+    pub last_sleep: Option<KappaLabel71>,
     /// Names the guest may reach (and their subdomains); empty means no network at all.
     pub allow: Vec<String>,
     /// Copy the guest's console to standard error as it is written.
@@ -51,6 +54,7 @@ impl Default for Config {
             store: PathBuf::from("hvstore"),
             scratch: std::env::temp_dir(),
             disk_dir: None,
+            last_sleep: None,
             allow: Vec::new(),
             echo_console: false,
             listeners: Listeners::default(),
@@ -517,6 +521,12 @@ pub trait Engine: Sized {
     fn sleep_now(&mut self) -> Result<(Snapshot, Stats), MachineError>;
     /// Power off now, keeping nothing.
     fn power_off(&mut self);
+    /// Why the guest has stopped by itself (powered off, reset, or a fault it cannot go on
+    /// from), or `None` while it runs. Its machine answers as `hvNext` says after `Halted`.
+    fn halted(&self) -> Option<String>;
+    /// Whether this machine's devices were ended for a sleep, so that it cannot run on although
+    /// its guest did not stop by itself.
+    fn ended(&self) -> bool;
     /// The screen's host side.
     fn display(&self) -> crate::virtio::gpu::Display;
     /// The rectangles of the screen that changed since the last look (`whole`: all of it).

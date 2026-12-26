@@ -678,7 +678,7 @@ pub fn f0(v0: u64, v1: u64) -> u64 {
                         f8()
                     } else {
                         let a19 = v0;
-                        let a20 = f8();
+                        let a20 = f5();
                         if if nat_eq(a19, a20) {
                             let a21 = v1;
                             let a22 = f9();
@@ -692,14 +692,26 @@ pub fn f0(v0: u64, v1: u64) -> u64 {
                             let a24 = f8();
                             if if nat_eq(a23, a24) {
                                 let a25 = v1;
-                                let a26 = f6();
+                                let a26 = f10();
                                 nat_eq(a25, a26)
                             } else {
                                 false
                             } {
-                                f5()
+                                f1()
                             } else {
-                                v0
+                                let a27 = v0;
+                                let a28 = f8();
+                                if if nat_eq(a27, a28) {
+                                    let a29 = v1;
+                                    let a30 = f6();
+                                    nat_eq(a29, a30)
+                                } else {
+                                    false
+                                } {
+                                    f5()
+                                } else {
+                                    v0
+                                }
                             }
                         }
                     }
@@ -742,6 +754,10 @@ pub fn f8() -> u64 {
 }
 
 pub fn f9() -> u64 {
+    5u64
+}
+
+pub fn f10() -> u64 {
     3u64
 }
 
