@@ -20,6 +20,7 @@
 //! RFC 9293 (TCP).
 
 use alloc::collections::BTreeMap;
+use alloc::collections::BTreeSet;
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -49,6 +50,12 @@ pub const GUEST_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
 const NAME_NET: [u8; 2] = [198, 18];
 /// How many names the NAT's DNS will answer for (the size of [`NAME_NET`], less its ends).
 const MAX_NAMES: usize = (1 << 17) - 2;
+/// Where the names of a machine slept before names were kept start: the upper half of
+/// [`NAME_NET`]. That keeps an address it gave out from another name only if it never gave out
+/// more than the lower half, 65,535 names; nothing it kept says whether it did.
+const UPPER_HALF: usize = 1 << 16;
+/// The longest name a query's 253 characters make, in bytes of text.
+const MAX_NAME: usize = 2 * 253;
 
 const ET_IPV4: u16 = 0x0800;
 const ET_ARP: u16 = 0x0806;
@@ -243,8 +250,11 @@ pub struct Nat {
     /// A monotonically increasing source of initial sequence numbers.
     iss_gen: u32,
     /// The names the guest looked up, in the order it first asked: name `i` is
-    /// answered with the stand-in address `i + 1` in [`NAME_NET`].
+    /// answered with the stand-in address `first + i + 1` in [`NAME_NET`].
     names: Vec<String>,
+    /// How many addresses are passed over before the first name's: none, [`UPPER_HALF`] after a
+    /// sleep that kept no names, or all of them after one whose names cannot be read.
+    first: usize,
 }
 
 impl Default for Nat {
@@ -263,7 +273,36 @@ impl Nat {
             guest_mac: GUEST_MAC,
             iss_gen: 0x1000,
             names: Vec::new(),
+            first: 0,
         }
+    }
+
+    /// The names given out, for a machine that sleeps, and for nothing else: how many addresses
+    /// were passed over, how many are used up (so the next free one follows), then each name
+    /// after its length, all little-endian. Never empty, not even with no name yet.
+    #[must_use]
+    pub fn save_names(&self) -> Vec<u8> {
+        let mut o = (self.first as u32).to_le_bytes().to_vec();
+        o.extend_from_slice(&((self.first + self.names.len()) as u32).to_le_bytes());
+        for n in &self.names {
+            o.extend_from_slice(&(n.len() as u16).to_le_bytes());
+            o.extend_from_slice(n.as_bytes());
+        }
+        o
+    }
+
+    /// The dual of [`Self::save_names`], so a stand-in address stands for the same name after a
+    /// wake and no address is ever given to a second name. An empty `state` is a sleep from
+    /// before names were kept: its addresses stand for nothing, and new names start in the
+    /// [`UPPER_HALF`]. A list that fails its check does not say which addresses were given out:
+    /// all of them count as used, so every address and every new name is refused until the
+    /// guest starts afresh.
+    pub fn restore_names(&mut self, state: &[u8]) {
+        (self.first, self.names) = if state.is_empty() {
+            (UPPER_HALF, Vec::new())
+        } else {
+            read_names(state).unwrap_or((MAX_NAMES, Vec::new()))
+        };
     }
 
     /// The next frame to hand to the guest's receive queue, if any.
@@ -597,13 +636,13 @@ impl Nat {
     fn address_of(&mut self, name: &str) -> Option<[u8; 4]> {
         let i = match self.names.iter().position(|n| n == name) {
             Some(i) => i,
-            None if self.names.len() < MAX_NAMES => {
+            None if self.first + self.names.len() < MAX_NAMES => {
                 self.names.push(String::from(name));
                 self.names.len() - 1
             }
             None => return None,
         };
-        let n = (i + 1) as u32;
+        let n = (self.first + i + 1) as u32;
         Some([
             NAME_NET[0],
             NAME_NET[1] + (n >> 16) as u8,
@@ -621,13 +660,14 @@ impl Nat {
         let n = (usize::from(ip[1] - NAME_NET[1]) << 16)
             | (usize::from(ip[2]) << 8)
             | usize::from(ip[3]);
-        n.checked_sub(1)
+        n.checked_sub(self.first + 1)
             .and_then(|i| self.names.get(i))
             .map(String::as_str)
     }
 
     /// The DNS server (RFC 1035): one question per query. A name's A record is
-    /// its stand-in address ([`NAME_NET`]); every other question has no answer.
+    /// its stand-in address ([`NAME_NET`]), or refused when none is left: an address
+    /// is never given to a second name. Every other question has no answer.
     /// The egress reaches the host by name ([`Egress::connect_host`]), so the
     /// guest never needs the real address. A malformed query is ignored.
     fn handle_dns(&mut self, src: [u8; 4], sport: u16, q: &[u8]) {
@@ -662,15 +702,14 @@ impl Nat {
         };
         let qtype = u16::from_be_bytes([q[i], q[i + 1]]);
         let qclass = u16::from_be_bytes([q[i + 2], q[i + 3]]);
-        let address = if qtype == 1 && qclass == 1 && !name.is_empty() {
-            self.address_of(&name)
-        } else {
-            None
-        };
+        let asked = qtype == 1 && qclass == 1 && !name.is_empty();
+        let address = if asked { self.address_of(&name) } else { None };
+        // REFUSED for a name there is no address left for, else NOERROR.
+        let code = if asked && address.is_none() { 5 } else { 0 };
         let mut r = Vec::with_capacity(12 + question.len() + 16);
         r.extend_from_slice(&q[0..2]); // id
         r.push(0x80 | (q[2] & 0x01)); // QR, the query's RD
-        r.push(0x80); // RA, NOERROR
+        r.push(0x80 | code); // RA, the answer's code
         r.extend_from_slice(&[0, 1]); // one question
         r.extend_from_slice(&[0, u8::from(address.is_some())]); // its answer, if any
         r.extend_from_slice(&[0, 0, 0, 0]);
@@ -965,6 +1004,30 @@ fn eth(dst: [u8; 6], src: [u8; 6], ethertype: u16, payload: &[u8]) -> Vec<u8> {
     f.extend_from_slice(&ethertype.to_be_bytes());
     f.extend_from_slice(payload);
     f
+}
+
+/// What [`Nat::save_names`] wrote: how many addresses are passed over, and the names. `None`
+/// when it is cut short, a number is not one `save_names` writes, the names are not as many as
+/// the addresses used, or a name is empty, too long, not text or there twice.
+fn read_names(state: &[u8]) -> Option<(usize, Vec<String>)> {
+    let number = |at: usize| Some(u32::from_le_bytes(state.get(at..at + 4)?.try_into().ok()?));
+    let (first, used) = (number(0)? as usize, number(4)? as usize);
+    if ![0, UPPER_HALF, MAX_NAMES].contains(&first) || used > MAX_NAMES {
+        return None;
+    }
+    let mut rest = &state[8..];
+    let mut names = Vec::new();
+    let mut seen = BTreeSet::new();
+    while !rest.is_empty() {
+        let len = usize::from(u16::from_le_bytes(rest.get(..2)?.try_into().ok()?));
+        let name = core::str::from_utf8(rest.get(2..2 + len)?).ok()?;
+        if !(1..=MAX_NAME).contains(&len) || !seen.insert(name) {
+            return None;
+        }
+        names.push(String::from(name));
+        rest = &rest[2 + len..];
+    }
+    (used.checked_sub(first)? == names.len()).then_some((first, names))
 }
 
 /// The internet checksum (RFC 1071): the 16-bit one's-complement of the
