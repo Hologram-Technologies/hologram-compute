@@ -308,4 +308,176 @@ impl Device for Net {
     fn reset(&mut self) {
         self.pending.clear();
     }
+    /// The names behind the addresses the guest was given: it may still use them after a wake.
+    fn save(&self) -> Vec<u8> {
+        self.nat.save_names()
+    }
+    fn restore(&mut self, state: &[u8]) {
+        self.nat.restore_names(state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A network with nothing listed: every connection is refused, and `refused` says to what the
+    /// guest asked to connect. Nothing leaves this computer.
+    fn net() -> Net {
+        Net::new(PolicyEgress::new(Vec::new()), Forwards::default())
+    }
+
+    fn ipv4(proto: u8, dst: [u8; 4], l4: &[u8]) -> Vec<u8> {
+        let mut f = vec![0u8; 14];
+        f[6..12].copy_from_slice(&GUEST_MAC);
+        f[12] = 0x08; // IPv4
+        let mut h = [0u8; 20];
+        h[0] = 0x45;
+        h[2..4].copy_from_slice(&(20 + l4.len() as u16).to_be_bytes());
+        h[8] = 64;
+        h[9] = proto;
+        h[12..16].copy_from_slice(&[10, 0, 2, 15]);
+        h[16..20].copy_from_slice(&dst);
+        f.extend_from_slice(&h);
+        f.extend_from_slice(l4);
+        f
+    }
+
+    /// The guest looks `name` up; the address it is given.
+    fn look_up(net: &mut Net, name: &str) -> [u8; 4] {
+        ask(net, name).expect("an address")
+    }
+
+    /// The guest looks `name` up; the address it is given, or `None` when the name is refused.
+    fn ask(net: &mut Net, name: &str) -> Option<[u8; 4]> {
+        let mut q = vec![0, 7, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        for label in name.split('.') {
+            q.push(label.len() as u8);
+            q.extend_from_slice(label.as_bytes());
+        }
+        q.extend_from_slice(&[0, 0, 1, 0, 1]); // the root, A, IN
+        let mut u = Vec::new();
+        u.extend_from_slice(&40_001u16.to_be_bytes());
+        u.extend_from_slice(&53u16.to_be_bytes());
+        u.extend_from_slice(&(8 + q.len() as u16).to_be_bytes());
+        u.extend_from_slice(&[0, 0]);
+        u.extend_from_slice(&q);
+        net.nat
+            .on_guest_frame(&ipv4(17, [10, 0, 2, 3], &u), &mut net.egress);
+        let answer = net.nat.take_rx().expect("an answer");
+        let dns = &answer[14 + 20 + 8..];
+        match (dns[3] & 0x0f, dns[7]) {
+            (0, 1) => Some(dns[dns.len() - 4..].try_into().expect("four bytes")),
+            (5, 0) => None,
+            other => panic!("{name}: answered {other:?}"),
+        }
+    }
+
+    /// The guest connects to `ip`; what it was refused to connect to.
+    fn connect(net: &mut Net, port: u16, ip: [u8; 4]) -> String {
+        let mut t = [0u8; 20];
+        t[0..2].copy_from_slice(&port.to_be_bytes());
+        t[2..4].copy_from_slice(&80u16.to_be_bytes());
+        t[12] = 5 << 4;
+        t[13] = 0x02; // SYN
+        t[14] = 0xff; // window
+        let before = net.egress.refused.len();
+        net.nat.on_guest_frame(&ipv4(6, ip, &t), &mut net.egress);
+        assert_eq!(net.egress.refused.len(), before + 1, "refused once");
+        net.egress.refused[before].0.clone()
+    }
+
+    #[test]
+    fn an_address_given_before_a_sleep_is_the_same_name_after_the_wake() {
+        let mut slept = net();
+        let first = look_up(&mut slept, "first.example");
+        let state = slept.save();
+
+        let mut woken = net();
+        woken.restore(&state);
+        let second = look_up(&mut woken, "second.example");
+        assert_ne!(first, second);
+        assert_eq!(connect(&mut woken, 40_000, first), "first.example");
+        assert_eq!(connect(&mut woken, 40_001, second), "second.example");
+        assert_eq!(look_up(&mut woken, "first.example"), first);
+    }
+
+    #[test]
+    fn a_sleep_from_before_names_were_kept_gives_an_old_address_to_no_other_name() {
+        let old = look_up(&mut net(), "first.example");
+        let mut woken = net();
+        woken.restore(&[]);
+        let new = look_up(&mut woken, "second.example");
+        assert_ne!(old, new);
+        assert_eq!(connect(&mut woken, 40_000, old), "198.18.0.1");
+        assert_eq!(connect(&mut woken, 40_001, new), "second.example");
+    }
+
+    #[test]
+    fn no_address_is_given_twice_across_two_sleeps() {
+        // From a fresh machine that slept with no name yet, and from an old sleep.
+        for start in [net().save(), Vec::new()] {
+            let mut one = net();
+            one.restore(&start);
+            let first = look_up(&mut one, "first.example");
+            let mut two = net();
+            two.restore(&one.save());
+            let second = look_up(&mut two, "second.example");
+            let mut three = net();
+            three.restore(&two.save());
+            let third = look_up(&mut three, "third.example");
+            assert!(first != second && second != third && first != third);
+            assert_eq!(connect(&mut three, 40_000, first), "first.example");
+            assert_eq!(connect(&mut three, 40_001, second), "second.example");
+            assert_eq!(connect(&mut three, 40_002, third), "third.example");
+        }
+        // A fresh machine's empty list is not an old sleep's: it starts at the first address.
+        let mut fresh = net();
+        fresh.restore(&net().save());
+        assert_eq!(look_up(&mut fresh, "first.example"), [198, 18, 0, 1]);
+    }
+
+    #[test]
+    fn a_damaged_list_wakes_and_refuses_every_old_address_and_every_new_name() {
+        let mut slept = net();
+        let old = look_up(&mut slept, "first.example");
+        look_up(&mut slept, "other.example");
+        let good = slept.save();
+        let with = |at: usize, byte: u8| {
+            let mut b = good.clone();
+            b[at] = byte;
+            b
+        };
+        let twice = {
+            let mut one = net();
+            look_up(&mut one, "first.example");
+            let one = one.save();
+            let mut b = one.clone();
+            b.extend_from_slice(&one[8..]);
+            b[4] = 2;
+            b
+        };
+        let damaged = [
+            good[..3].to_vec(),              // cut in the first number
+            good[..8].to_vec(),              // the names gone
+            good[..good.len() - 1].to_vec(), // cut in the last name
+            with(0, 1),                      // the first number
+            with(4, 1),                      // the next free number
+            with(6, 0xff),                   // the next free number out of range
+            with(8, 200),                    // a length
+            with(10, 0xff),                  // not text
+            twice,                           // one name twice
+        ];
+        for (i, state) in damaged.iter().enumerate() {
+            let mut woken = net();
+            woken.restore(state);
+            assert_eq!(ask(&mut woken, "second.example"), None, "list {i}");
+            assert_eq!(connect(&mut woken, 40_000, old), "198.18.0.1", "list {i}");
+            // Still so after another sleep.
+            let mut again = net();
+            again.restore(&woken.save());
+            assert_eq!(ask(&mut again, "third.example"), None, "list {i}");
+            assert_eq!(connect(&mut again, 40_000, old), "198.18.0.1", "list {i}");
+        }
+    }
 }
