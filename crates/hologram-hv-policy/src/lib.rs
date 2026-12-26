@@ -6,6 +6,16 @@
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_again.rs"]
+pub mod hv_again;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_append.rs"]
+pub mod hv_append;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_call.rs"]
 pub mod hv_call;
 
@@ -23,6 +33,11 @@ pub mod hv_egress6;
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_engine.rs"]
 pub mod hv_engine;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_filled.rs"]
+pub mod hv_filled;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
@@ -61,6 +76,26 @@ pub mod hv_next;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_page.rs"]
+pub mod hv_page;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_phase.rs"]
+pub mod hv_phase;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_record.rs"]
+pub mod hv_record;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_release.rs"]
+pub mod hv_release;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_screen.rs"]
 pub mod hv_screen;
 
@@ -71,10 +106,13 @@ mod tests {
     fn modules_are_what_lexlean_emitted() {
         let gen = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         for name in [
+            "hv_again",
+            "hv_append",
             "hv_call",
             "hv_egress4",
             "hv_egress6",
             "hv_engine",
+            "hv_filled",
             "hv_forward",
             "hv_gpu",
             "hv_gpu_admit",
@@ -82,6 +120,10 @@ mod tests {
             "hv_input",
             "hv_listed",
             "hv_next",
+            "hv_page",
+            "hv_phase",
+            "hv_record",
+            "hv_release",
             "hv_screen",
         ] {
             let src = std::fs::read(gen.join(format!("src/gen/{name}.rs"))).unwrap();

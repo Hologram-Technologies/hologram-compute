@@ -1,6 +1,6 @@
 # hologram-hv-policy
 
-The decisions of Hologram's native machine (`hologram-hv`), as LexLean projected them. The model is `crates/hologram-hv/model/src/Policy.lex.tex` in hologram-compute, and its theorems are in `PolicyProofs.lex.tex`; Lean's kernel checks them. `lexlean production build` 0.4.6 projected ten roots into certified Rust packages.
+The decisions of Hologram's native machine (`hologram-hv`), as LexLean projected them. The model is `crates/hologram-hv/model/src/Policy.lex.tex` in hologram-compute, and its theorems are in `PolicyProofs.lex.tex`; Lean's kernel checks them. `lexlean production build` 0.4.6 projected nineteen roots into certified Rust packages.
 
 Each package's `src/lib.rs` is carried here unedited, as one module per root (`src/gen/<root>.rs`), next to its provenance record (`provenance/<root>.json`). A test holds every module to the BLAKE3 digest its provenance records, so a changed byte fails the build's tests.
 
@@ -17,5 +17,12 @@ Each package's `src/lib.rs` is carried here unedited, as one module per root (`s
 | `hv_forward` | whether a guest port may be forwarded to a host port | rust-core |
 | `hv_gpu` | whether a guest draws with the computer's GPU or in software | rust-core |
 | `hv_gpu_admit` | whether the 3D screen device passes a guest's command on, or which refusal it answers | rust-core |
+| `hv_page` | whether a page asked for at a wake is filled from its piece, left as zeros, or stops the machine | rust-core |
+| `hv_filled` | whether a fill call's answer counts as the page filled | rust-core |
+| `hv_again` | whether a fill call is made again | rust-core |
+| `hv_release` | whether a page that cannot be filled frees its waiters | rust-core |
+| `hv_phase` | whether a pause runs on, saves or stops | rust-core |
+| `hv_record` | what a pack record read at an open is taken for | rust-core |
+| `hv_append` | whether a record may be appended to the pack | rust-core |
 
 Each module's entry point is `run`.
