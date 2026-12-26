@@ -103,7 +103,7 @@ pub mod compose;
 /// substrate and applied by the instance (ADR-018; `CC-28`).
 pub mod config;
 /// The uor-native content network (`CC-38`): the substrate's `BareNetSync` over a
-/// portable [`NetworkInterface`](hologram_space::NetworkInterface), so a
+/// portable [`NetworkInterface`], so a
 /// browser peer and a bare-metal peer fetch each other's content the same
 /// content-addressed way (the "browser as a router" model). Part of the portable
 /// peer core (no_std + alloc).
