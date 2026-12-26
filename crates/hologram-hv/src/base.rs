@@ -391,7 +391,9 @@ mod tests {
         assert!(open_disk(&plain, &store, base, tree_k, &img, &names, None, None).is_ok());
         let named = Config {
             disk_dir: Some(dir.join("n")),
-            last_sleep: Some(hologram_space::kappa::address_bytes(b"a sleep not in the store")),
+            last_sleep: Some(hologram_space::kappa::address_bytes(
+                b"a sleep not in the store",
+            )),
             ..Config::default()
         };
         assert!(

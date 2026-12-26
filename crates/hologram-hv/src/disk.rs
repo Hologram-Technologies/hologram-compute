@@ -1219,7 +1219,14 @@ mod tests {
         let mut dev = Blk::new(disk);
         let mem = Arc::new(VecMem(Mutex::new(vec![0; 0x20000])));
         // Twelve descriptors (three per request), so sixteen slots.
-        let mut q = vec![Queue { size: 16, ready: true, desc: 0x1000, avail: 0x2000, used: 0x3000, ..Queue::default() }];
+        let mut q = vec![Queue {
+            size: 16,
+            ready: true,
+            desc: 0x1000,
+            avail: 0x2000,
+            used: 0x3000,
+            ..Queue::default()
+        }];
         let desc = |m: &VecMem, i: u64, addr: u64, len: u32, flags: u16, next: u16| {
             let mut d = addr.to_le_bytes().to_vec();
             d.extend_from_slice(&len.to_le_bytes());
@@ -1230,9 +1237,14 @@ mod tests {
         let (next, write) = (1u16, 2u16);
         // Each request: a 16-byte header, a 512-byte buffer when it has one, then the status byte.
         let mut status_of = Vec::new();
-        for (n, (ty, data)) in [(T_OUT, Some(false)), (T_IN, Some(true)), (T_FLUSH, None), (T_GET_ID, Some(true))]
-            .into_iter()
-            .enumerate()
+        for (n, (ty, data)) in [
+            (T_OUT, Some(false)),
+            (T_IN, Some(true)),
+            (T_FLUSH, None),
+            (T_GET_ID, Some(true)),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let n = n as u64;
             let base = 0x4000 + n * 0x1000;
@@ -1248,7 +1260,14 @@ mod tests {
             match data {
                 Some(writable) => {
                     desc(&mem, u64::from(head), base, 16, next, head + 1);
-                    desc(&mem, u64::from(head) + 1, base + 0x100, 512, next | if writable { write } else { 0 }, head + 2);
+                    desc(
+                        &mem,
+                        u64::from(head) + 1,
+                        base + 0x100,
+                        512,
+                        next | if writable { write } else { 0 },
+                        head + 2,
+                    );
                     desc(&mem, u64::from(head) + 2, status, 1, write, 0);
                 }
                 None => {
@@ -1789,7 +1808,10 @@ mod tests {
         };
         let p = place(&dir);
         assert!(
-            matches!(reopened(&p, Some(&slept)), Err(DiskError::Refused(Refusal::Wake))),
+            matches!(
+                reopened(&p, Some(&slept)),
+                Err(DiskError::Refused(Refusal::Wake))
+            ),
             "a sleep of another image is refused as disk.wake"
         );
         drop(p);
