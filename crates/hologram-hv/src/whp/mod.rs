@@ -912,7 +912,7 @@ impl WhpMachine {
             Some(o) => Ok(o),
             None => {
                 self.agent = None;
-                Err(MachineError::Agent("no answer".into()))
+                Err(MachineError::Agent(format!("no answer within {timeout:?}")))
             }
         }
     }
