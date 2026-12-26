@@ -294,9 +294,9 @@ impl Nat {
     /// The dual of [`Self::save_names`], so a stand-in address stands for the same name after a
     /// wake and no address is ever given to a second name. An empty `state` is a sleep from
     /// before names were kept: its addresses stand for nothing, and new names start in the
-    /// [`UPPER_HALF`]. A list that fails its check does not say which addresses were given out:
-    /// all of them count as used, so every address and every new name is refused until the
-    /// guest starts afresh.
+    /// upper half of the addresses. A list that fails its check does not say which addresses
+    /// were given out: all of them count as used, so every address and every new name is
+    /// refused until the guest starts afresh.
     pub fn restore_names(&mut self, state: &[u8]) {
         (self.first, self.names) = if state.is_empty() {
             (UPPER_HALF, Vec::new())
