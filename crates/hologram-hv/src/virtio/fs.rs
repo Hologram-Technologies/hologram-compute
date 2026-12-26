@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use hologram_emulator::emulator::ninep::{self, Fs9p};
+use hologram_guest_io::ninep::{self, Fs9p};
 
 use super::{Device, GuestMem, Queue, F_VERSION_1};
 
@@ -47,7 +47,7 @@ impl Device for P9 {
         1
     }
     fn config(&self) -> Vec<u8> {
-        let tag = hologram_emulator::emulator::WORKSPACE_TAG.as_bytes();
+        let tag = hologram_guest_io::WORKSPACE_TAG.as_bytes();
         let mut c = (tag.len() as u16).to_le_bytes().to_vec();
         c.extend_from_slice(tag);
         c

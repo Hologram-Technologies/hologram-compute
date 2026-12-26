@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use hologram_emulator::emulator::ninep::{self, Fs9p};
+use hologram_guest_io::ninep::{self, Fs9p};
 
 use crate::base::workspace_of;
 use crate::machine::{

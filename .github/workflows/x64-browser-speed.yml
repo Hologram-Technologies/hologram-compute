@@ -12,7 +12,7 @@ on:
         default: "2"
   push:
     branches: ["perf/x64-**"]
-    paths: ["crates/hologram-emulator/**", "spaces/holospaces-browser/**", ".github/workflows/x64-browser-speed.yml"]
+    paths: ["crates/hologram-emulator/**", "crates/hologram-guest-io/**", "spaces/holospaces-browser/**", ".github/workflows/x64-browser-speed.yml"]
 permissions:
   contents: read
 jobs:

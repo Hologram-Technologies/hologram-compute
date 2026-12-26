@@ -1,0 +1,17 @@
+[package]
+name = "hologram-guest-io"
+description = "What a Hologram guest's devices serve, apart from any machine: the userspace network NAT, the 9P2000.L workspace server and the snapshot cursor, shared by the emulator and the native machine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+# No dependencies: `core` and `alloc`, and `std::net` behind `std`.
+
+[features]
+default = ["std"]
+# The host-only surfaces: the native NAT egress and ingress over `std::net`. Off, the crate is
+# `no_std` + `alloc`, as `hologram-emulator` builds it for wasm32 and bare metal.
+std = []
