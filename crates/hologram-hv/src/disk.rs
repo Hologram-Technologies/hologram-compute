@@ -1218,7 +1218,8 @@ mod tests {
         let disk = Arc::new(Mutex::new(fresh(&p)));
         let mut dev = Blk::new(disk);
         let mem = Arc::new(VecMem(Mutex::new(vec![0; 0x20000])));
-        let mut q = vec![Queue { size: 8, ready: true, desc: 0x1000, avail: 0x2000, used: 0x3000, ..Queue::default() }];
+        // Twelve descriptors (three per request), so sixteen slots.
+        let mut q = vec![Queue { size: 16, ready: true, desc: 0x1000, avail: 0x2000, used: 0x3000, ..Queue::default() }];
         let desc = |m: &VecMem, i: u64, addr: u64, len: u32, flags: u16, next: u16| {
             let mut d = addr.to_le_bytes().to_vec();
             d.extend_from_slice(&len.to_le_bytes());
