@@ -34,7 +34,7 @@ use crate::base::open_disk;
 pub use crate::base::{import, load_base, workspace_of};
 use crate::boot;
 use crate::disk::KappaDisk;
-use crate::kappa::{self, Manifest, Reader};
+use crate::kappa::{Manifest, Reader};
 use crate::layout::{self, Slot, PAGE};
 use crate::machine::{Base, Config, Lifecycle, MachineError, Output, Snapshot, Stats};
 use crate::pack::PackStore;
