@@ -33,6 +33,8 @@ crate-type = ["lib"]
 [features]
 default = ["std"]
 std = ["hologram-space/std"]
+# SPIKE: the RISC-V block compiler (wasm32 only).
+jit = []
 # `cc44-trace` (off by default, dev-only) streams the x86-64 guest serial console
 # live to stderr and samples `rip`/TSC periodically — boot-progress visibility
 # for the CC-44 long-mode bring-up. Never enabled in CI or the default build.
