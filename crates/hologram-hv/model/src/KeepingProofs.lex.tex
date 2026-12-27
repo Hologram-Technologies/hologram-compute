@@ -1,0 +1,61 @@
+\begin{lexlean}{KeepingProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\importmodule{Keeping}
+\title{Native machine policy proofs}
+\begin{semanticmodule}
+definition{
+  name: breaksANameIsGivenOnce,
+  parameters: [hasId : Nat],
+  result: Bool,
+  body: ((0 <? hasId) && ((Keeping::hvName hasId) =? 1))
+}
+
+theorem{
+  name: aNameIsGivenOnce,
+  parameters: [hasId : Nat],
+  statement: ((breaksANameIsGivenOnce hasId) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Keeping::hvName,
+      Keeping::nameMake,
+      Keeping::nameRefuse,
+      Keeping::nameUse,
+      breaksANameIsGivenOnce
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksNoSleepIsDropped,
+  parameters: [startedFresh : Nat, sameAsNew : Nat],
+  result: Bool,
+  body: (((0 <? startedFresh) && (not (sameAsNew =? 1))) && (not ((Keeping::hvSleepKept startedFresh sameAsNew) =? 1)))
+}
+
+theorem{
+  name: noSleepIsDropped,
+  parameters: [startedFresh : Nat, sameAsNew : Nat],
+  statement: ((breaksNoSleepIsDropped startedFresh sameAsNew) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Keeping::hvSleepKept,
+      Keeping::sleepKept,
+      Keeping::sleepNotKept,
+      breaksNoSleepIsDropped
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: keepingByExample,
+  parameters: [],
+  statement: ((cons (Keeping::hvName 0) (cons (Keeping::hvName 1) (cons (Keeping::hvName 2) (cons (Keeping::hvSleepKept 0 0) (cons (Keeping::hvSleepKept 0 1) (cons (Keeping::hvSleepKept 1 0) (cons (Keeping::hvSleepKept 1 1) (nil Nat)))))))) = (cons 1 (cons 0 (cons 2 (cons 0 (cons 0 (cons 1 (cons 0 (nil Nat))))))))),
+  proof: reflexivity{},
+  axioms: []
+}
+\end{semanticmodule}
+\end{lexlean}

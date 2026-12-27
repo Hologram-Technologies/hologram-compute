@@ -24,16 +24,16 @@ use std::time::{Duration, Instant};
 use hologram_space::{KappaLabel71, KappaStore};
 
 use crate::agent_proto;
-use crate::base::{host, open_disk, store_err};
+use crate::base::{host, open_disk, places, read_record, store_err};
 pub use crate::base::{import, load_base, workspace_of};
 use crate::boot;
-use crate::disk::KappaDisk;
+use crate::disk::{read_answer, KappaDisk, Piece};
 use crate::insn;
 use crate::ioapic::IoApic;
 use crate::kappa::{self, Manifest, Reader};
 use crate::layout::{self, Slot, PAGE};
 use crate::machine::{Base, Config, Lifecycle, MachineError, Output, Snapshot, Stats};
-use crate::pack::PackStore;
+use crate::pack::{Found, PackStore};
 use crate::policy::Event;
 use crate::rtc;
 use crate::virtio::blk::Blk;
@@ -692,45 +692,14 @@ impl WhpMachine {
     pub fn wake(cfg: Config, snapshot: &Snapshot, disk_path: &Path) -> Result<Self, MachineError> {
         let t0 = Instant::now();
         let store = PackStore::shared(&cfg.store).map_err(store_err("open store"))?;
-        // A locator that cannot be read now is passed over here: the index answers by name, or the wake stops.
-        let located = store.read_locator(snapshot).unwrap_or(None);
-        let bytes = match &located {
-            Some((m, _, _)) => m.clone(),
-            None => store
-                .get(snapshot)
-                .map_err(store_err(crate::machine::SLEEP_UNREADABLE))?
-                .ok_or_else(|| MachineError::Store(crate::machine::SLEEP_UNREADABLE.into()))?
-                .to_vec(),
-        };
-        if hologram_space::kappa::address_bytes(&bytes) != *snapshot {
-            return Err(MachineError::Store(crate::machine::SLEEP_UNREADABLE.into()));
-        }
-        let man = Manifest::decode(&bytes).map_err(store_err(crate::machine::SLEEP_UNREADABLE))?;
-        drop(bytes);
+        let (man, located) = read_record(&store, snapshot)?;
         if man.backend != BACKEND {
             return Err(MachineError::Boot(format!(
                 "whp.backend: this machine slept on {}, and wakes only there",
                 String::from_utf8_lossy(&man.backend)
             )));
         }
-        let offsets: Vec<u64> =
-            match located.filter(|(_, o, _)| o.len() == man.ram.len() + man.disk_blocks.len()) {
-                Some((_, o, _)) => o,
-                None => man
-                    .ram
-                    .iter()
-                    .chain(&man.disk_blocks)
-                    .map(|(_, d)| {
-                        store
-                            .locate(d)
-                            .map_err(store_err("index"))?
-                            .map(|l| l.0)
-                            .ok_or_else(|| {
-                                MachineError::Store("a named piece is not in the store".into())
-                            })
-                    })
-                    .collect::<Result<_, _>>()?,
-            };
+        let offsets = places(&store, &man, located.map(|(o, _)| o))?;
         let (ram_off, disk_off) = offsets.split_at(man.ram.len());
         let names: Arc<Vec<(u64, [u8; 32], u64)>> = Arc::new(
             man.ram
@@ -1226,7 +1195,7 @@ fn fill(
         .min(8);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let (order, runs, next) = (&order, &runs, &next);
-    let bad: Option<u64> = std::thread::scope(|sc| {
+    let bad: Option<MachineError> = std::thread::scope(|sc| {
         let hs: Vec<_> = (0..threads)
             .map(|_| {
                 sc.spawn(move || {
@@ -1236,34 +1205,42 @@ fn fill(
                         let start = names[order[a] as usize].2;
                         let end = names[order[b - 1] as usize].2 + PAGE;
                         let span = &mut buf[..(end - start) as usize];
-                        if store.read_into(start, span).is_err() {
-                            return Some(names[order[a] as usize].0);
-                        }
+                        let run = store.read_into(start, span).is_ok();
                         for &i in &order[a..b] {
                             let (p, d, off) = names[i as usize];
-                            let page = &span[(off - start) as usize..][..PAGE as usize];
+                            let page = &mut span[(off - start) as usize..][..PAGE as usize];
+                            // A page the run did not bring whole is read again, alone, before it is refused.
+                            let found = if run && kappa::digest(page) == d {
+                                Found::Whole
+                            } else {
+                                store.read_named(off, page, &d)
+                            };
+                            let whole = found == Found::Whole;
                             // `hvPage`, the rule the KVM pager asks too: only a page that is its
-                            // name is loaded; any other refuses the wake, naming the page.
-                            if crate::policy::page(true, true, kappa::digest(page) == d)
-                                != crate::policy::Page::Fill
-                                || ram.load(p * PAGE, page).is_err()
+                            // name is loaded; any other refuses the wake, by `hvReadCode`'s name.
+                            if crate::policy::page(true, whole, whole) != crate::policy::Page::Fill
                             {
-                                return Some(p);
+                                return Some(match read_answer(Piece::Page, found) {
+                                    Err(e) => e.into(),
+                                    Ok(()) => MachineError::Store(format!("page {p}")),
+                                });
+                            }
+                            if ram.load(p * PAGE, page).is_err() {
+                                return Some(MachineError::Store(format!(
+                                    "page {p} is outside the machine's memory"
+                                )));
                             }
                         }
                     }
                 })
             })
             .collect();
-        hs.into_iter()
-            .find_map(|h| h.join().unwrap_or(Some(u64::MAX)))
+        hs.into_iter().find_map(|h| {
+            h.join()
+                .unwrap_or_else(|_| Some(MachineError::Host("reading the sleep's pages".into())))
+        })
     });
-    match bad {
-        None => Ok(()),
-        Some(p) => Err(MachineError::Store(format!(
-            "page {p} is missing from the store or is not what its name names"
-        ))),
-    }
+    bad.map_or(Ok(()), Err)
 }
 
 /// Put the boot processor at the PVH entry: 32-bit protected mode, paging off, `ebx` holding

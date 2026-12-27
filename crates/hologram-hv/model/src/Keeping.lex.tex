@@ -1,0 +1,35 @@
+\begin{lexlean}{Keeping}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\title{Native machine policy}
+\begin{semanticmodule}
+definition{name: nameUse, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: nameMake, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: nameRefuse, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: hvName,
+  parameters: [hasId : Nat],
+  result: Nat,
+  body: (if (hasId =? 0) then (nameMake) else (if (hasId =? 1) then (nameUse) else (nameRefuse))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: sleepNotKept, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: sleepKept, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{
+  name: hvSleepKept,
+  parameters: [startedFresh : Nat, sameAsNew : Nat],
+  result: Nat,
+  body: (if (startedFresh =? 0) then (sleepNotKept) else (if (sameAsNew =? 1) then (sleepNotKept) else (sleepKept))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+\end{semanticmodule}
+\end{lexlean}

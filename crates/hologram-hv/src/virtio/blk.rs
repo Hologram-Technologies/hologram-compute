@@ -43,6 +43,8 @@ fn byte_place(sector: u64) -> Option<u64> {
 pub struct Blk {
     disk: Arc<Mutex<KappaDisk>>,
     capacity: u64,
+    /// The block size told to Linux, as the disk's mark records it (`hvBlock`).
+    block: u32,
     buf: Vec<u8>,
 }
 
@@ -50,10 +52,14 @@ impl Blk {
     /// A device over `disk`.
     #[must_use]
     pub fn new(disk: Arc<Mutex<KappaDisk>>) -> Self {
-        let capacity = disk.lock().map(|d| d.len() / 512).unwrap_or(0);
+        let (capacity, block) = disk
+            .lock()
+            .map(|d| (d.len() / 512, d.block()))
+            .unwrap_or_default();
         Self {
             disk,
             capacity,
+            block,
             buf: vec![0u8; CHUNK],
         }
     }
@@ -153,7 +159,7 @@ impl Device for Blk {
         let mut c = vec![0u8; 24];
         c[0..8].copy_from_slice(&self.capacity.to_le_bytes());
         c[12..16].copy_from_slice(&126u32.to_le_bytes()); // seg_max
-        c[20..24].copy_from_slice(&4096u32.to_le_bytes()); // blk_size
+        c[20..24].copy_from_slice(&self.block.to_le_bytes()); // blk_size
         c
     }
     fn notify(&mut self, _q: usize, queues: &mut [Queue], mem: &dyn GuestMem) -> bool {

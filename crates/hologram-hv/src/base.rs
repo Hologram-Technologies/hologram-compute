@@ -7,13 +7,14 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use hologram_space::{KappaLabel71, KappaStore, PieceTree};
+use hologram_space::{KappaLabel71, KappaStore, PieceTree, StoreError};
 
 use crate::boot;
-use crate::disk::{self, KappaDisk};
+use crate::disk::{self, DiskError, KappaDisk, Piece};
 use crate::kappa::{self, Manifest, Reader};
+use crate::layout::PAGE;
 use crate::machine::{Base, Config, MachineError, Snapshot};
-use crate::pack::PackStore;
+use crate::pack::{Found, PackStore};
 use crate::virtio::serial::Serial;
 use crate::virtio::Transport;
 
@@ -86,12 +87,20 @@ pub(crate) fn open_disk(
     let opened = match (&mark, woken) {
         (Some(m), None) => {
             let last = cfg.last_sleep.as_ref();
-            KappaDisk::reopen(file, base, tree, tree_k, overlay, store.clone(), m, last)
+            KappaDisk::reopen(file, base, tree, tree_k, overlay, store.clone(), m, last).map(
+                |mut d| {
+                    // Given at a cold start only when it passes over the machine's sleep (`Config::image`).
+                    if cfg.image == Some(base) {
+                        d.start_without();
+                    }
+                    d
+                },
+            )
         }
         (Some(m), Some(k)) => {
             let other = cfg.image.is_some_and(|i| i != base);
             disk::wake_check(store, k, m, named, other).and_then(|()| {
-                KappaDisk::new(
+                let mut d = KappaDisk::new(
                     file,
                     base,
                     tree,
@@ -101,7 +110,9 @@ pub(crate) fn open_disk(
                     offsets,
                     store.clone(),
                     Some(m),
-                )
+                )?;
+                d.take_mark()?;
+                Ok(d)
             })
         }
         (None, woken) => {
@@ -226,27 +237,93 @@ pub fn import(
     Ok((bk, base))
 }
 
+/// Where a sleep's named pieces sit in the pack, in its record's order, and the pages its guest needed first.
+type Places = (Vec<u64>, Vec<u64>);
+
+/// The record of the sleep `slept`, checked against its name, and the places its locator gives when they are for this
+/// record. It is read where the locator says, then by the index.
+///
+/// # Errors
+///
+/// [`DiskError::Refused`]: `hvReadCode`'s answer for a record that is gone, damaged or cannot be understood
+/// ([`disk::Refusal::SleepLost`]), or that cannot be read now ([`disk::Refusal::SleepRead`]).
+pub(crate) fn read_record(
+    store: &PackStore,
+    slept: &Snapshot,
+) -> Result<(Manifest, Option<Places>), DiskError> {
+    let whole = |b: &[u8]| hologram_space::kappa::address_bytes(b) == *slept;
+    // Gone only where the locator too was read and leads to no such record: one that cannot be read now may lead to it.
+    let mut found = Found::Gone;
+    let mut record = None;
+    match store.read_locator(slept) {
+        Ok(Some((b, offsets, hot))) if whole(&b) => record = Some((b, Some((offsets, hot)))),
+        Ok(_) => {}
+        Err(_) => found = Found::NotNow,
+    }
+    if record.is_none() {
+        match store.get(slept) {
+            Ok(Some(b)) if whole(&b) => record = Some((b.to_vec(), None)),
+            Ok(_) | Err(StoreError::OutOfRange) => {}
+            Err(_) => found = Found::NotNow,
+        }
+    }
+    if let Some((bytes, places)) = record {
+        if let Ok(man) = Manifest::decode(&bytes) {
+            let named = man.ram.len() + man.disk_blocks.len();
+            return Ok((man, places.filter(|(o, _)| o.len() == named)));
+        }
+        found = Found::Gone;
+    }
+    disk::read_answer(Piece::Record, found)?;
+    Err(DiskError::Refused(disk::Refusal::SleepLost))
+}
+
+/// Where each piece `man` names sits in the pack, pages first: as its locator says (`known`), else by the index. A
+/// piece that is not in the index, or that the pack ends before, refuses the wake here, before any page is read.
+///
+/// # Errors
+///
+/// [`DiskError`]: `hvReadCode`'s answer, for a page of memory or a block of the disk.
+pub(crate) fn places(
+    store: &PackStore,
+    man: &Manifest,
+    known: Option<Vec<u64>>,
+) -> Result<Vec<u64>, DiskError> {
+    let end = store.length()?;
+    let pages = man.ram.iter().map(|(_, d)| (Piece::Page, d, PAGE));
+    // A disk's last block may be shorter than the others; its own length is checked when the disk opens.
+    let blocks = man.disk_blocks.iter().map(|(_, d)| (Piece::Block, d, 1));
+    let mut out = Vec::with_capacity(man.ram.len() + man.disk_blocks.len());
+    for (i, (what, digest, len)) in pages.chain(blocks).enumerate() {
+        let at = match known.as_ref().and_then(|k| k.get(i)) {
+            Some(at) => Ok(Some(*at)),
+            None => store.locate(digest).map(|l| l.map(|l| l.0)),
+        };
+        let at = at.map(|a| a.filter(|a| a.checked_add(len).is_some_and(|e| e <= end)));
+        let found = match at {
+            Ok(Some(at)) => {
+                out.push(at);
+                continue;
+            }
+            Ok(None) => Found::Gone,
+            Err(_) => Found::NotNow,
+        };
+        disk::read_answer(what, found)?;
+        return Err(DiskError::Missing(i as u64));
+    }
+    Ok(out)
+}
+
 /// The workspace a sleeping machine holds, in the emulator's encoding, read from its manifest.
 ///
 /// # Errors
 ///
-/// [`MachineError::Store`].
+/// [`MachineError::Disk`] with the refusal of a sleep that cannot be read; a workspace that cannot be understood counts
+/// as a lost sleep, never as an empty folder.
 pub fn workspace_of(store_dir: &Path, snapshot: &Snapshot) -> Result<Vec<u8>, MachineError> {
     let store = PackStore::shared(store_dir).map_err(store_err("open store"))?;
-    // A locator that cannot be read now is passed over here: the index answers by name, or the wake stops.
-    let bytes = match store.read_locator(snapshot).unwrap_or(None) {
-        Some((m, _, _)) => m,
-        None => store
-            .get(snapshot)
-            .map_err(store_err(crate::machine::SLEEP_UNREADABLE))?
-            .ok_or_else(|| MachineError::Store(crate::machine::SLEEP_UNREADABLE.into()))?
-            .to_vec(),
-    };
-    if hologram_space::kappa::address_bytes(&bytes) != *snapshot {
-        return Err(MachineError::Store(crate::machine::SLEEP_UNREADABLE.into()));
-    }
-    let man = Manifest::decode(&bytes).map_err(store_err(crate::machine::SLEEP_UNREADABLE))?;
-    let bad = || MachineError::Store("device state".into());
+    let (man, _) = read_record(&store, snapshot)?;
+    let bad = || MachineError::Disk(disk::Refusal::SleepLost);
     let mut r = Reader::new(&man.devices);
     Serial::new().restore(&mut r).ok_or_else(bad)?;
     Transport::device_state(&mut r).ok_or_else(bad)?; // virtio-blk
@@ -496,13 +573,97 @@ mod tests {
                 let woken = Some(&slept);
                 match open_disk(&cfg, &store, base, tree_k, &img, &names, None, woken) {
                     Ok(_) => assert!(wakes, "another image is not opened"),
-                    Err(MachineError::Store(why)) => {
-                        assert!(!wakes && why == "this sleep belongs to another image");
+                    Err(e) => {
+                        assert_eq!((e.code(), wakes), ("sleep.image", false));
                     }
-                    Err(_) => panic!("refused for another reason"),
                 }
             }
         }
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sleep's record and its pieces are had or refused by name before anything of Linux is read: a record that is
+    /// gone or damaged, a page or a block that is not in the store, and a locator that points past the pack's end.
+    #[test]
+    fn what_a_sleep_lacks_is_refused_by_its_own_name() {
+        let dir = std::env::temp_dir().join(format!("hv-base-lacks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = PackStore::open(dir.join("store")).unwrap();
+        let k = hologram_space::kappa::address_bytes;
+        let (page, block) = ([1u8; PAGE as usize], [2u8; PAGE as usize]);
+        let held = |b: &[u8]| {
+            let d = kappa::digest(b);
+            let (off, _) = store.put_hashed(&d, b).unwrap();
+            (d, off)
+        };
+        let ((page, page_at), (block, block_at)) = (held(&page), held(&block));
+        let sleep = |ram: [u8; 32], disk: [u8; 32]| Manifest {
+            mem_bytes: PAGE,
+            vcpus: 1,
+            backend: b"test".to_vec(),
+            machine: Vec::new(),
+            devices: Vec::new(),
+            disk_base: k(b"image"),
+            disk_tree: k(b"tree"),
+            disk_bytes: PAGE,
+            disk_blocks: vec![(0, disk)],
+            ram: vec![(0, ram)],
+        };
+        let name = |e: DiskError| MachineError::from(e).code();
+        let whole = store.put("blake3", &sleep(page, block).encode()).unwrap();
+        let (man, known) = read_record(&store, &whole).unwrap();
+        assert!(known.is_none(), "no locator was written");
+        assert_eq!(places(&store, &man, None).unwrap(), [page_at, block_at]);
+        store
+            .write_locator(&whole, &[page_at, block_at], &[])
+            .unwrap();
+        let (man, known) = read_record(&store, &whole).unwrap();
+        let known = known.unwrap().0;
+        assert_eq!(known, [page_at, block_at]);
+        // The locator points past the pack's end: for the page, then for the block.
+        let end = store.length().unwrap();
+        for (at, code) in [
+            ([end, block_at], "sleep.part"),
+            ([page_at, end], "disk.missing"),
+            ([u64::MAX, block_at], "sleep.part"),
+        ] {
+            let e = places(&store, &man, Some(at.to_vec())).err().unwrap();
+            assert_eq!(name(e), code);
+        }
+        // The index does not hold the page, or the block.
+        for (ram, disk, code) in [
+            ([9; 32], block, "sleep.part"),
+            (page, [9; 32], "disk.missing"),
+        ] {
+            let e = places(&store, &sleep(ram, disk), None).err().unwrap();
+            assert_eq!(name(e), code);
+        }
+        // Gone, and whole bytes that are no record: both a lost sleep.
+        let noise = store.put("blake3", b"not a record").unwrap();
+        for lost in [k(b"never held"), noise] {
+            assert_eq!(
+                name(read_record(&store, &lost).err().unwrap()),
+                "sleep.lost"
+            );
+        }
+        // One changed byte of the page in the pack: read twice, and gone.
+        store.flush().unwrap();
+        drop(store);
+        let pack = dir.join("store").join("pack");
+        let mut bytes = std::fs::read(&pack).unwrap();
+        bytes[page_at as usize + 7] ^= 1;
+        std::fs::write(&pack, &bytes).unwrap();
+        let store = PackStore::open(dir.join("store")).unwrap();
+        let mut got = vec![0u8; PAGE as usize];
+        let read = |at, digest, got: &mut Vec<u8>| {
+            let before = store.bytes_read();
+            let found = store.read_named(at, got, digest);
+            (found, (store.bytes_read() - before) / PAGE)
+        };
+        assert_eq!(read(page_at, &page, &mut got), (Found::Gone, 2), "twice");
+        assert_eq!(read(block_at, &block, &mut got), (Found::Whole, 1));
+        assert_eq!(store.read_named(end + PAGE, &mut got, &page), Found::Gone);
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }

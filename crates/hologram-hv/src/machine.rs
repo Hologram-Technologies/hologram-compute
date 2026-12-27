@@ -31,7 +31,10 @@ pub struct Config {
     /// marks were kept, after a PC restart): its disk opens as that sleep left it. Never given without a disk folder:
     /// the start is then refused when that sleep is not held.
     pub last_sleep: Option<KappaLabel71>,
-    /// The machine's own disk image, which a wake compares with the sleep's; `None` where the caller has none to name.
+    /// The machine's own disk image, as the caller's own list names it: a wake compares it with the sleep's, and a
+    /// start without the sleep needs it for a disk whose mark names none (`hvImage`). `None` where the caller has none
+    /// to name. An engine is given it for a cold start only when that start passes over the machine's sleep; the
+    /// disk's next mark then names it.
     pub image: Option<KappaLabel71>,
     /// Names the guest may reach (and their subdomains); empty means no network at all.
     pub allow: Vec<String>,
@@ -243,17 +246,13 @@ pub enum MachineError {
     Disk(crate::disk::Refusal),
 }
 
-/// What a person reads when the record of a sleep is lost or damaged: said before anything is opened or written.
-pub(crate) const SLEEP_UNREADABLE: &str = "the last sleep cannot be read; nothing was changed";
-
 impl From<crate::disk::DiskError> for MachineError {
     fn from(e: crate::disk::DiskError) -> Self {
         match e {
             crate::disk::DiskError::Refused(r) => Self::Disk(r),
-            // In its own words: `disk.wake` would read as a disk changed since, which starts cold.
-            crate::disk::DiskError::OtherImage => {
-                Self::Store("this sleep belongs to another image".into())
-            }
+            // Its own name: `disk.wake` would read as a disk changed since, which starts cold.
+            crate::disk::DiskError::OtherImage => Self::Disk(crate::disk::Refusal::SleepImage),
+            crate::disk::DiskError::Missing(_) => Self::Disk(crate::disk::Refusal::Missing),
             e => Self::Store(format!("disk: {e:?}")),
         }
     }
@@ -270,6 +269,26 @@ impl MachineError {
             Self::Outside(_) => "machine.call",
             Self::Disk(r) => crate::disk::refusal_name(*r as u8),
             _ => "machine.failed",
+        }
+    }
+
+    /// The number of [`MachineError::code`] in the table of `hvSay` and `hvStartWithout`; 0 for a name the table does
+    /// not hold.
+    #[must_use]
+    pub fn number(&self) -> u64 {
+        match self.code() {
+            "machine.grant" => 1,
+            "machine.busy" => 2,
+            "disk.missing" => 8,
+            "disk.mark" => 9,
+            "disk.unsaved" => 10,
+            "sleep.image" => 11,
+            "sleep.lost" => 12,
+            "sleep.part" => 13,
+            "sleep.read" => 15,
+            "disk.block" => 17,
+            "disk.newer" => 19,
+            _ => 0,
         }
     }
 }
@@ -535,6 +554,11 @@ pub trait Engine: Sized {
     /// Why the guest has stopped by itself (powered off, reset, or a fault it cannot go on
     /// from), or `None` while it runs. Its machine answers as `hvNext` says after `Halted`.
     fn halted(&self) -> Option<String>;
+    /// The refusal that stopped the running guest: a page of its sleep that could not be had. `None` for any other
+    /// stop, and for an engine that checks every page before the guest runs.
+    fn refused(&self) -> Option<crate::disk::Refusal> {
+        None
+    }
     /// Whether this machine's devices were ended for a sleep, so that it cannot run on although
     /// its guest did not stop by itself.
     fn ended(&self) -> bool;

@@ -1,0 +1,20 @@
+\begin{lexlean}{Closing}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\title{Native machine policy}
+\begin{semanticmodule}
+definition{name: closingEnd, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: closingHold, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{
+  name: hvClosing,
+  parameters: [awake : Nat, late : Nat, again : Nat, early : Nat],
+  result: Nat,
+  body: (if (awake =? 0) then (closingEnd) else (if (0 <? late) then (closingEnd) else (if ((0 <? again) && (early =? 0)) then (closingEnd) else (closingHold)))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+\end{semanticmodule}
+\end{lexlean}

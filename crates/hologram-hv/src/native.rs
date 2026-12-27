@@ -10,11 +10,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use hologram_emulator::emulator::ninep::{self, Fs9p};
-use hologram_space::KappaStore;
+use hologram_space::piece::blake3_digest;
 
-use crate::base::{store_err, workspace_of};
-use crate::disk::Refusal;
-use crate::kappa::Manifest;
+use crate::base::{read_record, store_err, workspace_of};
+use crate::disk::{mark_image, Refusal};
 use crate::machine::{
     Base, Config, Engine, Entry, Frame, Input, Lifecycle, Listener, Machine, MachineError, Output,
     Slept, Snapshot, Woke,
@@ -39,6 +38,18 @@ pub struct NativeMachine<E: Engine> {
     /// Whether Linux answered, before the last sleep, that its files are written to its disk. On a Linux host this is
     /// not shown to be so: there the thread that saves the disk may not be allowed to open its files.
     pub written_out: bool,
+    /// Of the last refused start, or of a stop because a page of the sleep could not be had: 1 when Linux had run
+    /// before its sleep was found incomplete, else 0.
+    pub refused_ran: u64,
+    /// How many starts in a row were refused as `sleep.read`, the last one included; 0 again when Linux starts.
+    pub refused_tries: u64,
+    /// `hvImage`'s answer at that refusal: 0 the disk is over this machine's image, 1 over another, 2 not known.
+    pub refused_image: u64,
+    /// That refusal's number ([`MachineError::number`]); 0 for none.
+    refused_code: u64,
+    /// The refusal that stopped a running machine, until a wake is asked for again: its sleep is not woken again by a
+    /// call that only needs the machine awake. With whether a caller was told.
+    stopped: Option<(Refusal, bool)>,
 }
 
 impl<E: Engine> NativeMachine<E> {
@@ -55,6 +66,11 @@ impl<E: Engine> NativeMachine<E> {
             asleep_ws_dirty: false,
             fresh: None,
             written_out: false,
+            refused_ran: 0,
+            refused_tries: 0,
+            refused_image: 2,
+            refused_code: 0,
+            stopped: None,
         }
     }
 
@@ -83,9 +99,11 @@ impl<E: Engine> NativeMachine<E> {
             .ok_or_else(|| MachineError::Host("not running".into()))
     }
 
+    /// The files of a machine that is not running: those held here, else those of its last sleep, its own or the one
+    /// it was given for a start from the disk. A sleep that cannot be read is refused, never shown as no files.
     fn asleep_workspace(&mut self) -> Result<Fs9p, MachineError> {
         if self.asleep_ws.is_none() {
-            self.asleep_ws = Some(match &self.label {
+            self.asleep_ws = Some(match &self.label.or(self.cfg.last_sleep) {
                 Some(l) => workspace_of(&self.cfg.store, l)?,
                 None => {
                     let mut v = Vec::new();
@@ -95,7 +113,144 @@ impl<E: Engine> NativeMachine<E> {
             });
         }
         ninep::from_snapshot(self.asleep_ws.as_deref().unwrap_or_default())
-            .ok_or_else(|| MachineError::Store("workspace".into()))
+            .ok_or(MachineError::Disk(Refusal::SleepLost))
+    }
+
+    /// Whether the disk is over this machine's image (`hvImage`): its mark says so, else the caller's own list
+    /// ([`Config::image`]); 2 when neither names one.
+    fn image(&self) -> u64 {
+        let own = blake3_digest(&self.base.disk).ok();
+        let marked = self
+            .cfg
+            .disk_dir
+            .as_ref()
+            .and_then(|d| mark_image(&d.join("mark")));
+        let listed = self.cfg.image;
+        hologram_hv_policy::hv_image::run(
+            u64::from(marked.is_some()),
+            u64::from(marked == own),
+            u64::from(listed.is_some()),
+            u64::from(listed == Some(self.base.disk)),
+        )
+    }
+
+    /// Keep what a refusal was, for the page and for a start without the sleep. `ran`: Linux had run.
+    fn note(&mut self, e: &MachineError, ran: bool) {
+        self.refused_code = e.number();
+        self.refused_ran = u64::from(ran);
+        self.refused_tries = match e {
+            MachineError::Disk(Refusal::SleepRead) => self.refused_tries.saturating_add(1),
+            _ => 0,
+        };
+        self.refused_image = self.image();
+    }
+
+    /// Wake for a call that needs the machine awake: never a sleep whose missing page stopped it, which only a wake
+    /// asked for by itself tries again.
+    fn wake_first(&mut self, window: Window) -> Result<Woke, MachineError> {
+        if let Some((r, told)) = &mut self.stopped {
+            *told = true;
+            return Err(MachineError::Disk(*r));
+        }
+        self.wake(window, None)
+    }
+
+    /// Start Linux from its disk after its last sleep was refused, when `hvStartWithout` allows it: that sleep is
+    /// passed over and kept as it is. The disk opens at its last save, or, never saved in its own folder, at the
+    /// blocks the sleep's record names. The shared folder's files are the ones held here, else the sleep's; where the
+    /// record is lost the folder is empty, and [`NativeMachine::fresh`] says so.
+    ///
+    /// # Errors
+    ///
+    /// [`MachineError::Outside`] when no such refusal came before; [`MachineError::Disk`] with `sleep.image` for
+    /// another image or one not known; the disk's own refusal.
+    pub fn start_without_sleep(&mut self, window: Window) -> Result<Woke, MachineError> {
+        self.check(window, Call::Wake)?;
+        if self.running.is_some() {
+            return Ok(Woke {
+                restored: false,
+                ms: 0,
+            });
+        }
+        let t0 = Instant::now();
+        let image = self.image();
+        match hologram_hv_policy::hv_start_without::run(
+            self.refused_code,
+            self.refused_tries,
+            image,
+        ) {
+            0 => {}
+            1 => return Err(MachineError::Outside("no refused sleep to start without")),
+            _ => return Err(MachineError::Disk(Refusal::SleepImage)),
+        }
+        // Without a folder of its own the disk kept nothing, and the image alone is not this machine's disk.
+        if self.cfg.disk_dir.is_none() {
+            return Err(MachineError::Disk(Refusal::Missing));
+        }
+        self.life.on(Event::Wake);
+        let fresh = if self.asleep_workspace().is_ok() {
+            self.asleep_ws_dirty = true;
+            "sleep incomplete"
+        } else {
+            self.asleep_ws = None;
+            self.asleep_ws_dirty = false;
+            "last sleep lost"
+        };
+        let cfg = Config {
+            last_sleep: self.label.or(self.cfg.last_sleep),
+            image: Some(self.base.disk),
+            ..self.cfg.clone()
+        };
+        let started = E::boot(cfg, &self.base);
+        self.fresh = Some(fresh);
+        self.begun(started, false, t0)
+    }
+
+    /// The end of every start: hold the machine that started, or keep why it was refused.
+    fn begun(
+        &mut self,
+        started: Result<E, MachineError>,
+        woke: bool,
+        t0: Instant,
+    ) -> Result<Woke, MachineError> {
+        match started {
+            Ok(m) => {
+                if self.asleep_ws_dirty {
+                    if let Some(ws) = &self.asleep_ws {
+                        m.adopt_workspace(ws);
+                    }
+                }
+                self.asleep_ws = None;
+                self.asleep_ws_dirty = false;
+                self.running = Some(m);
+                self.life.on(Event::Ready);
+                (self.refused_code, self.refused_ran, self.refused_tries) = (0, 0, 0);
+                self.stopped = None;
+                // A machine that slept wakes with its clocks where they stopped, so its time of
+                // day is behind by as long as it slept: it is told the host's. Left as it is
+                // when the guest does not answer; nothing else of a wake depends on it.
+                if woke {
+                    if let (Some(m), Ok(now)) = (
+                        self.running.as_mut(),
+                        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH),
+                    ) {
+                        let _ = m.run_cmd(&clock_command(now.as_secs()), "", CLOCK_LIMIT);
+                    }
+                }
+                Ok(Woke {
+                    restored: woke,
+                    ms: t0.elapsed().as_millis() as u64,
+                })
+            }
+            Err(e) => {
+                self.fresh = None;
+                self.life.on(Event::Failed);
+                let ran = matches!(e, MachineError::Disk(Refusal::SleepStopped));
+                self.note(&e, ran);
+                self.stopped = ran.then_some((Refusal::SleepStopped, true));
+                Err(e)
+            }
+        }
     }
 }
 
@@ -119,7 +274,14 @@ impl<E: Engine> NativeMachine<E> {
     fn check(&mut self, window: Window, call: Call) -> Result<Answer, MachineError> {
         if let Some(m) = self.running.take() {
             match m.halted() {
-                Some(_) => self.let_go(m),
+                Some(_) => {
+                    let refused = m.refused();
+                    self.let_go(m);
+                    if let Some(r) = refused {
+                        self.note(&MachineError::Disk(r), true);
+                        self.stopped = Some((r, false));
+                    }
+                }
                 None => self.running = Some(m),
             }
         }
@@ -147,9 +309,6 @@ impl<E: Engine> NativeMachine<E> {
 
 /// How long a wake waits for the guest to take the time of day.
 const CLOCK_LIMIT: Duration = Duration::from_secs(5);
-
-/// How long a sleep waits for the guest to write its files to its disk.
-const SYNC_LIMIT: Duration = Duration::from_secs(30);
 
 /// The guest's command that sets its time of day to `unix` seconds since 1970 (UTC). `date`'s
 /// `@seconds` form is read alike by GNU's and BusyBox's.
@@ -181,7 +340,17 @@ impl<E: Engine> Machine for NativeMachine<E> {
             self.label = from;
             self.asleep_ws = None;
             self.asleep_ws_dirty = false;
+            // What was refused was another sleep.
+            (self.refused_code, self.refused_ran, self.refused_tries) = (0, 0, 0);
+            self.stopped = None;
         }
+        // A sleep whose missing page stopped the machine is tried again only once somebody was told of the stop.
+        if let Some((r, told)) = &mut self.stopped {
+            if !std::mem::replace(told, true) {
+                return Err(MachineError::Disk(*r));
+            }
+        }
+        self.stopped = None;
         self.life.on(Event::Wake);
         self.fresh = None;
         // A cold start lays the disk's saved blocks over this machine's image, and neither the list nor its mark names
@@ -190,46 +359,20 @@ impl<E: Engine> Machine for NativeMachine<E> {
         // A disk never saved in its own folder opens as that sleep left it, never as the bare image.
         let cold = Config {
             last_sleep: last,
+            image: None,
             ..self.cfg.clone()
         };
-        let same_image = |m: &Self| -> Result<Option<&'static str>, MachineError> {
-            let Some(l) = last else { return Ok(None) };
+        // Refused too when the sleep cannot be read: `start_without_sleep` is then the way on, once a person says so.
+        let same_image = |m: &Self| -> Result<(), MachineError> {
+            let Some(l) = last else { return Ok(()) };
             let store = PackStore::shared(&m.cfg.store).map_err(store_err("open store"))?;
-            // Read as a wake reads it: where its locator says first, then by the index.
-            let whole = |b: &Vec<u8>| hologram_space::kappa::address_bytes(b) == l;
-            let located = store
-                .read_locator(&l)
-                .map(|r| r.map(|(m, _, _)| m).filter(whole));
-            let bytes = match located {
-                Ok(Some(b)) => Some(b),
-                located => match store
-                    .get(&l)
-                    .map_err(store_err(crate::machine::SLEEP_UNREADABLE))?
-                    .map(|b| b.to_vec())
-                    .filter(whole)
-                {
-                    Some(b) => Some(b),
-                    // Lost only where the locator too was read and names no such sleep; one that cannot be read now
-                    // stops the start, since the sleep may be there, over another image.
-                    None => located.map_err(store_err(crate::machine::SLEEP_UNREADABLE))?,
-                },
-            };
-            let slept = bytes.and_then(|b| Manifest::decode(&b).ok());
-            let Some(slept) = slept else {
-                // A lost or damaged sleep locks no good disk out: the folder's own mark and list decide the start, and
-                // a folder without them is refused when the disk opens, since it would need that sleep.
-                return match &m.cfg.disk_dir {
-                    Some(_) => Ok(Some("last sleep lost")),
-                    None => Err(MachineError::Disk(Refusal::Missing)),
-                };
-            };
+            let (slept, _) = read_record(&store, &l)?;
             let other = u64::from(slept.disk_base != m.base.disk);
             match hologram_hv_policy::hv_disk_fits::run(0, 0, other, 0, 0, 0) {
-                0 => Ok(None),
+                0 => Ok(()),
                 _ => Err(crate::disk::DiskError::OtherImage.into()),
             }
         };
-        let mut lost = None;
         let mut r = match &self.label {
             Some(l) => {
                 let own = Config {
@@ -238,12 +381,15 @@ impl<E: Engine> Machine for NativeMachine<E> {
                 };
                 E::wake(own, l, &self.disk_path())
             }
-            None => same_image(self).and_then(|why| {
-                lost = why;
+            None => same_image(self).and_then(|()| {
+                // The shared folder is as that sleep left it, unless newer files are held already.
+                if last.is_some() {
+                    self.asleep_workspace()?;
+                    self.asleep_ws_dirty = true;
+                }
                 E::boot(cold.clone(), &self.base)
             }),
         };
-        self.fresh = lost;
         // Whether the machine really woke: its label alone does not say so after the start below.
         let mut woke = self.label.is_some();
         // `hvDiskFits` answers disk.wake (HCI-123): a sleep is not put over a disk changed since it, and the machine starts
@@ -259,39 +405,7 @@ impl<E: Engine> Machine for NativeMachine<E> {
                 E::boot(cold, &self.base)
             });
         }
-        match r {
-            Ok(m) => {
-                if self.asleep_ws_dirty {
-                    if let Some(ws) = &self.asleep_ws {
-                        m.adopt_workspace(ws);
-                    }
-                }
-                self.asleep_ws = None;
-                self.asleep_ws_dirty = false;
-                self.running = Some(m);
-                self.life.on(Event::Ready);
-                // A machine that slept wakes with its clocks where they stopped, so its time of
-                // day is behind by as long as it slept: it is told the host's. Left as it is
-                // when the guest does not answer; nothing else of a wake depends on it.
-                if woke {
-                    if let (Some(m), Ok(now)) = (
-                        self.running.as_mut(),
-                        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH),
-                    ) {
-                        let _ = m.run_cmd(&clock_command(now.as_secs()), "", CLOCK_LIMIT);
-                    }
-                }
-                Ok(Woke {
-                    restored: woke,
-                    ms: t0.elapsed().as_millis() as u64,
-                })
-            }
-            Err(e) => {
-                self.fresh = None;
-                self.life.on(Event::Failed);
-                Err(e)
-            }
-        }
+        self.begun(r, woke, t0)
     }
 
     fn run(
@@ -302,7 +416,7 @@ impl<E: Engine> Machine for NativeMachine<E> {
         timeout: Duration,
     ) -> Result<Output, MachineError> {
         if self.check(window, Call::Run)? == Answer::WakeFirst {
-            self.wake(window, None)?;
+            self.wake_first(window)?;
         }
         self.awake()?.run_cmd(command, cwd, timeout)
     }
@@ -312,14 +426,14 @@ impl<E: Engine> Machine for NativeMachine<E> {
         window: Window,
     ) -> Result<Option<crate::agent_proto::Commands>, MachineError> {
         if self.check(window, Call::Run)? == Answer::WakeFirst {
-            self.wake(window, None)?;
+            self.wake_first(window)?;
         }
         Ok(self.awake()?.commands())
     }
 
     fn type_keys(&mut self, window: Window, bytes: &[u8]) -> Result<(), MachineError> {
         if self.check(window, Call::Type)? == Answer::WakeFirst {
-            self.wake(window, None)?;
+            self.wake_first(window)?;
         }
         self.awake()?.type_bytes(bytes);
         Ok(())
@@ -400,10 +514,20 @@ impl<E: Engine> Machine for NativeMachine<E> {
         self.check(window, Call::Sleep)?;
         // Linux writes what it holds to its disk first, so files saved before a sleep that is never woken are on it.
         // What is written between this and the pause is in the sleep alone. A guest that does not answer in time
-        // sleeps all the same.
+        // sleeps all the same. `hvSync` decides, and `hvSyncTime` how long; every Linux started here has our helper.
         if let Some(m) = self.running.as_mut() {
-            self.written_out =
-                matches!(m.run_cmd("sync", "", SYNC_LIMIT), Ok(o) if o.exit_code == 0);
+            const HELPER: u64 = 1;
+            let sync =
+                |asked, answer, ms| hologram_hv_policy::hv_sync::run(HELPER, asked, answer, ms);
+            let mut answer = sync(0, 0, 0);
+            if answer == 0 {
+                let limit = Duration::from_millis(hologram_hv_policy::hv_sync_time::run(HELPER));
+                let asked = Instant::now();
+                let written = matches!(m.run_cmd("sync", "", limit), Ok(o) if o.exit_code == 0);
+                let ms = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
+                answer = sync(1, if written { 1 } else { 2 }, ms);
+            }
+            self.written_out = answer == 2;
         }
         let Some(mut m) = self.running.take() else {
             // Already asleep: its label stands.
@@ -451,7 +575,7 @@ impl<E: Engine> Machine for NativeMachine<E> {
 
     fn look(&mut self, window: Window, whole: bool) -> Result<Frame, MachineError> {
         if self.check(window, Call::Look)? == Answer::WakeFirst {
-            self.wake(window, None)?;
+            self.wake_first(window)?;
         }
         Ok(self.awake()?.look(whole))
     }
@@ -463,14 +587,14 @@ impl<E: Engine> Machine for NativeMachine<E> {
         out: &mut Vec<u8>,
     ) -> Result<Frame, MachineError> {
         if self.check(window, Call::Look)? == Answer::WakeFirst {
-            self.wake(window, None)?;
+            self.wake_first(window)?;
         }
         Ok(self.awake()?.look_tiles(whole, out))
     }
 
     fn pointer_image(&mut self, window: Window) -> Result<Vec<u8>, MachineError> {
         if self.check(window, Call::Look)? == Answer::WakeFirst {
-            self.wake(window, None)?;
+            self.wake_first(window)?;
         }
         Ok(self.awake()?.display().pointer_image())
     }
@@ -483,7 +607,7 @@ impl<E: Engine> Machine for NativeMachine<E> {
         // The size is the machine's from now on: this wake's and every later one's.
         self.cfg.display = Some((width, height));
         if answer == Answer::WakeFirst {
-            self.wake(window, None)?;
+            self.wake_first(window)?;
         }
         self.awake()?.resize(width, height);
         Ok(())
@@ -496,7 +620,7 @@ impl<E: Engine> Machine for NativeMachine<E> {
             return Err(MachineError::Outside("input event"));
         }
         if answer == Answer::WakeFirst {
-            self.wake(window, None)?;
+            self.wake_first(window)?;
         }
         if self.awake()?.send_input(input) {
             Ok(())
@@ -516,7 +640,7 @@ impl<E: Engine> Machine for NativeMachine<E> {
             return Err(MachineError::Outside("port"));
         }
         if answer == Answer::WakeFirst {
-            self.wake(window, None)?;
+            self.wake_first(window)?;
         }
         self.awake()?
             .forwards()
@@ -559,6 +683,7 @@ mod clock_tests {
 mod a_refused_wake {
     use super::*;
     use crate::kappa;
+    use hologram_space::KappaStore;
     use std::cell::{Cell, RefCell};
     use std::path::Path;
 
@@ -568,13 +693,18 @@ mod a_refused_wake {
         static BOOTS: Cell<u32> = const { Cell::new(0) };
         static WAKES: Cell<u32> = const { Cell::new(0) };
         static ADOPTED: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        /// The last sleep and the image the last cold start was given.
+        static STARTED: Cell<(Option<Snapshot>, Option<Snapshot>)> = const { Cell::new((None, None)) };
+        /// Why the running machine stopped by itself, when it did.
+        static STOPPED: Cell<Option<Refusal>> = const { Cell::new(None) };
     }
 
     struct Stub;
 
     impl Engine for Stub {
-        fn boot(_: Config, _: &Base) -> Result<Self, MachineError> {
+        fn boot(cfg: Config, _: &Base) -> Result<Self, MachineError> {
             BOOTS.set(BOOTS.get() + 1);
+            STARTED.set((cfg.last_sleep, cfg.image));
             Ok(Self)
         }
         fn wake(cfg: Config, _: &Snapshot, _: &Path) -> Result<Self, MachineError> {
@@ -593,7 +723,8 @@ mod a_refused_wake {
             Vec::new()
         }
         fn workspace(&self) -> crate::virtio::fs::Workspace {
-            unimplemented!()
+            let files = ninep::from_snapshot(&ADOPTED.with_borrow(Vec::clone));
+            std::sync::Arc::new(std::sync::Mutex::new(files.unwrap_or_default()))
         }
         fn adopt_workspace(&self, saved: &[u8]) {
             ADOPTED.set(saved.to_vec());
@@ -603,7 +734,10 @@ mod a_refused_wake {
         }
         fn power_off(&mut self) {}
         fn halted(&self) -> Option<String> {
-            None
+            STOPPED.get().map(|_| "a page is missing".into())
+        }
+        fn refused(&self) -> Option<Refusal> {
+            STOPPED.get()
         }
         fn ended(&self) -> bool {
             false
@@ -626,8 +760,28 @@ mod a_refused_wake {
         }
     }
 
+    /// The devices' state of a sleep whose shared folder holds `files`, as an engine writes it.
+    fn devices(files: &[(&str, &[u8])]) -> Vec<u8> {
+        use crate::virtio::{fs::P9, serial::Serial, Transport};
+        let mut out = Serial::new().save();
+        // The disk's place, then the shared folder's: only the second is read.
+        for files in [&[], files] {
+            let mut fs = Fs9p::new();
+            for (path, bytes) in files {
+                fs.write_path(path, bytes);
+            }
+            let fs = std::sync::Arc::new(std::sync::Mutex::new(fs));
+            out.extend_from_slice(&Transport::new(Box::new(P9::new(fs))).save());
+        }
+        out
+    }
+
     /// A machine whose own image is `image`, in a new folder, and its last sleep, over the image `slept_over`.
     fn machine(name: &str, slept_over: &[u8]) -> (Config, Base, Snapshot) {
+        machine_with(name, slept_over, Vec::new())
+    }
+
+    fn machine_with(name: &str, slept_over: &[u8], devices: Vec<u8>) -> (Config, Base, Snapshot) {
         let dir = std::env::temp_dir().join(format!("hv-native-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let k = hologram_space::kappa::address_bytes;
@@ -636,7 +790,7 @@ mod a_refused_wake {
             vcpus: 1,
             backend: b"test".to_vec(),
             machine: Vec::new(),
-            devices: Vec::new(),
+            devices,
             disk_base: k(slept_over),
             disk_tree: k(b"tree"),
             disk_bytes: 0,
@@ -699,16 +853,8 @@ mod a_refused_wake {
                 assert_eq!(ADOPTED.take(), held, "the sleep's files");
                 assert_eq!(m.label, Some(slept), "the sleep is still named");
             } else {
-                match woke {
-                    Err(MachineError::Disk(r)) => assert_eq!((n, r), (1, Refusal::Mark)),
-                    Err(MachineError::Store(why)) => {
-                        assert_eq!(
-                            (n, why.as_str()),
-                            (2, "this sleep belongs to another image")
-                        );
-                    }
-                    _ => panic!("case {n}: started, or refused for another reason"),
-                }
+                let e = woke.expect_err("a refusal");
+                assert_eq!(e.code(), ["", "disk.mark", "sleep.image"][n], "case {n}");
                 assert_eq!(WAKES.take(), 1, "asked once, never in a loop");
                 assert_eq!(m.fresh, None);
                 assert!(m.asleep_ws.is_some(), "the files are still held");
@@ -720,38 +866,69 @@ mod a_refused_wake {
         let mut m = NativeMachine::<Stub>::from_snapshot(cfg, base, gone);
         ANSWER.set(Some(Refusal::Wake));
         BOOTS.set(0);
-        match m.wake(Window::Own, None) {
-            Err(MachineError::Store(why)) => {
-                assert_eq!(why, "the last sleep cannot be read; nothing was changed");
-            }
-            _ => panic!("started without its files, or refused in other words"),
-        }
+        assert_eq!(refused(m.wake(Window::Own, None)), "sleep.lost");
         assert_eq!((BOOTS.get(), m.fresh), (0, None));
     }
 
+    fn refused<T>(r: Result<T, MachineError>) -> &'static str {
+        r.err().map_or("started", |e| e.code())
+    }
+
     #[test]
-    fn a_lost_sleep_leaves_the_start_to_the_disk_and_another_images_stops_it() {
+    fn a_lost_sleep_starts_only_when_asked_and_another_images_never() {
         // That the disk then opens at its own save, or refuses without one, is base.rs's test.
         let (cfg, base, _) = machine("lost", b"image");
         let gone = hologram_space::kappa::address_bytes(b"a sleep no longer held");
+        let own = Some(base.disk);
         let cfg = Config {
             last_sleep: Some(gone),
             ..cfg
         };
         BOOTS.set(0);
-        let mut m = NativeMachine::<Stub>::new(cfg.clone(), base.clone());
-        m.wake(Window::Own, None).expect("a cold start");
-        assert_eq!((BOOTS.get(), m.fresh), (1, Some("last sleep lost")));
+        // What the caller's list names, and what a start without the sleep then answers.
+        for (listed, image, answer) in [
+            (own, 0, "started"),
+            (Some(gone), 1, "sleep.image"),
+            (None, 2, "sleep.image"),
+        ] {
+            let cfg = Config {
+                image: listed,
+                ..cfg.clone()
+            };
+            let mut m = NativeMachine::<Stub>::new(cfg, base.clone());
+            let before = BOOTS.get();
+            // Before any refusal there is nothing to start without.
+            assert!(matches!(
+                m.start_without_sleep(Window::Own),
+                Err(MachineError::Outside(_))
+            ));
+            assert_eq!(refused(m.wake(Window::Own, None)), "sleep.lost");
+            assert_eq!(
+                (m.refused_ran, m.refused_tries, m.refused_image),
+                (0, 0, image)
+            );
+            assert_eq!(refused(m.list_files(Window::Own, "")), "sleep.lost");
+            assert_eq!((BOOTS.get(), m.fresh), (before, None));
+            assert_eq!(refused(m.start_without_sleep(Window::Own)), answer);
+            if answer == "started" {
+                assert_eq!(m.fresh, Some("last sleep lost"));
+                assert_eq!(STARTED.get(), (Some(gone), own));
+                assert_eq!(BOOTS.get(), before + 1);
+            } else {
+                assert_eq!(BOOTS.get(), before);
+            }
+        }
         // With no disk folder there is no other copy of the files, so nothing is started.
         let mut m = NativeMachine::<Stub>::new(
             Config {
                 disk_dir: None,
+                image: own,
                 ..cfg
             },
             base,
         );
-        let woke = m.wake(Window::Own, None);
-        assert!(matches!(woke, Err(MachineError::Disk(Refusal::Missing))));
+        assert_eq!(refused(m.wake(Window::Own, None)), "sleep.lost");
+        assert_eq!(refused(m.start_without_sleep(Window::Own)), "disk.missing");
         assert_eq!(BOOTS.get(), 1);
         // The last sleep is over another image: found by the index alone, then by its locator alone (the index is made
         // again without it), and last with a locator that cannot be read (a folder in its place): never started.
@@ -763,12 +940,9 @@ mod a_refused_wake {
         let loc = cfg.store.join("loc");
         let loc = loc.join(slept.as_str().replacen(':', "-", 1));
         for (by, why) in [
-            ("index", "this sleep belongs to another image"),
-            ("locator", "this sleep belongs to another image"),
-            (
-                "neither",
-                "the last sleep cannot be read; nothing was changed",
-            ),
+            ("index", "sleep.image"),
+            ("locator", "sleep.image"),
+            ("neither", "sleep.read"),
         ] {
             if by == "locator" {
                 let store = PackStore::shared(&cfg.store).unwrap();
@@ -787,12 +961,150 @@ mod a_refused_wake {
             }
             assert_eq!(loc.exists(), by != "index");
             let mut m = NativeMachine::<Stub>::new(cfg.clone(), base.clone());
-            match m.wake(Window::Own, None) {
-                Err(MachineError::Store(said)) => assert!(said.starts_with(why), "{by}: {said}"),
-                _ => panic!("{by}: started, or refused for another reason"),
-            }
+            assert_eq!(refused(m.wake(Window::Own, None)), why, "{by}");
+            // Another image is never started without the sleep; one that cannot be read now is tried again first.
+            assert!(matches!(
+                m.start_without_sleep(Window::Own),
+                Err(MachineError::Outside(_))
+            ));
         }
         assert_eq!(BOOTS.get(), 1);
+        // Refused as not readable now a second time in a row, it may be passed over.
+        let cfg = Config {
+            image: Some(base.disk),
+            ..cfg
+        };
+        let mut m = NativeMachine::<Stub>::new(cfg, base);
+        for tries in [1, 2] {
+            assert_eq!(refused(m.wake(Window::Own, None)), "sleep.read");
+            assert_eq!(m.refused_tries, tries);
+        }
+        m.start_without_sleep(Window::Own).expect("a start");
+        assert_eq!((BOOTS.get(), m.refused_tries), (2, 0));
+    }
+
+    /// The shared files of the last sleep, one of them no text.
+    const FILES: [(&str, &[u8]); 2] = [("a", b"kept\n"), ("b", &[0, 255, 10, 13, 0])];
+
+    #[test]
+    fn a_start_from_the_disk_brings_the_last_sleeps_files() {
+        let (cfg, base, slept) = machine_with("shared", b"image", devices(&FILES));
+        let cfg = Config {
+            last_sleep: Some(slept),
+            ..cfg
+        };
+        let record = |cfg: &Config| {
+            let store = PackStore::shared(&cfg.store).unwrap();
+            let found = store.get(&slept).unwrap();
+            found.expect("the record").to_vec()
+        };
+        let before = record(&cfg);
+        BOOTS.set(0);
+        ADOPTED.set(Vec::new());
+        let mut m = NativeMachine::<Stub>::new(cfg.clone(), base);
+        // Before the start they are listed and read, and one written now stands beside them.
+        assert_eq!(
+            m.list_files(Window::Own, "").unwrap().map(|l| l.len()),
+            Some(2)
+        );
+        m.write_file(Window::Own, "new", b"written before the start")
+            .unwrap();
+        let woke = m.wake(Window::Own, None).expect("a start from the disk");
+        assert!(!woke.restored);
+        assert_eq!(BOOTS.get(), 1);
+        // No image is passed on: this start passes over nothing.
+        assert_eq!(STARTED.get(), (Some(slept), None));
+        for (path, bytes) in FILES
+            .into_iter()
+            .chain([("new", &b"written before the start"[..])])
+        {
+            assert_eq!(
+                m.read_file(Window::Own, path).unwrap().as_deref(),
+                Some(bytes),
+                "{path}"
+            );
+        }
+        assert!(record(&cfg) == before, "the old sleep is as it was");
+    }
+
+    #[test]
+    fn a_damaged_record_shows_nothing_and_the_disk_still_starts() {
+        let (cfg, base, slept) = machine_with("damaged", b"image", devices(&FILES));
+        let cfg = Config {
+            last_sleep: Some(slept),
+            image: Some(base.disk),
+            ..cfg
+        };
+        // One byte of a shared file, inside the record.
+        let store = PackStore::shared(&cfg.store).unwrap();
+        store.flush().unwrap();
+        drop(store);
+        let pack = cfg.store.join("pack");
+        let mut bytes = std::fs::read(&pack).unwrap();
+        let at = bytes.windows(5).position(|w| w == b"kept\n").unwrap();
+        bytes[at] = b'l';
+        std::fs::write(&pack, &bytes).unwrap();
+        BOOTS.set(0);
+        ADOPTED.set(b"untouched".to_vec());
+        let mut m = NativeMachine::<Stub>::new(cfg, base);
+        assert_eq!(refused(m.list_files(Window::Own, "")), "sleep.lost");
+        assert_eq!(refused(m.read_file(Window::Own, "a")), "sleep.lost");
+        assert_eq!(refused(m.wake(Window::Own, None)), "sleep.lost");
+        assert_eq!(BOOTS.get(), 0);
+        m.start_without_sleep(Window::Own).expect("a start");
+        assert_eq!((BOOTS.get(), m.fresh), (1, Some("last sleep lost")));
+        assert_eq!(ADOPTED.take(), b"untouched", "no files are handed over");
+        assert!(
+            std::fs::read(&pack).unwrap() == bytes,
+            "the damaged sleep is kept as it was"
+        );
+    }
+
+    #[test]
+    fn a_page_gone_while_linux_runs_is_told_once_and_never_tried_in_a_loop() {
+        let (cfg, base, slept) = machine_with("stopped", b"image", devices(&FILES));
+        let cfg = Config {
+            last_sleep: Some(slept),
+            image: Some(base.disk),
+            ..cfg
+        };
+        for told_by in ["a call", "a wake"] {
+            let mut m = NativeMachine::<Stub>::new(cfg.clone(), base.clone());
+            STOPPED.set(None);
+            m.wake(Window::Own, None).expect("a start");
+            m.label = Some(slept);
+            STOPPED.set(Some(Refusal::SleepStopped));
+            ANSWER.set(Some(Refusal::SleepPart));
+            WAKES.set(0);
+            if told_by == "a call" {
+                // Calls that need the machine awake say why it stopped, however often, and wake nothing.
+                for _ in 0..3 {
+                    let ran = m.run(Window::Own, "true", "", Duration::from_secs(1));
+                    assert_eq!(refused(ran), "sleep.part");
+                }
+            } else {
+                assert_eq!(refused(m.wake(Window::Own, None)), "sleep.part");
+            }
+            assert_eq!(WAKES.get(), 0, "{told_by}");
+            assert_eq!((m.refused_ran, m.refused_image), (1, 0));
+            // The files are the ones it held when it stopped.
+            assert_eq!(
+                m.read_file(Window::Own, "a").unwrap().as_deref(),
+                Some(&b"kept\n"[..])
+            );
+            // Asked again, the sleep is tried: refused before Linux ran, this time.
+            assert_eq!(refused(m.wake(Window::Own, None)), "sleep.part");
+            assert_eq!((WAKES.get(), m.refused_ran), (1, 0), "{told_by}");
+            STOPPED.set(None);
+            m.start_without_sleep(Window::Own).expect("a start");
+            assert_eq!(m.fresh, Some("sleep incomplete"));
+            assert_eq!(STARTED.get(), (Some(slept), Some(m.base.disk)));
+            assert_eq!(
+                m.read_file(Window::Own, "a").unwrap().as_deref(),
+                Some(&b"kept\n"[..])
+            );
+        }
+        ANSWER.set(None);
     }
 }
 

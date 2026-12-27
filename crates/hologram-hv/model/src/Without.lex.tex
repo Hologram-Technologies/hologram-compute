@@ -1,0 +1,110 @@
+\begin{lexlean}{Without}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\title{Native machine policy}
+\begin{semanticmodule}
+definition{name: codeSleepLost, parameters: [], result: Nat, body: 12, executable: true}
+
+definition{name: codeSleepPart, parameters: [], result: Nat, body: 13, executable: true}
+
+definition{name: codeSleepRead, parameters: [], result: Nat, body: 15, executable: true}
+
+definition{name: codeDiskBlock, parameters: [], result: Nat, body: 17, executable: true}
+
+definition{name: codeLastWithStep, parameters: [], result: Nat, body: 18, executable: true}
+
+definition{name: codeLast, parameters: [], result: Nat, body: 22, executable: true}
+
+definition{name: codeDiskMissing, parameters: [], result: Nat, body: 8, executable: true}
+
+definition{name: readWhole, parameters: [], result: Nat, body: 100, executable: true}
+
+definition{name: readRecord, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: readPage, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: readNotNow, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: hvReadCode,
+  parameters: [what : Nat, read : Nat],
+  result: Nat,
+  body: (if (read =? 0) then (readWhole) else (if (what =? (readRecord)) then (if (read =? (readNotNow)) then (codeSleepRead) else (codeSleepLost)) else (if (what =? (readPage)) then (if (read =? (readNotNow)) then (codeSleepRead) else (codeSleepPart)) else (if (read =? (readNotNow)) then 0 else (codeDiskMissing))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: imageSame,parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: withoutStart, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: withoutNotOffered, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: withoutOtherImage, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: withoutOffered,
+  parameters: [code : Nat, tries : Nat],
+  result: Bool,
+  body: ((code =? (codeSleepLost)) || ((code =? (codeSleepPart)) || ((code =? (codeDiskBlock)) || ((code =? (codeSleepRead)) && (1 <? tries))))),
+  executable: true
+}
+
+definition{
+  name: hvStartWithout,
+  parameters: [code : Nat, tries : Nat, image : Nat],
+  result: Nat,
+  body: (if (not (withoutOffered code tries)) then (withoutNotOffered) else (if (image =? (imageSame)) then (withoutStart) else (withoutOtherImage))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: imageAnother, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: imageNotKnown, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: hvImage,
+  parameters: [marked : Nat, markSame : Nat, listed : Nat, listSame : Nat],
+  result: Nat,
+  body: (if (marked =? 1) then (if (markSame =? 1) then (imageSame) else (imageAnother)) else (if (listed =? 1) then (if (listSame =? 1) then (imageSame) else (imageAnother)) else (imageNotKnown))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: sayAnythingElse, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: sayPartWhileRunning, parameters: [], result: Nat, body: 14, executable: true}
+
+definition{name: sayReadAgain, parameters: [], result: Nat, body: 16, executable: true}
+
+definition{
+  name: hvSay,
+  parameters: [code : Nat, ran : Nat, tries : Nat],
+  result: Nat,
+  body: (if ((code =? (sayPartWhileRunning)) || ((code =? (sayReadAgain)) || ((codeLast) <? code))) then (sayAnythingElse) else (if ((code =? (codeSleepPart)) && (ran =? 1)) then (sayPartWhileRunning) else (if ((code =? (codeSleepRead)) && (1 <? tries)) then (sayReadAgain) else code))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: stepNone, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: stepAgain, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: stepAgainOrWithout, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: stepAnother, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: stepWithout, parameters: [], result: Nat, body: 4, executable: true}
+
+definition{
+  name: hvSayStep,
+  parameters: [sentence : Nat, image : Nat],
+  result: Nat,
+  body: (if ((sentence =? 1) || ((sentence =? 7) || ((codeLastWithStep) <? sentence))) then (stepNone) else (if ((sentence =? 8) || ((sentence =? 9) || (sentence =? 11))) then (stepAnother) else (if ((sentence =? 12) || ((sentence =? 13) || ((sentence =? 14) || (sentence =? 16)))) then (if (image =? (imageSame)) then (stepAgainOrWithout) else (if (image =? (imageAnother)) then (stepAnother) else (stepAgain))) else (if (sentence =? 17) then (if (image =? (imageSame)) then (stepWithout) else (stepAnother)) else (stepAgain))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+\end{semanticmodule}
+\end{lexlean}

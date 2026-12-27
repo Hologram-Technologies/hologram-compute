@@ -16,8 +16,23 @@ pub mod hv_append;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_block.rs"]
+pub mod hv_block;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_block_wake.rs"]
+pub mod hv_block_wake;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_call.rs"]
 pub mod hv_call;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_closing.rs"]
+pub mod hv_closing;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
@@ -66,6 +81,11 @@ pub mod hv_grant;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_image.rs"]
+pub mod hv_image;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_input.rs"]
 pub mod hv_input;
 
@@ -73,6 +93,21 @@ pub mod hv_input;
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_listed.rs"]
 pub mod hv_listed;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_mark.rs"]
+pub mod hv_mark;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_mark_form.rs"]
+pub mod hv_mark_form;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_name.rs"]
+pub mod hv_name;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
@@ -91,6 +126,11 @@ pub mod hv_phase;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_read_code.rs"]
+pub mod hv_read_code;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_record.rs"]
 pub mod hv_record;
 
@@ -101,8 +141,48 @@ pub mod hv_release;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_say.rs"]
+pub mod hv_say;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_say_step.rs"]
+pub mod hv_say_step;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_screen.rs"]
 pub mod hv_screen;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_sleep_kept.rs"]
+pub mod hv_sleep_kept;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_start_without.rs"]
+pub mod hv_start_without;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_sync.rs"]
+pub mod hv_sync;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_sync_time.rs"]
+pub mod hv_sync_time;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_wake.rs"]
+pub mod hv_wake;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_wake_do.rs"]
+pub mod hv_wake_do;
 
 #[cfg(test)]
 mod tests {
@@ -113,7 +193,10 @@ mod tests {
         for name in [
             "hv_again",
             "hv_append",
+            "hv_block",
+            "hv_block_wake",
             "hv_call",
+            "hv_closing",
             "hv_disk_fits",
             "hv_egress4",
             "hv_egress6",
@@ -123,14 +206,27 @@ mod tests {
             "hv_gpu",
             "hv_gpu_admit",
             "hv_grant",
+            "hv_image",
             "hv_input",
             "hv_listed",
+            "hv_mark",
+            "hv_mark_form",
+            "hv_name",
             "hv_next",
             "hv_page",
             "hv_phase",
+            "hv_read_code",
             "hv_record",
             "hv_release",
+            "hv_say",
+            "hv_say_step",
             "hv_screen",
+            "hv_sleep_kept",
+            "hv_start_without",
+            "hv_sync",
+            "hv_sync_time",
+            "hv_wake",
+            "hv_wake_do",
         ] {
             let src = std::fs::read(gen.join(format!("src/gen/{name}.rs"))).unwrap();
             let prov =

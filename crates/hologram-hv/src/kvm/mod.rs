@@ -30,10 +30,10 @@ use vmm_sys_util::eventfd::EventFd;
 use zerocopy::{AsBytes, FromBytes};
 
 use crate::agent_proto;
-use crate::base::open_disk;
 pub use crate::base::{import, load_base, workspace_of};
+use crate::base::{open_disk, places, read_record};
 use crate::boot;
-use crate::disk::KappaDisk;
+use crate::disk::{KappaDisk, Refusal};
 use crate::kappa::{Manifest, Reader};
 use crate::layout::{self, Slot, PAGE};
 use crate::machine::{Base, Config, Lifecycle, MachineError, Output, Snapshot, Stats};
@@ -539,7 +539,9 @@ impl KvmMachine {
     fn wait_agent(&mut self, t0: Instant, limit: Duration) -> Result<(), MachineError> {
         while t0.elapsed() < limit {
             if self.bus.stop.load(Ordering::SeqCst) {
-                return Err(MachineError::Host(self.why()));
+                return Err(self
+                    .refused()
+                    .map_or_else(|| MachineError::Host(self.why()), MachineError::Disk));
             }
             if let Some(mut s) = self.vsock.connect(agent_proto::PORT) {
                 if agent_proto::call(&mut s, "", "", Duration::from_millis(500)).is_some() {
@@ -553,6 +555,16 @@ impl KvmMachine {
         }
         self.life.on(Event::Failed);
         Err(MachineError::Agent(format!("no answer within {limit:?}")))
+    }
+
+    /// The refusal of the page that stopped this machine, as the pager recorded it.
+    fn refused(&self) -> Option<Refusal> {
+        let pager = self.pager.as_ref()?;
+        match pager.stats.refused.load(Ordering::Relaxed) {
+            13 => Some(Refusal::SleepStopped),
+            15 => Some(Refusal::SleepRead),
+            _ => None,
+        }
     }
 
     fn why(&self) -> String {
@@ -669,47 +681,16 @@ impl KvmMachine {
         // The locator the sleep wrote says where the manifest and every named piece are, and
         // which pages the guest needed first; without it the index answers by name.
         rss_trace("store open");
-        // A locator that cannot be read now is passed over here: the index answers by name, or the wake stops.
-        let located = store.read_locator(snapshot).unwrap_or(None);
-        let bytes = match &located {
-            Some((m, _, _)) => m.clone(),
-            None => store
-                .get(snapshot)
-                .map_err(store_err(crate::machine::SLEEP_UNREADABLE))?
-                .ok_or_else(|| MachineError::Store(crate::machine::SLEEP_UNREADABLE.into()))?
-                .to_vec(),
-        };
-        if hologram_space::kappa::address_bytes(&bytes) != *snapshot {
-            return Err(MachineError::Store(crate::machine::SLEEP_UNREADABLE.into()));
-        }
-        let man = Manifest::decode(&bytes).map_err(store_err(crate::machine::SLEEP_UNREADABLE))?;
-        drop(bytes);
+        let (man, located) = read_record(&store, snapshot)?;
         if man.backend != BACKEND {
             return Err(MachineError::Boot(format!(
                 "a {} manifest",
                 String::from_utf8_lossy(&man.backend)
             )));
         }
-        let (offsets, hot) =
-            match located.filter(|(_, o, _)| o.len() == man.ram.len() + man.disk_blocks.len()) {
-                Some((_, o, h)) => (o, h),
-                None => (
-                    man.ram
-                        .iter()
-                        .chain(&man.disk_blocks)
-                        .map(|(_, d)| {
-                            store
-                                .locate(d)
-                                .map_err(store_err("index"))?
-                                .map(|l| l.0)
-                                .ok_or_else(|| {
-                                    MachineError::Store("a named piece is not in the store".into())
-                                })
-                        })
-                        .collect::<Result<_, _>>()?,
-                    Vec::new(),
-                ),
-            };
+        let (known, hot) = located.unzip();
+        let offsets = places(&store, &man, known)?;
+        let hot = hot.unwrap_or_default();
         rss_trace("manifest decoded");
         let (ram_off, disk_off) = offsets.split_at(man.ram.len());
         let names: Vec<(u64, [u8; 32], u64)> = man
@@ -805,9 +786,13 @@ impl KvmMachine {
         m.restore_machine(&man.machine, &fds)?;
         m.restore_devices(&man.devices)?;
         // A page that could not be had while the machine was put together: no processor has
-        // run, and the wake is refused with the page named.
+        // run, and the wake is refused by the name `hvReadCode` gave the read.
         if let Some(why) = m.bus.why.lock().ok().and_then(|w| w.clone()) {
-            return Err(MachineError::Store(why));
+            return Err(match m.refused() {
+                Some(Refusal::SleepStopped) => MachineError::Disk(Refusal::SleepPart),
+                Some(r) => MachineError::Disk(r),
+                None => MachineError::Store(why),
+            });
         }
         rss_trace("restored");
         m.life.on(Event::Wake);
@@ -1526,6 +1511,9 @@ impl crate::machine::Engine for KvmMachine {
         // Stopped by itself: every such stop names its reason (`Bus::halt`); a sleep's own end of
         // the devices names none.
         self.bus.why.lock().ok().and_then(|w| w.clone())
+    }
+    fn refused(&self) -> Option<Refusal> {
+        KvmMachine::refused(self)
     }
 
     fn ended(&self) -> bool {
