@@ -9,10 +9,10 @@
 //!
 //! A desktop that draws through a software renderer flushes the whole screen for every frame,
 //! whatever it changed. So a look does not trust the damage: it cuts what was flushed into
-//! tiles of [`TILE`] pixels a side, keeps one 64-bit sum of each tile it has shown, and returns
-//! only the tiles whose sum differs. A frame then costs one read of what was flushed and one
-//! copy of what changed. The sum is not a proof: two different tiles share one with a chance of
-//! about one in 2^64, and then that tile stays stale until it next changes.
+//! tiles of [`TILE`] pixels a side, keeps one 64-bit sum of what can be seen in each tile it has
+//! shown, and returns only the tiles whose sum differs. A frame then costs one read of what was
+//! flushed and one copy of what changed. The sum is not a proof: two different tiles share one
+//! with a chance of about one in 2^64, and then that tile stays stale until it next changes.
 //!
 //! Because nothing is copied at the flush, a look may see pixels the guest drew after it (a
 //! later frame, never an earlier one). Each look takes the damage it returns, so nothing is
@@ -77,34 +77,34 @@ const EVENT_DISPLAY: u32 = 1;
 /// What one tile takes in the buffer [`Display::look_tiles`] fills: four `u32`, then its pixels.
 pub const TILE_BYTES: usize = 16 + (TILE * TILE) as usize * BPP;
 
-/// Names the tiles [`Display::look_tiles`] wrote, in place: `names` is emptied and given one name
-/// a tile, in the buffer's order. A tile's name is the plain BLAKE3 of its pixels as they are
-/// left here: exactly `TILE` rows of `TILE` pixels (16384 bytes), in the screen's own byte order,
-/// the fourth byte of every pixel of the picture set to 255 (a screen is opaque, whatever the
-/// guest left there), the padding of an edge tile all zero, fourth bytes too. Where the tile is
-/// on the screen is not in its name, so the same picture anywhere has one name. Whoever is given
-/// a tile's pixels and its name can check one against the other; a part of the buffer that is
-/// not a whole tile is left alone and named nothing.
+/// Where in a pixel the byte is that nobody sees, for the eight 4-byte formats of the
+/// specification (VIRTIO 1.2, 5.7.6.8); `None` for any other. It is the format's X, or its A: a
+/// screen is opaque, whatever the guest left there. The specification only names the formats;
+/// that a name gives the bytes in the order they stand in memory is our reading of it, seen on a
+/// real screen for format 2 alone (B8G8R8X8, what Linux uses).
+fn unseen(format: u32) -> Option<usize> {
+    match format {
+        1 | 2 | 67 | 134 => Some(3),
+        3 | 4 | 68 | 121 => Some(0),
+        _ => None,
+    }
+}
+
+/// Names the tiles [`Display::look_tiles`] wrote: `names` is emptied and given one name a tile,
+/// in the buffer's order. A tile's name is the plain BLAKE3 of its pixels as that look left them,
+/// and nothing is changed here: exactly `TILE` rows of `TILE` pixels (16384 bytes), in the
+/// screen's own byte order, the padding of an edge tile all zero. Where the tile is on the screen
+/// is not in its name, so the same picture anywhere has one name. Whoever is given a tile's pixels
+/// and its name can check one against the other; a part of the buffer that is not a whole tile is
+/// named nothing.
 ///
 /// A plain name of plain pixels tells whoever holds it whether a known picture is on the screen:
 /// these names are for this device, and a name that leaves it is first made a keyed one by its
 /// sender.
 pub fn name_tiles(tiles: &mut [u8], names: &mut Vec<[u8; 32]>) {
     names.clear();
-    const ROW: usize = TILE as usize * BPP;
-    for tile in tiles.as_chunks_mut::<TILE_BYTES>().0 {
-        let side = |at: usize| {
-            let v = u32::from_le_bytes([tile[at], tile[at + 1], tile[at + 2], tile[at + 3]]);
-            v.min(TILE) as usize
-        };
-        let (wide, high) = (side(8), side(12));
-        let pixels = &mut tile[16..];
-        for row in pixels.as_chunks_mut::<ROW>().0.iter_mut().take(high) {
-            for px in row.as_chunks_mut::<BPP>().0.iter_mut().take(wide) {
-                px[3] = 255;
-            }
-        }
-        names.push(*blake3::hash(pixels).as_bytes());
+    for tile in tiles.as_chunks::<TILE_BYTES>().0 {
+        names.push(*blake3::hash(&tile[16..]).as_bytes());
     }
 }
 
@@ -271,14 +271,16 @@ impl Seen {
     }
 }
 
-/// A 64-bit sum of a tile's rows: 16 bytes a multiply, each folded into the next.
-fn sum<'a>(rows: impl Iterator<Item = &'a [u8]>) -> u64 {
+/// A 64-bit sum of a tile's rows: 16 bytes a multiply, each folded into the next. The byte at
+/// `unseen` in each pixel counts as 255, whatever it is.
+fn sum<'a>(rows: impl Iterator<Item = &'a [u8]>, unseen: Option<usize>) -> u64 {
     const K: [u64; 2] = [0x9E37_79B9_7F4A_7C15, 0xC2B2_AE3D_27D4_EB4F];
     let fold = |acc: u64, a: u64, b: u64| {
         let m = u128::from(a ^ acc) * u128::from(b ^ K[1]);
         (m as u64) ^ ((m >> 64) as u64)
     };
-    let word = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap_or_default());
+    let covered = unseen.map_or(0, |at| 0x0000_00FF_0000_00FF << (8 * at));
+    let word = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap_or_default()) | covered;
     let mut acc = K[0];
     for row in rows {
         let (chunks, rest) = row.as_chunks::<16>();
@@ -434,8 +436,8 @@ impl Display {
     }
 
     /// What changed on the screen since the last look, copied from guest memory: of what the
-    /// guest flushed, the tiles that differ from what the host was last shown (`whole`: the whole
-    /// screen instead).
+    /// guest flushed, the tiles that differ, in what can be seen, from what the host was last
+    /// shown (`whole`: the whole screen instead). Their pixels are as the guest left them.
     #[must_use]
     pub fn look(&self, mem: &dyn GuestMem, whole: bool) -> Frame {
         self.scan(mem, whole, None)
@@ -447,7 +449,8 @@ impl Display {
     /// nothing. Each tile is [`TILE_BYTES`]: its place and size on the screen as four
     /// little-endian `u32` (x, y, width, height), then `TILE` rows of `TILE` pixels, 4 bytes a
     /// pixel. A tile at the screen's right or bottom edge is narrower or shorter than `TILE`;
-    /// its pixels are still laid out `TILE` wide and `TILE` high, the rest zero.
+    /// its pixels are still laid out `TILE` wide and `TILE` high, the rest zero. The byte of a
+    /// pixel nobody sees is 255, whatever the guest left there.
     #[must_use]
     pub fn look_tiles(&self, mem: &dyn GuestMem, whole: bool, out: &mut Vec<u8>) -> Frame {
         out.clear();
@@ -478,6 +481,7 @@ impl Display {
             return f;
         };
         s.seen.of(view.w, view.h, res.format);
+        let unseen = unseen(res.format);
         let (cols, rows) = (view.w.div_ceil(TILE), view.h.div_ceil(TILE));
 
         // The tiles what was flushed touches, in screen pixels. A changed tile is returned
@@ -542,7 +546,7 @@ impl Display {
             for tx in first..=last + 1 {
                 let changed = tx <= last && row[tx] && {
                     let (from, to) = part(tx);
-                    let now = Some(sum(band.chunks(wide).map(|r| &r[from..to])));
+                    let now = Some(sum(band.chunks(wide).map(|r| &r[from..to]), unseen));
                     let seen = &mut s.seen.sums[ty as usize * cols as usize + tx];
                     let differs = *seen != now;
                     *seen = now;
@@ -561,7 +565,13 @@ impl Display {
                         out.extend(head.iter().flat_map(|v| v.to_le_bytes()));
                         let full = TILE as usize * BPP;
                         for r in band.chunks(wide) {
+                            let start = out.len();
                             out.extend_from_slice(&r[from..to]);
+                            if let Some(at) = unseen {
+                                for px in out[start..].as_chunks_mut::<BPP>().0 {
+                                    px[at] = 255;
+                                }
+                            }
                             out.resize(out.len() + full - (to - from), 0);
                         }
                         out.resize(out.len() + (TILE - (bottom - top)) as usize * full, 0);
@@ -654,9 +664,7 @@ impl Gpu {
                 if id == 0 || s.resources.contains_key(&id) {
                     return Some(bad_resource);
                 }
-                // The eight 4-byte formats of the specification.
-                let known = matches!(format, 1..=4 | 67 | 68 | 121 | 134);
-                if !known
+                if unseen(format).is_none()
                     || width == 0
                     || height == 0
                     || width > MAX_WIDTH
@@ -991,11 +999,16 @@ mod tests {
 
     /// A screen whose first half of rows is at `first` and whose second half is at 0x1000.
     fn screen_at(mem: &VecMem, w: u32, h: u32, first: u64) -> Display {
+        screen_in(mem, 2, w, h, first)
+    }
+
+    /// [`screen_at`] in a pixel format of the specification.
+    fn screen_in(mem: &VecMem, format: u32, w: u32, h: u32, first: u64) -> Display {
         let d = Display::new(Some((w, h)));
         let mut s = d.0 .0.lock().unwrap();
         let run = |s: &mut Shared, b: Vec<u8>| Gpu::control(s, mem, &b).unwrap().0;
         assert_eq!(
-            run(&mut s, cmd(CMD_RESOURCE_CREATE_2D, &[7, 2, w, h])),
+            run(&mut s, cmd(CMD_RESOURCE_CREATE_2D, &[7, format, w, h])),
             RESP_OK_NODATA
         );
         // Two runs of pages, out of order in memory: the second half first.
@@ -1034,7 +1047,9 @@ mod tests {
         let row = TILE as usize * BPP;
         for y in 0..8 {
             let at = 16 + y * row;
-            assert_eq!(out[at..at + 64], rects.pixels[y * 64..(y + 1) * 64]);
+            let mut row_of = rects.pixels[y * 64..(y + 1) * 64].to_vec();
+            row_of.iter_mut().skip(3).step_by(4).for_each(|b| *b = 255);
+            assert_eq!(out[at..at + 64], row_of);
             assert!(out[at + 64..at + row].iter().all(|b| *b == 0));
         }
         assert!(out[16 + 8 * row..].iter().all(|b| *b == 0));
@@ -1046,9 +1061,9 @@ mod tests {
 
     #[test]
     fn a_tile_is_named_by_its_picture_and_not_by_its_place() {
-        // Two tiles a look could write: the same picture at two places, the guest's fourth
-        // bytes differing; and an edge tile, 16 by 8, with the same first pixels.
-        let tile = |x: u32, y: u32, w: u32, h: u32, fourth: u8| {
+        // Tiles as a look writes them: the same picture at two places, and an edge tile, 16 by 8,
+        // with the same first pixels.
+        let tile = |x: u32, y: u32, w: u32, h: u32| {
             let mut t = vec![0u8; TILE_BYTES];
             for (i, v) in [x, y, w, h].iter().enumerate() {
                 t[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
@@ -1056,41 +1071,93 @@ mod tests {
             for py in 0..h as usize {
                 for px in 0..w as usize {
                     let at = 16 + (py * TILE as usize + px) * BPP;
-                    t[at..at + 4].copy_from_slice(&[px as u8, py as u8, 7, fourth]);
+                    t[at..at + 4].copy_from_slice(&[px as u8, py as u8, 7, 255]);
                 }
             }
             t
         };
         let mut all = [
-            tile(0, 0, 64, 64, 0),
-            tile(640, 128, 64, 64, 9),
-            tile(0, 0, 16, 8, 0),
+            tile(0, 0, 64, 64),
+            tile(640, 128, 64, 64),
+            tile(0, 0, 16, 8),
         ]
         .concat();
         all.extend_from_slice(&[1, 2, 3]);
+        let before = all.clone();
         let mut names = vec![[1u8; 32]; 9];
         name_tiles(&mut all, &mut names);
+        assert_eq!(all, before, "naming changes nothing");
         assert_eq!(names.len(), 3, "the three whole tiles and not the rest");
         assert_eq!(names[0], names[1], "one picture, one name, wherever it is");
         assert_ne!(names[0], names[2]);
-        assert_eq!(all[all.len() - 3..], [1, 2, 3]);
-        // The name is the plain BLAKE3 of the pixels as they now stand: a reader checks it so.
+        // The name is the plain BLAKE3 of the pixels as they stand: a reader checks it so.
         for (t, name) in all.as_chunks::<TILE_BYTES>().0.iter().zip(&names) {
             assert_eq!(blake3::hash(&t[16..]).as_bytes(), name);
         }
-        // The picture is opaque and the padding is zero, fourth bytes too.
-        let edge = &all[2 * TILE_BYTES + 16..3 * TILE_BYTES];
-        let px = |x: usize, y: usize| &edge[(y * TILE as usize + x) * BPP..][..4];
-        assert_eq!(*px(15, 7), [15, 7, 7, 255]);
-        assert_eq!(*px(16, 7), [0, 0, 0, 0]);
-        assert_eq!(*px(0, 8), [0, 0, 0, 0]);
-        // Against a value worked out apart from this code: a tile of zeros made opaque.
-        let mut flat = tile(0, 0, 64, 64, 0);
-        flat[16..].fill(0);
-        name_tiles(&mut flat, &mut names);
+        // Against a value worked out apart from this code: a black tile.
         let mut by_hand = vec![0u8; 16384];
         by_hand.iter_mut().skip(3).step_by(4).for_each(|b| *b = 255);
+        let mut flat = tile(0, 0, 64, 64);
+        flat[16..].copy_from_slice(&by_hand);
+        name_tiles(&mut flat, &mut names);
         assert_eq!(names, [*blake3::hash(&by_hand).as_bytes()]);
+    }
+
+    /// A screen `w` by 8 in `format`, black and already shown. Its last pixel becomes `px` and
+    /// everything is flushed: that pixel as it is sent, or `None` where nothing is.
+    fn sent_when_the_last_pixel_becomes(w: u32, format: u32, px: [u8; 4]) -> Option<[u8; 4]> {
+        let mem = VecMem(Mutex::new(vec![0; 0x10000]));
+        let d = screen_in(&mem, format, w, 8, 0x8000);
+        let (mut tiles, mut names) = (Vec::new(), Vec::new());
+        let _ = d.look_tiles(&mem, false, &mut tiles);
+        assert_eq!(tiles.len(), TILE_BYTES, "the first look shows it");
+        // Row 7 is the fourth of the second run of pages.
+        mem.write(0x1000 + u64::from(4 * w - 1) * 4, &px).unwrap();
+        flush(&d, &mem, [0, 0, w, 8]);
+        let _ = d.look_tiles(&mem, false, &mut tiles);
+        name_tiles(&mut tiles, &mut names);
+        assert_eq!(names.len(), tiles.len() / TILE_BYTES);
+        let at = 16 + (7 * TILE + w - 1) as usize * BPP;
+        tiles.get(at..at + BPP).map(|p| p.try_into().unwrap())
+    }
+
+    #[test]
+    fn a_change_only_in_the_unseen_fourth_byte_sends_nothing() {
+        assert_eq!(sent_when_the_last_pixel_becomes(16, 2, [0, 0, 0, 9]), None);
+    }
+
+    #[test]
+    fn a_change_of_one_seen_byte_of_the_last_pixel_is_sent() {
+        let sent = sent_when_the_last_pixel_becomes(16, 2, [0, 0, 9, 0]);
+        assert_eq!(sent, Some([0, 0, 9, 255]));
+    }
+
+    #[test]
+    fn a_change_only_in_an_unseen_first_byte_sends_nothing() {
+        assert_eq!(sent_when_the_last_pixel_becomes(16, 4, [9, 0, 0, 0]), None);
+    }
+
+    #[test]
+    fn a_fourth_byte_that_is_a_colour_is_sent_as_it_is() {
+        let sent = sent_when_the_last_pixel_becomes(16, 4, [0, 0, 0, 9]);
+        assert_eq!(sent, Some([255, 0, 0, 9]));
+    }
+
+    #[test]
+    fn each_format_has_one_byte_nobody_sees() {
+        for (formats, unseen) in [([1, 2, 67, 134], 3), ([3, 4, 68, 121], 0)] {
+            for format in formats {
+                // Rows are summed 16 bytes at a time: 15 pixels leave the last three over.
+                for (w, byte) in [16, 15].iter().flat_map(|w| (0..BPP).map(move |b| (*w, b))) {
+                    let mut px = [0; 4];
+                    px[byte] = 9;
+                    let sent = sent_when_the_last_pixel_becomes(w, format, px);
+                    px[unseen] = 255;
+                    let expected = (byte != unseen).then_some(px);
+                    assert_eq!(sent, expected, "width {w}, format {format}, byte {byte}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1229,14 +1296,20 @@ mod tests {
     #[test]
     fn rows_of_different_widths_do_not_sum_alike() {
         let z = [0u8; 32];
-        assert_ne!(sum([&z[..16]].into_iter()), sum([&z[..20]].into_iter()));
         assert_ne!(
-            sum([&z[..16], &z[..16]].into_iter()),
-            sum([&z[..]].into_iter())
+            sum([&z[..16]].into_iter(), None),
+            sum([&z[..20]].into_iter(), None)
+        );
+        assert_ne!(
+            sum([&z[..16], &z[..16]].into_iter(), None),
+            sum([&z[..]].into_iter(), None)
         );
         let mut one = z;
         one[31] = 1;
-        assert_ne!(sum([&z[..]].into_iter()), sum([&one[..]].into_iter()));
+        assert_ne!(
+            sum([&z[..]].into_iter(), None),
+            sum([&one[..]].into_iter(), None)
+        );
     }
 
     #[test]
