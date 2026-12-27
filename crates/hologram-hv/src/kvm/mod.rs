@@ -30,7 +30,7 @@ use vmm_sys_util::eventfd::EventFd;
 use zerocopy::{AsBytes, FromBytes};
 
 use crate::agent_proto;
-pub use crate::base::{import, load_base, workspace_of};
+pub use crate::base::{import, import_own, load_base, workspace_of};
 use crate::base::{open_disk, places, read_record};
 use crate::boot;
 use crate::disk::{KappaDisk, Refusal};
@@ -456,7 +456,7 @@ impl KvmMachine {
         let msrs = vcpu::msr_list(&kvm, &fds[0]).map_err(MachineError::Host)?;
 
         let m = Self {
-            life: Lifecycle::default(),
+            life: Lifecycle::new(cfg.helper),
             cfg,
             kvm,
             vm,
@@ -536,20 +536,24 @@ impl KvmMachine {
         Ok(())
     }
 
-    fn wait_agent(&mut self, t0: Instant, limit: Duration) -> Result<(), MachineError> {
+    /// Wait until the start is over, as `hvStarted` says: our helper answered, or, without one, the processors run.
+    fn wait_started(&mut self, t0: Instant, limit: Duration) -> Result<(), MachineError> {
         while t0.elapsed() < limit {
             if self.bus.stop.load(Ordering::SeqCst) {
                 return Err(self
                     .refused()
-                    .map_or_else(|| MachineError::Host(self.why()), MachineError::Disk));
+                    .map_or_else(|| MachineError::Host(self.why()), MachineError::Stopped));
             }
-            if let Some(mut s) = self.vsock.connect(agent_proto::PORT) {
-                if agent_proto::call(&mut s, "", "", Duration::from_millis(500)).is_some() {
-                    self.agent = Some(s);
-                    self.ready_after = t0.elapsed();
-                    self.life.on(Event::Ready);
-                    return Ok(());
-                }
+            if self.cfg.helper {
+                self.agent = self.vsock.connect(agent_proto::PORT).and_then(|mut s| {
+                    agent_proto::call(&mut s, "", "", Duration::from_millis(500)).map(|_| s)
+                });
+            }
+            let event = crate::policy::started(self.cfg.helper, self.agent.is_some(), true);
+            if event != Event::Nothing {
+                self.ready_after = t0.elapsed();
+                self.life.on(event);
+                return Ok(());
             }
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -583,6 +587,10 @@ impl KvmMachine {
     /// [`MachineError`].
     pub fn boot(cfg: Config, base: &Base) -> Result<Self, MachineError> {
         let t0 = Instant::now();
+        let cfg = Config {
+            helper: base.helper(),
+            ..cfg
+        };
         mem::tune_allocator();
         let store = PackStore::shared(&cfg.store).map_err(store_err("open store"))?;
         // The store reads by its index, unverified: the kernel and the start files are compared
@@ -618,7 +626,7 @@ impl KvmMachine {
         }
         ram.write(initrd_at, &initrd)
             .map_err(|_| MachineError::Boot("initrd".into()))?;
-        let writes = boot::start_info(mem, initrd_at, initrd.len() as u64, layout::CMDLINE)
+        let writes = boot::start_info(mem, initrd_at, initrd.len() as u64, base.line())
             .into_iter()
             .chain(boot::acpi_tables(cfg.vcpus))
             .chain(std::iter::once((
@@ -640,6 +648,7 @@ impl KvmMachine {
             &Vec::new(),
             None,
             None,
+            hologram_hv_policy::hv_block_new::run(base.form()),
         )?;
         // Everything else this machine reads, it reads by offset: the index can go.
         store.forget_index();
@@ -664,7 +673,7 @@ impl KvmMachine {
         m.life.on(Event::Wake);
         m.start(fds, msrs)?;
         mem::trim();
-        m.wait_agent(t0, Duration::from_secs(60))?;
+        m.wait_started(t0, Duration::from_secs(60))?;
         Ok(m)
     }
 
@@ -689,6 +698,7 @@ impl KvmMachine {
             )));
         }
         let (known, hot) = located.unzip();
+        crate::base::same_helper(&cfg, &man)?;
         let offsets = places(&store, &man, known)?;
         let hot = hot.unwrap_or_default();
         rss_trace("manifest decoded");
@@ -758,6 +768,7 @@ impl KvmMachine {
             &man.disk_blocks,
             Some(disk_off),
             Some(snapshot),
+            man.block,
         )?;
         store.forget_index();
         rss_trace("disk opened");
@@ -802,7 +813,7 @@ impl KvmMachine {
         drop(man);
         mem::trim();
         rss_trace("started");
-        m.wait_agent(t0, Duration::from_secs(30))?;
+        m.wait_started(t0, Duration::from_secs(30))?;
         rss_trace("ready");
         // What the guest needed to get here: the next wake brings it in ahead of the guest.
         m.hot = m
@@ -1425,14 +1436,16 @@ impl KvmMachine {
             );
         }
 
-        let (base, tree, disk_bytes) = {
+        let (base, tree, disk_bytes, block) = {
             let d = self
                 .disk
                 .lock()
                 .map_err(|_| MachineError::Host("disk".into()))?;
-            (d.base_kappa, d.tree_kappa, d.len())
+            (d.base_kappa, d.tree_kappa, d.len(), u64::from(d.block()))
         };
         let man = Manifest {
+            helper: self.cfg.helper,
+            block,
             mem_bytes: ram.len(),
             vcpus: self.cfg.vcpus,
             backend: BACKEND.to_vec(),

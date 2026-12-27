@@ -46,6 +46,15 @@ definition{
 }
 
 definition{
+  name: hvBlockNew,
+  parameters: [form : Nat],
+  result: Nat,
+  body: (if (form =? 1) then (blockPiece) else (if (form =? 2) then (blockSmall) else (blockRefused))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
   name: blockSlept,
   parameters: [slept : Nat],
   result: Nat,

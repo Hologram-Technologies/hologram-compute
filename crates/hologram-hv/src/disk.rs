@@ -250,8 +250,8 @@ fn image_fits(image: Option<[u8; 32]>, base: &KappaLabel71) -> Result<(), DiskEr
 
 /// Whether a sleep that names the disk blocks `named` may be woken over the machine's disk, whose mark is the file
 /// `mark` (its list beside it): the sleep's names and the list's are compared, and `hvDiskFits` answers. Where a piece
-/// sits in the pack is no part of it. `other_image`: the sleep is over another disk image than the machine's. The
-/// caller holds the folder's lock.
+/// sits in the pack is no part of it. `other_image`: the sleep is over another disk image than the machine's.
+/// `slept_block`: the block size Linux was told when it slept. The caller holds the folder's lock.
 ///
 /// # Errors
 ///
@@ -263,6 +263,7 @@ pub(crate) fn wake_check(
     mark: &Path,
     named: &Names,
     other_image: bool,
+    slept_block: u64,
 ) -> Result<(), DiskError> {
     let (folder, kept, list) = match read_mark(mark) {
         Ok(Some((kept, list))) => (0, kept, list),
@@ -270,8 +271,7 @@ pub(crate) fn wake_check(
         Err(DiskError::Refused(Refusal::Mark)) => (3, Kept::default(), Vec::new()),
         Err(e) => return Err(e),
     };
-    // A sleep's record names no block size yet, which the rule takes as the first form's.
-    if folder == 0 && !hologram_hv_policy::hv_block_wake::run(kept.block, 0) {
+    if folder == 0 && !hologram_hv_policy::hv_block_wake::run(kept.block, slept_block) {
         return Err(DiskError::Refused(Refusal::Block));
     }
     // The sleep's own copy of the mark counts only where the folder holds neither mark nor list. A sleep with no
@@ -664,7 +664,7 @@ impl KappaDisk {
 
     /// The disk at its last save: the blocks its mark (the file `mark`) names, over the base,
     /// under the empty `overlay`; a disk never saved opens at the blocks of `last_sleep`, its last
-    /// sleep, when given, else at the base.
+    /// sleep, when given, else at the base. `new_block` is the block size of a disk whose mark names none.
     ///
     /// # Errors
     ///
@@ -679,6 +679,7 @@ impl KappaDisk {
         store: Arc<PackStore>,
         mark: &Path,
         last_sleep: Option<&KappaLabel71>,
+        new_block: u64,
     ) -> Result<Self, DiskError> {
         let (kept, named) = match (read_mark(mark)?, last_sleep) {
             (Some((kept, list)), _) => (Some(kept), list),
@@ -697,6 +698,7 @@ impl KappaDisk {
             Some(mark.to_path_buf()),
         )?;
         disk.slept = last_sleep.is_some();
+        disk.set_block(new_block);
         match kept {
             Some(kept) => disk.kept = kept,
             // A new disk has its mark, with an empty list, before Linux first runs.
@@ -725,6 +727,11 @@ impl KappaDisk {
     /// This start passes over the machine's sleep, so the next save's mark names the disk image (`hvMarkForm`).
     pub(crate) fn start_without(&mut self) {
         self.without = true;
+    }
+
+    /// The block size of a disk with no mark to name it.
+    pub(crate) fn set_block(&mut self, block: u64) {
+        self.kept.block = block;
     }
 
     /// The block size told to Linux.
@@ -761,6 +768,9 @@ impl KappaDisk {
         let list = list_bytes(&self.named);
         let (kept, bytes) = self.next_mark(kappa::digest(&list))?;
         write_synced(&dir.join(MARK_TMP), &bytes)?;
+        // The folder's entry for the mark is made to last before the list exists: a power cut between the two may never
+        // leave a list alone, which reads as a disk whose mark was lost.
+        sync_dir(dir)?;
         write_synced(&dir.join(LIST), &list)?;
         fs::rename(dir.join(MARK_TMP), mark)?;
         sync_dir(dir)?;
@@ -1290,6 +1300,7 @@ mod tests {
             p.store.clone(),
             &p.dir.join("mark"),
             last_sleep,
+            4096,
         )
     }
 
@@ -1868,6 +1879,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // The disk of a system that starts from its own files says 512: its first mark records it, every open after that
+    // reads it from there, and a sleep made with another size is refused.
+    #[test]
+    fn a_small_block_size_is_recorded_and_kept() {
+        let dir = folder("small-blocks");
+        let p = place(&dir);
+        let mark = dir.join("mark");
+        let open = |new_block| {
+            KappaDisk::reopen(
+                File::open(dir.join("img")).unwrap(),
+                p.kappa,
+                p.tree.clone(),
+                p.kappa,
+                empty_file(&dir.join("ov-small")),
+                p.store.clone(),
+                &mark,
+                None,
+                new_block,
+            )
+            .unwrap()
+        };
+        let mut d = open(512);
+        assert_eq!(d.block(), 512);
+        assert_eq!(std::fs::read(&mark).unwrap()[72..80], 512u64.to_le_bytes());
+        write_block(&mut d, 4, 7);
+        d.flush().unwrap();
+        let named = d.sleep_names().unwrap().0;
+        drop(d);
+        // The mark's word stands, whatever a new disk would get.
+        let d = open(4096);
+        assert_eq!(d.block(), 512);
+        drop(d);
+        let slept = p.store.put("blake3", b"a sleep").unwrap();
+        assert!(wake_check(&p.store, &slept, &mark, &named, false, 512).is_ok());
+        for other in [0, 4096] {
+            let e = wake_check(&p.store, &slept, &mark, &named, false, other);
+            assert!(matches!(e, Err(DiskError::Refused(Refusal::Block))));
+        }
+        drop(p);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // A disk never saved, opened again before anything was written, is that same new disk; and a stop while its first
     // mark was being written leaves a new disk, never a refusal.
     #[test]
@@ -1952,7 +2005,7 @@ mod tests {
             assert_eq!(crate::machine::MachineError::from(e).code(), name, "{what}");
             assert_eq!(saved_files(&dir), before, "{what}: a file was changed");
             if name != "sleep.image" {
-                let e = wake_check(&p.store, &slept, &mark, &named, false).expect_err(what);
+                let e = wake_check(&p.store, &slept, &mark, &named, false, 4096).expect_err(what);
                 assert_eq!(crate::machine::MachineError::from(e).code(), name, "{what}");
             }
         }
@@ -1960,7 +2013,7 @@ mod tests {
         std::fs::write(&mark, mark_bytes_2(&list, &image, 512)).unwrap();
         assert_eq!(reopened(&p, None).unwrap().block(), 512);
         assert!(matches!(
-            wake_check(&p.store, &slept, &mark, &named, false),
+            wake_check(&p.store, &slept, &mark, &named, false, 4096),
             Err(DiskError::Refused(Refusal::Block))
         ));
         drop(p);
@@ -2047,7 +2100,7 @@ mod tests {
         };
         saved(&older);
         assert!(
-            wake_check(&p.store, &k, &mark, &older, false).is_ok(),
+            wake_check(&p.store, &k, &mark, &older, false, 4096).is_ok(),
             "the sleep of the last save wakes"
         );
         for now in [
@@ -2058,7 +2111,7 @@ mod tests {
             &vec![],
         ] {
             saved(now);
-            let e = wake_check(&p.store, &k, &mark, &older, false);
+            let e = wake_check(&p.store, &k, &mark, &older, false, 4096);
             assert!(
                 matches!(e, Err(DiskError::Refused(Refusal::Wake))),
                 "{now:?}: {e:?}"
@@ -2215,6 +2268,8 @@ mod tests {
             write_block(&mut d, 7, 6);
             let (names, offsets, _) = d.sleep_names().unwrap();
             let man = kappa::Manifest {
+                helper: true,
+                block: 4096,
                 mem_bytes: 0,
                 vcpus: 1,
                 backend: b"test".to_vec(),
@@ -2269,6 +2324,8 @@ mod tests {
             let (names, offsets, _) = d.sleep_names().unwrap();
             let other = address_bytes(b"another image");
             let man = kappa::Manifest {
+                helper: true,
+                block: 4096,
                 mem_bytes: 0,
                 vcpus: 1,
                 backend: b"test".to_vec(),
@@ -2429,11 +2486,12 @@ mod tests {
         let mark = dir.join("mark");
         let names: Names = vec![(3, [1; 32])];
         let none: Names = Vec::new();
-        let refused = |k: &KappaLabel71, n: &Names| match wake_check(&p.store, k, &mark, n, false) {
-            Ok(()) => "",
-            Err(DiskError::Refused(r)) => refusal_name(r as u8),
-            Err(e) => panic!("{e:?}"),
-        };
+        let refused =
+            |k: &KappaLabel71, n: &Names| match wake_check(&p.store, k, &mark, n, false, 4096) {
+                Ok(()) => "",
+                Err(DiskError::Refused(r)) => refusal_name(r as u8),
+                Err(e) => panic!("{e:?}"),
+            };
         let sleep = |label: &[u8]| {
             let k = p.store.put("blake3", label).unwrap();
             p.store.write_locator(&k, &[], &[]).unwrap();
@@ -2454,7 +2512,7 @@ mod tests {
         // Never saved in this folder: woken whatever the sleep names, as after a sleep with no save.
         assert_eq!(refused(&unmarked, &names), "");
         assert!(matches!(
-            wake_check(&p.store, &unmarked, &mark, &names, true),
+            wake_check(&p.store, &unmarked, &mark, &names, true, 4096),
             Err(DiskError::OtherImage)
         ));
         assert_eq!(refused(&marked, &none), "disk.mark");
@@ -2485,7 +2543,7 @@ mod tests {
         assert_eq!(refused(&marked, &names), "disk.mark");
         std::fs::create_dir(dir.join(LIST)).unwrap();
         assert!(matches!(
-            wake_check(&p.store, &marked, &mark, &names, false),
+            wake_check(&p.store, &marked, &mark, &names, false, 4096),
             Err(DiskError::Io(_))
         ));
         drop(p);

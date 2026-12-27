@@ -2,7 +2,10 @@
 //!
 //! ```text
 //! hv import --store DIR --vmlinuz F --agent F --modules DIR --disk F
+//! hv import --store DIR --vmlinuz F --initrd F --line TEXT --disk F
 //! hv bench  --store DIR --base K [--mem MiB] [--cpus N] [--echo]
+//! hv own    --store DIR --base K --disk F --disk-dir DIR [--mem MiB] [--cpus N] [--echo]
+//!           [--lost K]
 //! hv wake   --store DIR --snapshot K --disk F [--echo]
 //! hv run    --store DIR --snapshot K --disk F --cmd CMD [--sleep]
 //! hv screen --store DIR (--base K | --snapshot K --disk F) --screen WxH [--setup CMD]
@@ -19,6 +22,11 @@
 //! `bench` boots cold, logs in on the console as the QEMU baseline does, runs the baseline's
 //! workload through the agent, and sleeps; `wake` wakes the snapshot, runs the workload again
 //! and sleeps again. Each prints `key value` lines.
+//!
+//! `own` starts a system from its own files, with a new disk folder of its own: it answers Debian's first questions on
+//! the console, logs in, writes a file, sleeps, wakes, and checks that the file and the shell's own words are there.
+//! With `--lost K` it goes on in that folder, where the last sleep K was damaged before: it is refused as lost, the
+//! system starts without it, writes, turns itself off, and opens from its disk again, also as after an app's restart.
 //!
 //! `run` wakes the snapshot, runs one command through the agent, prints what it wrote and exits
 //! with its code. The machine is then powered off and nothing is kept; with `--sleep` it sleeps
@@ -58,10 +66,10 @@ fn main() {
     use std::time::{Duration, Instant};
 
     #[cfg(not(windows))]
-    use hologram_hv::kvm::{import, load_base, KvmMachine as Vm};
+    use hologram_hv::kvm::{import, import_own, load_base, KvmMachine as Vm};
     use hologram_hv::machine::Engine as _;
     #[cfg(windows)]
-    use hologram_hv::whp::{import, load_base, WhpMachine as Vm};
+    use hologram_hv::whp::{import, import_own, load_base, WhpMachine as Vm};
     use hologram_hv::Config;
     use hologram_space::KappaLabel71;
 
@@ -82,6 +90,8 @@ fn main() {
         disk_dir: None,
         last_sleep: None,
         image: None,
+        helper: !a.contains_key("no-helper"),
+        passed_over: false,
         allow: a
             .get("allow")
             .map(|v| v.split(',').map(str::to_string).collect())
@@ -130,14 +140,20 @@ fn main() {
     };
     match cmd.as_str() {
         "import" => {
-            let (k, base) = import(
-                &PathBuf::from(get("store")),
-                &PathBuf::from(get("vmlinuz")),
-                &PathBuf::from(get("agent")),
-                &PathBuf::from(get("modules")),
-                &PathBuf::from(get("disk")),
-            )
-            .unwrap_or_else(|e| fail(e));
+            let path = |k: &str| PathBuf::from(get(k));
+            let (store, vmlinuz, disk) = (path("store"), path("vmlinuz"), path("disk"));
+            // A system's own first files, or ours: parts of both ways together are refused.
+            let own = a.contains_key("initrd") || a.contains_key("line");
+            if own && (a.contains_key("agent") || a.contains_key("modules")) {
+                eprintln!("hv: give --initrd and --line, or --agent and --modules, not both");
+                std::process::exit(2)
+            }
+            let imported = if own {
+                import_own(&store, &vmlinuz, &path("initrd"), &get("line"), &disk)
+            } else {
+                import(&store, &vmlinuz, &path("agent"), &path("modules"), &disk)
+            };
+            let (k, base) = imported.unwrap_or_else(|e| fail(e));
             println!(
                 "base {}\nkernel {}\ninitrd {}\ndisk {}",
                 k.as_str(),
@@ -198,6 +214,146 @@ fn main() {
             let (snap, s) = m.sleep_now().unwrap_or_else(|e| fail(e));
             println!("sleep_s {:.3}", t.elapsed().as_secs_f64());
             println!("snapshot {}\npages_named {}\npages_hashed {}\nblocks_hashed {}\nsleep_bytes_written {}\nmanifest_bytes {}", snap.as_str(), s.pages_named, s.pages_hashed, s.blocks_hashed, s.bytes_written, s.manifest_bytes);
+        }
+        "own" => {
+            type NativeMachine = hologram_hv::native::NativeMachine<Vm>;
+            use hologram_hv::policy::State;
+            use hologram_hv::{Machine, Window};
+            let mut cfg = cfg();
+            let mut base = load_base(&cfg.store, &label(get("base"))).unwrap_or_else(|e| fail(e));
+            // The record of such a system doesn't say where its disk is on this computer.
+            base.disk_path = PathBuf::from(get("disk"));
+            cfg.disk_dir = Some(PathBuf::from(get("disk-dir")));
+            cfg.image = Some(base.disk);
+            let mut m = NativeMachine::new(cfg.clone(), base.clone());
+            let check = |what: &str, ok: bool| {
+                println!("\n{what} {}", if ok { "ok" } else { "FAILED" });
+                if !ok {
+                    std::process::exit(1);
+                }
+            };
+            // Wait for `text` on the console, then type.
+            let say = |m: &NativeMachine, text: &str, limit: u64, typed: &str| {
+                let vm = m.running().expect("a running machine");
+                let seen = vm.wait_console(text.as_bytes(), Duration::from_secs(limit));
+                check(&format!("console_says {text:?}"), seen);
+                std::thread::sleep(Duration::from_millis(300));
+                vm.clear_console();
+                vm.type_bytes(typed.as_bytes());
+            };
+            // As a person: log in, ask for the files, do one thing more.
+            let log_in = |m: &NativeMachine, files: &str, then: &str| {
+                say(m, "login: ", 120, "root\n");
+                say(m, "Password: ", 20, "trial\n");
+                say(
+                    m,
+                    "# ",
+                    30,
+                    "cat /root/kept /root/after; echo end-$((40+2))\n",
+                );
+                let vm = m.running().expect("a running machine");
+                check(
+                    "files_listed",
+                    vm.wait_console(b"end-42", Duration::from_secs(30)),
+                );
+                let seen = String::from_utf8_lossy(&vm.console_tail()).replace('\r', "");
+                check(&format!("files {files:?}"), seen.contains(files));
+                say(m, "# ", 30, then);
+            };
+            // Linux turns itself off; nothing sleeps.
+            let wait_off = |m: &NativeMachine| {
+                let t = Instant::now();
+                let off = |m: &NativeMachine| m.running().and_then(|vm| vm.halted());
+                while off(m).is_none() && t.elapsed() < Duration::from_secs(120) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                check("turned_itself_off", off(m).as_deref() == Some("poweroff"));
+                check("asleep_after_off", m.state() == State::Asleep);
+            };
+            if let Some(k) = a.get("lost") {
+                let lost = label(k.clone());
+                let mut m = NativeMachine::from_snapshot(cfg.clone(), base.clone(), lost);
+                let refused = m.wake(Window::Own, None);
+                check(
+                    "refused_as_lost",
+                    matches!(&refused, Err(e) if e.code() == "sleep.lost"),
+                );
+                let woke = m
+                    .start_without_sleep(Window::Own)
+                    .unwrap_or_else(|e| fail(e));
+                check(
+                    "started_without_it",
+                    !woke.restored && m.state() == State::Running,
+                );
+                let after = "echo after-$((40+2)) > /root/after; sync; poweroff\n";
+                log_in(&m, "file-42\n", after);
+                wait_off(&m);
+                check("disk_is_the_way_in", m.passed_over());
+                // Twice: the first opening may not make the engine forget it.
+                for n in 1..=2 {
+                    let woke = m.wake(Window::Own, None).unwrap_or_else(|e| fail(e));
+                    check(&format!("opened_from_disk_{n}"), !woke.restored);
+                    log_in(&m, "file-42\nafter-42\n", "poweroff\n");
+                    wait_off(&m);
+                    check("still_the_way_in", m.passed_over());
+                }
+                drop(m);
+                // As after an app's restart: only what the app kept beside the lost sleep's name.
+                let kept = Config {
+                    passed_over: true,
+                    ..cfg
+                };
+                let mut m = NativeMachine::from_snapshot(kept, base, lost);
+                let woke = m.wake(Window::Own, None).unwrap_or_else(|e| fail(e));
+                check("opened_after_restart", !woke.restored);
+                log_in(&m, "file-42\nafter-42\n", "\n");
+                let slept = m.sleep(Window::Own).unwrap_or_else(|e| fail(e));
+                println!("snapshot {}", slept.label.as_str());
+                check("a_new_sleep_ends_it", !m.passed_over());
+                let woke = m.wake(Window::Own, None).unwrap_or_else(|e| fail(e));
+                check("woken_from_the_new_sleep", woke.restored);
+                m.sleep(Window::Own).unwrap_or_else(|e| fail(e));
+                return;
+            }
+            let t0 = Instant::now();
+            let woke = m.wake(Window::Own, None).unwrap_or_else(|e| fail(e));
+            check("started_cold", !woke.restored);
+            check("runs_without_a_helper", m.state() == State::Running);
+            say(&m, "Press any key", 120, "\n");
+            say(&m, "timezone name", 30, "\n");
+            say(&m, "new root password", 30, "trial\n");
+            say(&m, "password again", 30, "trial\n");
+            say(&m, "login: ", 60, "root\n");
+            println!("login_prompt_s {:.3}", t0.elapsed().as_secs_f64());
+            say(&m, "Password: ", 20, "trial\n");
+            // The sum is made by the shell: the typed line alone never shows it.
+            say(
+                &m,
+                "# ",
+                30,
+                "KEPT=$((40+2)); echo file-$KEPT > /root/kept; sync; echo wrote-$KEPT\n",
+            );
+            say(&m, "wrote-42", 30, "\n");
+            let run = m.run(Window::Own, "true", "", Duration::from_secs(5));
+            check(
+                "a_command_is_refused_by_name",
+                matches!(&run, Err(e) if e.code() == "machine.helper"),
+            );
+            let slept = m.sleep(Window::Own).unwrap_or_else(|e| fail(e));
+            check("asleep", m.state() == State::Asleep);
+            println!("sleep_ms {}\nsnapshot {}", slept.ms, slept.label.as_str());
+            let woke = m.wake(Window::Own, None).unwrap_or_else(|e| fail(e));
+            check("woken", woke.restored && m.state() == State::Running);
+            println!("wake_ms {}", woke.ms);
+            m.running()
+                .expect("a running machine")
+                .type_bytes(b"echo same-shell-$KEPT; cat /root/kept; uname -r\n");
+            say(&m, "same-shell-42", 30, "sha256sum /root/kept\n");
+            say(&m, "/root/kept", 30, "cat /root/kept\n");
+            say(&m, "file-42", 30, "\n");
+            let slept = m.sleep(Window::Own).unwrap_or_else(|e| fail(e));
+            println!("snapshot {}", slept.label.as_str());
+            check("slept_again", m.state() == State::Asleep);
         }
         "api" => {
             // The plugin's commands through the handle, each answer checked.
@@ -380,7 +536,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: hv import|bench|wake|run|screen (see the source's header)");
+            eprintln!("usage: hv import|bench|own|wake|run|screen (see the source's header)");
             std::process::exit(2);
         }
     }

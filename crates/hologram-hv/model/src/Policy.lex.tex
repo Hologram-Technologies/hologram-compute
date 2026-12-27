@@ -25,6 +25,10 @@ definition{name: stateAwake, parameters: [], result: Nat, body: 2, executable: t
 
 definition{name: stateSleeping, parameters: [], result: Nat, body: 3, executable: true}
 
+definition{name: stateRunning, parameters: [], result: Nat, body: 4, executable: true}
+
+definition{name: stateSleepingAlone, parameters: [], result: Nat, body: 5, executable: true}
+
 definition{name: callWake, parameters: [], result: Nat, body: 0, executable: true}
 
 definition{name: callSleep, parameters: [], result: Nat, body: 1, executable: true}
@@ -57,6 +61,8 @@ definition{name: answerNoGrant, parameters: [], result: Nat, body: 3, executable
 
 definition{name: answerWakeFirst, parameters: [], result: Nat, body: 4, executable: true}
 
+definition{name: answerNoHelper, parameters: [], result: Nat, body: 5, executable: true}
+
 definition{name: windowOwn, parameters: [], result: Nat, body: 0, executable: true}
 
 definition{
@@ -69,10 +75,18 @@ definition{
 }
 
 definition{
+  name: withoutHelper,
+  parameters: [state : Nat, helper : Nat],
+  result: Bool,
+  body: ((state =? (stateRunning)) || ((state =? (stateSleepingAlone)) || (not (helper =? 1)))),
+  executable: true
+}
+
+definition{
   name: hvCall,
-  parameters: [window : Nat, state : Nat, call : Nat],
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
   result: Nat,
-  body: (if (10 <? call) then (answerUnknownCall) else (if (not (window =? (windowOwn))) then (answerNoGrant) else (if (call =? (callConsole)) then (answerAllow) else (if ((3 <? state) || ((state =? (stateWaking)) || (state =? (stateSleeping)))) then (answerBusy) else (if ((call =? (callRun)) || ((call =? (callType)) || (6 <? call))) then (if (state =? (stateAwake)) then (answerAllow) else (answerWakeFirst)) else (answerAllow)))))),
+  body: (if (10 <? call) then (answerUnknownCall) else (if (not (window =? (windowOwn))) then (answerNoGrant) else (if (((call =? (callRun)) || (call =? (callFiles))) && (withoutHelper state helper)) then (answerNoHelper) else (if (call =? (callConsole)) then (answerAllow) else (if ((4 <? state) || ((state =? (stateWaking)) || (state =? (stateSleeping)))) then (answerBusy) else (if ((call =? (callRun)) || ((call =? (callType)) || (6 <? call))) then (if ((state =? (stateAwake)) || (state =? (stateRunning))) then (answerAllow) else (answerWakeFirst)) else (answerAllow))))))),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }
@@ -89,11 +103,15 @@ definition{name: eventFailed, parameters: [], result: Nat, body: 4, executable: 
 
 definition{name: eventHalted, parameters: [], result: Nat, body: 5, executable: true}
 
+definition{name: eventRunning, parameters: [], result: Nat, body: 6, executable: true}
+
+definition{name: eventNone, parameters: [], result: Nat, body: 7, executable: true}
+
 definition{
   name: hvNext,
   parameters: [state : Nat, event : Nat],
   result: Nat,
-  body: (if (3 <? state) then (stateAsleep) else (if ((state =? (stateAsleep)) && (event =? (eventWake))) then (stateWaking) else (if ((state =? (stateWaking)) && (event =? (eventReady))) then (stateAwake) else (if ((state =? (stateWaking)) && (event =? (eventFailed))) then (stateAsleep) else (if ((state =? (stateAwake)) && (event =? (eventSleep))) then (stateSleeping) else (if ((state =? (stateAwake)) && (event =? (eventHalted))) then (stateAsleep) else (if ((state =? (stateSleeping)) && (event =? (eventSlept))) then (stateAsleep) else (if ((state =? (stateSleeping)) && (event =? (eventFailed))) then (stateAwake) else state)))))))),
+  body: (if (5 <? state) then (stateAsleep) else (if ((state =? (stateAsleep)) && (event =? (eventWake))) then (stateWaking) else (if ((state =? (stateWaking)) && (event =? (eventReady))) then (stateAwake) else (if ((state =? (stateWaking)) && (event =? (eventRunning))) then (stateRunning) else (if ((state =? (stateWaking)) && (event =? (eventFailed))) then (stateAsleep) else (if ((state =? (stateAwake)) && (event =? (eventSleep))) then (stateSleeping) else (if ((state =? (stateRunning)) && (event =? (eventSleep))) then (stateSleepingAlone) else (if (((state =? (stateAwake)) || (state =? (stateRunning))) && (event =? (eventHalted))) then (stateAsleep) else (if (((state =? (stateSleeping)) || (state =? (stateSleepingAlone))) && (event =? (eventSlept))) then (stateAsleep) else (if ((state =? (stateSleeping)) && (event =? (eventFailed))) then (stateAwake) else (if ((state =? (stateSleepingAlone)) && (event =? (eventFailed))) then (stateRunning) else state))))))))))),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }

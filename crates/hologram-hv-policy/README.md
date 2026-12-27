@@ -1,6 +1,6 @@
 # hologram-hv-policy
 
-The decisions of Hologram's native machine (`hologram-hv`), as LexLean projected them. The model is `Policy`, `Fits`, `Mark`, `Sync`, `Without`, `Wake`, `Closing` and `Keeping` (`.lex.tex`) in `crates/hologram-hv/model/src` in hologram-compute, and the theorems of each are in the file of the same name with `Proofs` after it; Lean's kernel checks them. `lexlean production build` 0.4.6 projected thirty-six roots into certified Rust packages.
+The decisions of Hologram's native machine (`hologram-hv`), as LexLean projected them. The model is `Policy`, `Fits`, `Mark`, `Start`, `Sync`, `Without`, `Wake`, `Closing` and `Keeping` (`.lex.tex`) in `crates/hologram-hv/model/src` in hologram-compute, and the theorems of each are in the file of the same name with `Proofs` after it; Lean's kernel checks them. `lexlean production build` 0.4.6 projected thirty-six roots into certified Rust packages.
 
 Each package's `src/lib.rs` is carried here unedited, as one module per root (`src/gen/<root>.rs`), next to its provenance record (`provenance/<root>.json`). A test holds every module to the BLAKE3 digest its provenance records, so a changed byte fails the build's tests.
 
@@ -29,6 +29,12 @@ Each package's `src/lib.rs` is carried here unedited, as one module per root (`s
 | `hv_mark_form` | the form a disk's next mark is written in | rust-core |
 | `hv_block` | the block size told to Linux, or 0 for a size no disk of ours has | rust-core |
 | `hv_block_wake` | whether a sleep fits the disk's block size | rust-core |
+| `hv_block_new` | the block size of a new machine's disk | rust-core |
+| `hv_form`, `hv_start` | the form of a machine's record, and how a machine with that record starts | rust-core |
+| `hv_byte`, `hv_line` | whether a system's own command line is allowed | rust-core |
+| `hv_started` | whether a start is over: our helper answered, or, without one, the processors run | rust-core |
+| `hv_sleep_form`, `hv_sleep_helper` | the form of a sleep's record, and whether a sleep was made as this machine runs, with our helper or without | rust-core |
+| `hv_way_in` | whether the disk is the way in after a start without the last sleep | rust-core |
 | `hv_read_code` | the refusal a failed read becomes | rust-core |
 | `hv_image` | whether a disk is over this machine's image, over another, or not known | rust-core |
 | `hv_start_without` | whether Linux may start without its last sleep | rust-core |
@@ -60,9 +66,23 @@ The second form is 112 bytes:
 
 The first form, `HVMARK01`, is 72 bytes: the list's digest and the check. A disk that has it keeps it, until Linux is started without its last sleep. An engine from before the second form refuses a disk that has the second form, and changes nothing.
 
+## The records of a system that starts from its own files
+
+A machine with our helper inside keeps the records it has always had. A system that starts from its own files has a second form of both.
+
+Its machine record is text, one item a line, in this order and in no other spelling: `hologram-hv base 2`, `kernel`, `initrd`, `disk`, `disk_tree` with their names, `start direct`, and `line` with the system's own command line. It doesn't say where the disk is on this computer, so the same system has the same name everywhere.
+
+Its sleep's record says version 2, then whether our helper was inside (4 bytes) and the block size told to Linux (8 bytes), both little endian; the rest is as in version 1.
+
+An engine from before these forms refuses both.
+
+## When a start is over
+
+Proved: which event a start gives (`hv_started`), for every input, and where each of those events moves a starting machine (`hv_next`). That a starting machine is therefore awake exactly when its helper answered, and running exactly when it has no helper and its processors run, follows from the two by reading. It is not a theorem of its own.
+
 ## Decided by hand
 
-Four choices about starts and sleeps are made in `hologram-hv`'s own code, not by a rule. Each is tested; none is proved. They are to become rules.
+Five choices about starts and sleeps are made in `hologram-hv`'s own code, not by a rule. Each is tested; none is proved. They are to become rules.
 
 | Choice | Where | Test |
 |---|---|---|
@@ -70,3 +90,4 @@ Four choices about starts and sleeps are made in `hologram-hv`'s own code, not b
 | When a missing page stopped Linux, somebody is told before a wake tries the same sleep again | `native.rs`, `wake` and `wake_first` | `a_page_gone_while_linux_runs_is_told_once_and_never_tried_in_a_loop` |
 | Bytes that are not their name's are read a second time before the piece counts as gone | `pack.rs`, `read_named` | `what_a_sleep_lacks_is_refused_by_its_own_name` |
 | A lost sleep is refused as `disk.missing` when the disk was never saved in its own folder, since that sleep held its only saved blocks | `disk.rs`, `sleep_map` | `a_folder_without_a_mark_opens_at_the_named_last_sleep` |
+| "Saved since" is measured from the disk's mark before the first start without the sleep, and stands until a new sleep; `hv_way_in` then decides | `native.rs`, `start_from_disk` | `a_disk_saved_after_a_start_without_the_sleep_is_the_way_in` |
