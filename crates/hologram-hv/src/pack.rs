@@ -59,6 +59,17 @@ fn read_at(f: &File, mut buf: &mut [u8], mut at: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// What a read of a named piece found, in the words `hvReadCode` takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Found {
+    /// Its bytes, and they are its name's.
+    Whole = 0,
+    /// Not held any more, or not what its name says.
+    Gone = 1,
+    /// The computer could not read it now; it may be there.
+    NotNow = 2,
+}
+
 /// The pack store (see the module).
 pub struct PackStore {
     dir: PathBuf,
@@ -723,9 +734,32 @@ impl PackStore {
     ///
     /// The filesystem's.
     pub fn read_into(&self, off: u64, buf: &mut [u8]) -> Result<(), StoreError> {
-        read_at(&self.pack, buf, off).map_err(|e| io_err(&e))?;
+        read_at(&self.pack, buf, off).map_err(|e| match e.kind() {
+            // The pack ends before the piece does: it is gone, whatever a later read would say.
+            io::ErrorKind::UnexpectedEof => StoreError::OutOfRange,
+            _ => io_err(&e),
+        })?;
         self.read.fetch_add(buf.len() as u64, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Fill `buf` with the piece named `digest`, which sits at pack offset `off`, and say what was found. Bytes that
+    /// are not their name's are read once more before the piece counts as gone.
+    pub(crate) fn read_named(&self, off: u64, buf: &mut [u8], digest: &[u8; 32]) -> Found {
+        for _ in 0..2 {
+            match self.read_into(off, buf) {
+                Ok(()) if blake3::hash(buf).as_bytes() == digest => return Found::Whole,
+                Ok(()) => {}
+                Err(StoreError::OutOfRange) => return Found::Gone,
+                Err(_) => return Found::NotNow,
+            }
+        }
+        Found::Gone
+    }
+
+    /// The pack file's length now, with what another program added since this store opened.
+    pub(crate) fn length(&self) -> io::Result<u64> {
+        Ok(self.pack.metadata()?.len())
     }
 
     /// The bytes named by `digest`, unverified (the caller checks them against the name).

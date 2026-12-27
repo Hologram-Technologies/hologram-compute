@@ -10,9 +10,10 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
+use crate::disk::Piece;
 use crate::kappa;
 use crate::layout::PAGE;
-use crate::pack::PackStore;
+use crate::pack::{Found, PackStore};
 use crate::policy;
 use crate::virtio::{GuestMem, OutOfRange};
 
@@ -262,6 +263,8 @@ pub struct PagerStats {
     pub zeroed: AtomicU64,
     /// A page that could not be had or was not what its name says (index + 1; 0 = none).
     pub failed: AtomicU64,
+    /// `hvReadCode`'s answer for that page, the number of `sleep.part` or `sleep.read` (0 = none).
+    pub refused: AtomicU64,
 }
 
 /// Fills RAM on first touch from named pages (see the module).
@@ -480,9 +483,9 @@ impl Pager {
                                     i += 1;
                                     continue;
                                 }
-                                let read = store.read_into(off, &mut page[..]).is_ok();
-                                let matches = read && kappa::digest(&page[..]) == d;
-                                if policy::page(true, read, matches) != policy::Page::Fill {
+                                let found = store.read_named(off, &mut page[..], &d);
+                                let whole = found == Found::Whole;
+                                if policy::page(true, whole, whole) != policy::Page::Fill {
                                     // Not had, or not its name: the touched page stops the machine,
                                     // a neighbour waits for its own touch. Nothing is filled while
                                     // the guest can step; then only our own waiting threads are freed.
@@ -493,6 +496,12 @@ impl Pager {
                                             Ordering::Relaxed,
                                             Ordering::Relaxed,
                                         );
+                                        // Before the stop, so whoever sees the stop sees its name.
+                                        let code = hologram_hv_policy::hv_read_code::run(
+                                            Piece::Page as u64,
+                                            found as u64,
+                                        );
+                                        stats.refused.store(code, Ordering::Relaxed);
                                         halt(&format!(
                                             "page {p} is missing from the store or is not what its name names"
                                         ));
