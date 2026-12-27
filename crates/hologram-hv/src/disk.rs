@@ -182,35 +182,58 @@ pub fn refusal_name(code: u8) -> &'static str {
     }
 }
 
-/// Whether a sleep made over the disk state `slept` may be woken while the disk's last save is
-/// `now` (HCI-123): only when they are the same; otherwise it is refused as disk.wake and the
-/// machine starts cold on the newer disk. The backends ask it before a wake ([`wake_check`]).
+/// Whether a sleep that names the disk blocks `named` may be woken over the machine's disk, whose mark is the file
+/// `mark` (its list beside it): the sleep's names and the list's are compared, and `hvDiskFits` answers. Where a piece
+/// sits in the pack is no part of it. `other_image`: the sleep is over another disk image than the machine's. The
+/// caller holds the folder's lock.
 ///
 /// # Errors
 ///
-/// [`DiskError::Refused`] with [`Refusal::Wake`].
-pub fn wake_allowed(slept: &KappaLabel71, now: &KappaLabel71) -> Result<(), DiskError> {
-    if slept == now {
-        Ok(())
-    } else {
-        Err(DiskError::Refused(Refusal::Wake))
-    }
-}
-
-/// Whether the sleep `slept` may be woken over the disk whose mark is the file `mark`: the mark
-/// the sleep recorded ([`PackStore::locator_mark`]) and the mark now are the same, or neither
-/// exists (a sleep and a disk from before marks).
-///
-/// # Errors
-///
-/// [`DiskError::Refused`]: [`Refusal::Wake`] for a disk saved since the sleep, [`Refusal::Mark`]
-/// for a mark that is gone.
-pub fn wake_check(store: &PackStore, slept: &KappaLabel71, mark: &Path) -> Result<(), DiskError> {
-    match (store.locator_mark(slept), mark_kappa(mark)?) {
-        (None, None) => Ok(()),
-        (Some(s), Some(n)) => wake_allowed(&s, &n),
-        (Some(_), None) => Err(DiskError::Refused(Refusal::Mark)),
-        (None, Some(_)) => Err(DiskError::Refused(Refusal::Wake)),
+/// [`DiskError::Refused`]: [`Refusal::Wake`] for a disk saved since the sleep, [`Refusal::Mark`] for a disk whose last
+/// save cannot be trusted; [`DiskError::OtherImage`]; the filesystem's for a list that cannot be read now.
+pub(crate) fn wake_check(
+    store: &PackStore,
+    slept: &KappaLabel71,
+    mark: &Path,
+    named: &Names,
+    other_image: bool,
+) -> Result<(), DiskError> {
+    let (folder, list) = match read_mark(mark) {
+        Ok(Some(list)) => (0, list),
+        Ok(None) => (1, Vec::new()),
+        Err(DiskError::Refused(Refusal::Mark)) => (3, Vec::new()),
+        Err(e) => return Err(e),
+    };
+    // The sleep's own copy of the mark counts only where the folder holds neither mark nor list. A sleep with no
+    // locator is one that came from elsewhere, and is taken as having recorded none. Its limit: a sleep made here whose
+    // locator was lost is taken so too, so if the folder's mark and list are lost as well, nothing here says so.
+    let had_mark = match store.locator_mark(slept) {
+        Ok(None) => 0,
+        Ok(Some(_)) => 1,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+        Err(_) => 2,
+    };
+    let differ = named
+        .iter()
+        .zip(&list)
+        .filter(|(s, l)| s.0 != l.0 || s.1 != l.1)
+        .count();
+    let (in_sleep, in_list) = (named.len() as u64, list.len() as u64);
+    match hologram_hv_policy::hv_disk_fits::run(
+        folder,
+        had_mark,
+        u64::from(other_image),
+        in_sleep,
+        in_list,
+        differ as u64,
+    ) {
+        0 => Ok(()),
+        3 => Err(DiskError::Refused(Refusal::Mark)),
+        4 => Err(DiskError::Refused(Refusal::Wake)),
+        // Not known: with a folder read whole, as here, only another image. Its own answer, since the caller starts
+        // cold on `disk.wake` and must not on this.
+        5 => Err(DiskError::OtherImage),
+        _ => Err(io::Error::other("the disk rule gave no known answer").into()),
     }
 }
 
@@ -302,7 +325,7 @@ fn read_mark(mark: &Path) -> Result<Option<Vec<Entry>>, DiskError> {
     let bytes = match fs::read(mark) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            if list_path.exists() && !dir.join(MARK_TMP).exists() {
+            if list_path.try_exists()? && !dir.join(MARK_TMP).try_exists()? {
                 return Err(DiskError::Refused(Refusal::Mark));
             }
             for name in [LIST, LIST_TMP, MARK_TMP] {
@@ -314,16 +337,17 @@ fn read_mark(mark: &Path) -> Result<Option<Vec<Entry>>, DiskError> {
     };
     let want = parse_mark(&bytes).ok_or(DiskError::Refused(Refusal::Mark))?;
     // Matched and parsed before the folder is touched: a refusal leaves it as found.
-    let named = |p: &Path| {
-        fs::read(p)
-            .ok()
-            .filter(|l| kappa::digest(l) == want)
-            .and_then(|l| parse_list(&l))
+    // A list that cannot be read now is an error, never a list that is not there.
+    let named = |p: &Path| match fs::read(p) {
+        Ok(l) if kappa::digest(&l) == want => Ok(parse_list(&l)),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     };
-    let list = match named(&list_path) {
+    let list = match named(&list_path)? {
         Some(l) => l,
         None => {
-            let l = named(&prev).ok_or(DiskError::Refused(Refusal::Mark))?;
+            let l = named(&prev)?.ok_or(DiskError::Refused(Refusal::Mark))?;
             fs::rename(&prev, &list_path)?;
             l
         }
@@ -340,12 +364,13 @@ fn sleep_map(
     slept: &KappaLabel71,
     base: &KappaLabel71,
 ) -> Result<Vec<Entry>, DiskError> {
-    let (bytes, offsets) = match store.read_locator(slept) {
+    // A locator that cannot be read now is passed over: the index answers by name, or the open is refused.
+    let (bytes, offsets) = match store.read_locator(slept).unwrap_or(None) {
         Some((m, o, _)) => (m, Some(o)),
         None => (
             store
                 .get(slept)
-                .map_err(|_| DiskError::Refused(Refusal::Missing))?
+                .map_err(|e| io::Error::other(format!("store: {e:?}")))?
                 .ok_or(DiskError::Refused(Refusal::Missing))?
                 .to_vec(),
             None,
@@ -356,6 +381,7 @@ fn sleep_map(
     }
     let man = kappa::Manifest::decode(&bytes).map_err(|_| DiskError::Mismatch(u64::MAX))?;
     // Blocks saved over one image never lie over another: a sleep of another image is refused.
+    // Not a second decision: the machine asks `hvDiskFits` about its last sleep's image before it opens the disk.
     if man.disk_base != *base {
         return Err(DiskError::Refused(Refusal::Wake));
     }
@@ -375,7 +401,12 @@ fn map_of(
     for (i, (b, d)) in named.iter().enumerate() {
         let off = match offsets.and_then(|o| o.get(i)) {
             Some(o) => *o,
-            None => store.locate(d).ok_or(DiskError::Missing(*b))?.0,
+            None => {
+                let at = store.locate(d);
+                at.map_err(|e| io::Error::other(format!("index: {e:?}")))?
+                    .ok_or(DiskError::Missing(*b))?
+                    .0
+            }
         };
         map.push((*b, *d, off));
     }
@@ -412,6 +443,8 @@ pub enum DiskError {
     OutOfRange,
     /// Refused by name (HCI-117 to HCI-123).
     Refused(Refusal),
+    /// The sleep is over another disk image than the machine's: never woken here, and nothing is started for it.
+    OtherImage,
 }
 
 impl From<io::Error> for DiskError {
@@ -1509,7 +1542,7 @@ mod tests {
         let dir = saved_once("t8p");
         {
             let p = place(&dir);
-            if let Some((off, _)) = p.store.locate(&kappa::digest(&[8u8; B])) {
+            if let Some((off, _)) = p.store.locate(&kappa::digest(&[8u8; B])).unwrap() {
                 drop(p);
                 change_byte(&dir.join("store").join("pack"), off + 5);
             }
@@ -1532,7 +1565,7 @@ mod tests {
         let dir = saved_once("t9");
         {
             let p = place(&dir);
-            if let Some((off, _)) = p.store.locate(&kappa::digest(&[8u8; B])) {
+            if let Some((off, _)) = p.store.locate(&kappa::digest(&[8u8; B])).unwrap() {
                 drop(p);
                 // The record and every byte after it go; the index still names it.
                 let pack = std::fs::OpenOptions::new()
@@ -1569,24 +1602,46 @@ mod tests {
         }
     }
 
-    // 10. HCI-123: a sleep made over an older disk state is refused as disk.wake. That kvm and
-    // whp ask wake_allowed before a wake is checked by review and by the closing run on a real
-    // machine, not by this test.
+    // 10. HCI-123: a sleep made over an older disk state is refused as disk.wake, by the blocks the sleep names and
+    // those the disk's list names. That kvm and whp ask before a wake is `open_disk`'s, checked by the closing run on a
+    // real machine, not by this test.
     #[test]
     fn an_older_sleep_is_not_woken_over_a_newer_disk() {
-        let older = address_bytes(b"the disk state a sleep was made over");
-        let newer = address_bytes(b"the disk state saved since");
-        assert!(
-            matches!(
-                wake_allowed(&older, &newer),
-                Err(DiskError::Refused(Refusal::Wake))
-            ),
-            "an older sleep is refused as disk.wake"
+        let dir = folder("t10");
+        let p = place(&dir);
+        let mark = dir.join("mark");
+        let k = p.store.put("blake3", b"a sleep").unwrap();
+        p.store.write_locator(&k, &[], &[]).unwrap();
+        let (older, newer): (Names, Names) = (
+            vec![(3, [1; 32]), (9, [2; 32])],
+            vec![(3, [1; 32]), (9, [4; 32])],
         );
+        let saved = |n: &Names| {
+            let l = list_bytes(&n.iter().map(|n| (n.0, n.1, 0)).collect::<Vec<Entry>>());
+            std::fs::write(dir.join(LIST), &l).unwrap();
+            std::fs::write(&mark, mark_bytes(&kappa::digest(&l))).unwrap();
+        };
+        saved(&older);
         assert!(
-            wake_allowed(&newer, &newer).is_ok(),
+            wake_check(&p.store, &k, &mark, &older, false).is_ok(),
             "the sleep of the last save wakes"
         );
+        for now in [
+            &newer,
+            &vec![(3, [1; 32])],
+            &vec![(3, [1; 32]), (9, [2; 32]), (11, [5; 32])],
+            &vec![(3, [1; 32]), (10, [2; 32])],
+            &vec![],
+        ] {
+            saved(now);
+            let e = wake_check(&p.store, &k, &mark, &older, false);
+            assert!(
+                matches!(e, Err(DiskError::Refused(Refusal::Wake))),
+                "{now:?}: {e:?}"
+            );
+        }
+        drop(p);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // 12. HCI-120: a flush saves what is new, and a flush with nothing new saves nothing.
@@ -1662,7 +1717,7 @@ mod tests {
                 "opening the store keeps every record after a damaged one"
             );
             assert!(
-                s.locate(&kappa::digest(&second)).is_some(),
+                s.locate(&kappa::digest(&second)).unwrap().is_some(),
                 "the later record is still found"
             );
         }
@@ -1679,7 +1734,7 @@ mod tests {
         }
         {
             let p = place(&dir);
-            if let Some((off, _)) = p.store.locate(&kappa::digest(&first)) {
+            if let Some((off, _)) = p.store.locate(&kappa::digest(&first)).unwrap() {
                 drop(p);
                 change_byte(&dir.join("store").join("pack"), off + 5);
             }
@@ -1940,45 +1995,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // HCI-123: the four cases of a wake. A sleep and a disk from before marks wake; a marked
-    // sleep wakes only over its own mark; a mark saved since an unmarked sleep, or a mark gone
-    // since a marked one, is refused by name.
+    // HCI-123: a disk with neither mark nor list. A sleep that recorded a mark, or whose own record of it cannot be
+    // read, is refused as disk.mark: a saved state was removed. One that recorded none, or has no locator, wakes
+    // whatever it names. A mark whose list is gone, or a list whose mark is, is disk.mark whatever the sleep recorded.
     #[test]
     fn a_wake_is_checked_against_the_mark() {
         let dir = folder("twk");
         let p = place(&dir);
         let mark = dir.join("mark");
+        let names: Names = vec![(3, [1; 32])];
+        let none: Names = Vec::new();
+        let refused = |k: &KappaLabel71, n: &Names| match wake_check(&p.store, k, &mark, n, false) {
+            Ok(()) => "",
+            Err(DiskError::Refused(r)) => refusal_name(r as u8),
+            Err(e) => panic!("{e:?}"),
+        };
         let sleep = |label: &[u8]| {
             let k = p.store.put("blake3", label).unwrap();
             p.store.write_locator(&k, &[], &[]).unwrap();
             k
         };
-        let unmarked = sleep(b"a sleep from before marks");
-        assert!(
-            wake_check(&p.store, &unmarked, &mark).is_ok(),
-            "neither marked"
-        );
-        std::fs::write(&mark, b"a mark").unwrap();
-        let now = mark_kappa(&mark).unwrap().unwrap();
+        let (unmarked, marked) = (sleep(b"recorded no mark"), sleep(b"recorded a mark"));
+        p.store
+            .mark_locator(&marked, &hologram_space::kappa::address_bytes(b"a mark"))
+            .unwrap();
+        let elsewhere = p.store.put("blake3", b"has no locator").unwrap();
+        for k in [&unmarked, &elsewhere] {
+            assert_eq!(
+                refused(k, &none),
+                "",
+                "never saved, and nothing in the sleep"
+            );
+        }
+        // Never saved in this folder: woken whatever the sleep names, as after a sleep with no save.
+        assert_eq!(refused(&unmarked, &names), "");
         assert!(matches!(
-            wake_check(&p.store, &unmarked, &mark),
-            Err(DiskError::Refused(Refusal::Wake))
+            wake_check(&p.store, &unmarked, &mark, &names, true),
+            Err(DiskError::OtherImage)
         ));
-        let marked = sleep(b"a sleep made over the mark");
-        p.store.mark_locator(&marked, &now).unwrap();
-        assert!(
-            wake_check(&p.store, &marked, &mark).is_ok(),
-            "the same mark"
-        );
-        std::fs::write(&mark, b"a mark saved since").unwrap();
+        assert_eq!(refused(&marked, &none), "disk.mark");
+        assert_eq!(refused(&marked, &names), "disk.mark");
+        let damaged = sleep(b"its locator cannot be read");
+        std::fs::write(
+            p.dir
+                .join("store")
+                .join("loc")
+                .join(damaged.as_str().replacen(":", "-", 1)),
+            b"cut",
+        )
+        .unwrap();
+        assert_eq!(refused(&damaged, &none), "disk.mark");
+        let l = list_bytes(&[(3, [1; 32], 0)]);
+        std::fs::write(dir.join(LIST), &l).unwrap();
+        for k in [&unmarked, &marked, &damaged, &elsewhere] {
+            assert_eq!(refused(k, &names), "disk.mark", "a list without its mark");
+        }
+        // Over a disk that has both, the blocks decide, whatever the sleep recorded.
+        std::fs::write(&mark, mark_bytes(&kappa::digest(&l))).unwrap();
+        for k in [&unmarked, &marked, &damaged, &elsewhere] {
+            assert_eq!(refused(k, &names), "");
+            assert_eq!(refused(k, &none), "disk.wake");
+        }
+        // The mark is whole and its list is gone; then the list is there and cannot be read (a folder in its place).
+        std::fs::remove_file(dir.join(LIST)).unwrap();
+        assert_eq!(refused(&marked, &names), "disk.mark");
+        std::fs::create_dir(dir.join(LIST)).unwrap();
         assert!(matches!(
-            wake_check(&p.store, &marked, &mark),
-            Err(DiskError::Refused(Refusal::Wake))
-        ));
-        std::fs::remove_file(&mark).unwrap();
-        assert!(matches!(
-            wake_check(&p.store, &marked, &mark),
-            Err(DiskError::Refused(Refusal::Mark))
+            wake_check(&p.store, &marked, &mark, &names, false),
+            Err(DiskError::Io(_))
         ));
         drop(p);
         let _ = std::fs::remove_dir_all(&dir);

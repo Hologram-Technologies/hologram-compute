@@ -21,6 +21,11 @@ pub mod hv_call;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_disk_fits.rs"]
+pub mod hv_disk_fits;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_egress4.rs"]
 pub mod hv_egress4;
 
@@ -109,6 +114,7 @@ mod tests {
             "hv_again",
             "hv_append",
             "hv_call",
+            "hv_disk_fits",
             "hv_egress4",
             "hv_egress6",
             "hv_engine",

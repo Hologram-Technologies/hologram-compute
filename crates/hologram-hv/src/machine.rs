@@ -28,8 +28,11 @@ pub struct Config {
     /// it runs, and its lock. `None` is a disk that keeps nothing once the machine stops.
     pub disk_dir: Option<PathBuf>,
     /// The machine's last sleep, for a cold start of a disk folder with no mark (one saved before
-    /// marks were kept, after a PC restart): its disk opens as that sleep left it.
+    /// marks were kept, after a PC restart): its disk opens as that sleep left it. Never given without a disk folder:
+    /// the start is then refused when that sleep is not held.
     pub last_sleep: Option<KappaLabel71>,
+    /// The machine's own disk image, which a wake compares with the sleep's; `None` where the caller has none to name.
+    pub image: Option<KappaLabel71>,
     /// Names the guest may reach (and their subdomains); empty means no network at all.
     pub allow: Vec<String>,
     /// Copy the guest's console to standard error as it is written.
@@ -55,6 +58,7 @@ impl Default for Config {
             scratch: std::env::temp_dir(),
             disk_dir: None,
             last_sleep: None,
+            image: None,
             allow: Vec::new(),
             echo_console: false,
             listeners: Listeners::default(),
@@ -239,10 +243,17 @@ pub enum MachineError {
     Disk(crate::disk::Refusal),
 }
 
+/// What a person reads when the record of a sleep is lost or damaged: said before anything is opened or written.
+pub(crate) const SLEEP_UNREADABLE: &str = "the last sleep cannot be read; nothing was changed";
+
 impl From<crate::disk::DiskError> for MachineError {
     fn from(e: crate::disk::DiskError) -> Self {
         match e {
             crate::disk::DiskError::Refused(r) => Self::Disk(r),
+            // In its own words: `disk.wake` would read as a disk changed since, which starts cold.
+            crate::disk::DiskError::OtherImage => {
+                Self::Store("this sleep belongs to another image".into())
+            }
             e => Self::Store(format!("disk: {e:?}")),
         }
     }

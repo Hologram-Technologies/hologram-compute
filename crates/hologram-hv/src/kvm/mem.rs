@@ -564,6 +564,7 @@ impl Pager {
         let fd = self.uffd.try_clone()?;
         let stats = self.stats.clone();
         let filled = self.filled.clone();
+        let stop = self.stop.clone();
         std::thread::Builder::new()
             .name("hv-prefetch".into())
             .stack_size(256 << 10)
@@ -582,7 +583,7 @@ impl Pager {
                 const STRIDE: u64 = PAGE + 36;
                 let mut buf = vec![0u8; (64 * STRIDE) as usize];
                 let mut i = 0;
-                while i < want.len() {
+                while i < want.len() && !stop.load(Ordering::Relaxed) {
                     // A run of pieces laid out back to back in the pack.
                     let mut j = i + 1;
                     while j < want.len() && j - i < 64 && want[j].2 == want[j - 1].2 + STRIDE {
@@ -627,8 +628,15 @@ impl Pager {
             })
     }
 
-    /// End the serving thread.
+    /// End the serving and the prefetching thread.
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Pager {
+    /// A wake refused after its pager started ends both threads too.
+    fn drop(&mut self) {
+        self.stop();
     }
 }
