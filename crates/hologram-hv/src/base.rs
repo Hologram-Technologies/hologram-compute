@@ -254,6 +254,12 @@ pub fn load_base(store_dir: &Path, k: &KappaLabel71) -> Result<Base, MachineErro
         .get(k)
         .map_err(store_err("base"))?
         .ok_or_else(|| MachineError::Store("base not in the store".into()))?;
+    // The store hands its bytes back unverified: they are the base only if they are its name's.
+    if hologram_space::piece::blake3_kappa(blake3::hash(&b).as_bytes()) != *k {
+        return Err(MachineError::Store(
+            "the base record's bytes are not its name's".into(),
+        ));
+    }
     Base::decode(&b).ok_or_else(|| MachineError::Store("not a base record".into()))
 }
 
@@ -261,6 +267,40 @@ pub fn load_base(store_dir: &Path, k: &KappaLabel71) -> Result<Base, MachineErro
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// A base record whose stored bytes no longer match its name is refused, never decoded:
+    /// one changed byte inside the pack, behind the index, where opening the store doesn't look.
+    #[test]
+    fn a_base_record_with_one_changed_byte_is_refused() {
+        let dir = std::env::temp_dir().join(format!("hv-base-changed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let k = |n: u8| hologram_space::piece::blake3_kappa(&[n; 32]);
+        let base = Base {
+            kernel: k(1),
+            initrd: k(2),
+            disk: k(3),
+            disk_tree: k(4),
+            disk_path: dir.join("disk-aaaa.img"),
+        };
+        let bk = {
+            let store = PackStore::shared(&dir).unwrap();
+            let bk = store.put("blake3", &base.encode()).unwrap();
+            store.flush().unwrap();
+            bk
+        };
+        assert_eq!(load_base(&dir, &bk).unwrap().disk_path, base.disk_path);
+        let pack = dir.join("pack");
+        let mut bytes = std::fs::read(&pack).unwrap();
+        let at = bytes.windows(9).position(|w| w == b"disk-aaaa").unwrap() + 8;
+        bytes[at] = b'b';
+        std::fs::write(&pack, &bytes).unwrap();
+        assert!(
+            load_base(&dir, &bk).is_err(),
+            "a record that isn't its name's bytes is not a base"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Each machine's overlay is created new: two disks opened in one process never see each
     /// other's writes.

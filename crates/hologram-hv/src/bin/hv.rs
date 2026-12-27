@@ -59,6 +59,7 @@ fn main() {
 
     #[cfg(not(windows))]
     use hologram_hv::kvm::{import, load_base, KvmMachine as Vm};
+    use hologram_hv::machine::Engine as _;
     #[cfg(windows)]
     use hologram_hv::whp::{import, load_base, WhpMachine as Vm};
     use hologram_hv::Config;
@@ -328,7 +329,12 @@ fn main() {
                 .unwrap_or_else(|e| fail(e));
             let o = m
                 .run_cmd(&get("cmd"), "", Duration::from_secs(600))
-                .unwrap_or_else(|e| fail(e));
+                .unwrap_or_else(|e| {
+                    // No answer: the engine's own reason, `None` where the machine still runs.
+                    std::thread::sleep(Duration::from_secs(2));
+                    eprintln!("hv: the machine's own stop: {:?}", m.halted());
+                    fail(e)
+                });
             print!("{}", String::from_utf8_lossy(&o.stdout));
             eprint!("{}", String::from_utf8_lossy(&o.stderr));
             if a.contains_key("sleep") {

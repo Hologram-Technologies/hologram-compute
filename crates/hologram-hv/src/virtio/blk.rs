@@ -33,6 +33,12 @@ pub(crate) fn flush_status(disk: &mut KappaDisk) -> u8 {
     }
 }
 
+/// The byte where a request at `sector` (512-byte units) starts; none when it doesn't fit in 64
+/// bits, so such a request is an error, never a request at the start of the disk.
+fn byte_place(sector: u64) -> Option<u64> {
+    sector.checked_mul(512)
+}
+
 /// The block device.
 pub struct Blk {
     disk: Arc<Mutex<KappaDisk>>,
@@ -93,7 +99,9 @@ impl Blk {
         match ty {
             T_IN | T_OUT => {
                 let write = ty == T_OUT;
-                let mut pos = sector * 512;
+                let Some(mut pos) = byte_place(sector) else {
+                    return (S_IOERR, 0);
+                };
                 let mut moved = 0u32;
                 for (addr, len) in Self::segments(c, write) {
                     let mut k = 0usize;
@@ -160,5 +168,22 @@ impl Device for Blk {
             used = true;
         }
         used
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::byte_place;
+
+    /// A sector whose byte place doesn't fit in 64 bits is no place at all.
+    #[test]
+    fn a_sector_past_the_byte_range_is_no_place() {
+        assert_eq!(byte_place(2), Some(1024));
+        assert_eq!(
+            byte_place((u64::MAX >> 9) - 1),
+            Some(((u64::MAX >> 9) - 1) * 512)
+        );
+        assert_eq!(byte_place(1 << 55), None);
+        assert_eq!(byte_place(u64::MAX), None);
     }
 }

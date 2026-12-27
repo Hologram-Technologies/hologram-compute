@@ -384,6 +384,34 @@ pub fn gdt() -> [u64; 4] {
     ]
 }
 
+/// What a write to the PM1a control block asks of the machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pm1 {
+    /// Nothing to do.
+    Nothing,
+    /// Switch the machine off.
+    Off,
+    /// A sleep of a type the tables don't name: recorded, and Linux runs on.
+    Unknown(u16),
+}
+
+/// The PM1a control word `w` read as the guest meant it.
+#[must_use]
+pub fn pm1_write(w: u16) -> Pm1 {
+    match (w & (1 << 13) != 0, (w >> 10) & 7) {
+        (false, _) => Pm1::Nothing,
+        (true, layout::S5_TYPE) => Pm1::Off,
+        (true, other) => Pm1::Unknown(other),
+    }
+}
+
+/// Whether this is the machine's first ask for sleep type `t` (0 to 7), marked in `asked`, one bit
+/// a type: an ask the tables don't name is recorded once.
+pub fn first_ask(asked: &std::sync::atomic::AtomicU8, t: u16) -> bool {
+    let bit = 1u8 << (t & 7);
+    asked.fetch_or(bit, std::sync::atomic::Ordering::Relaxed) & bit == 0
+}
+
 fn checksum(t: &[u8]) -> u8 {
     0u8.wrapping_sub(t.iter().fold(0u8, |a, &b| a.wrapping_add(b)))
 }
@@ -484,6 +512,11 @@ pub fn acpi_tables(vcpus: u32) -> Vec<(u64, Vec<u8>)> {
     dsdt.push(0x10); // ScopeOp
     dsdt.extend_from_slice(&pkg_length(scope.len()));
     dsdt.extend_from_slice(&scope);
+    // Name(_S5_, Package(4) { S5_TYPE, S5_TYPE, 0, 0 }): switch off, the one sleep type named.
+    let s5 = layout::S5_TYPE as u8;
+    dsdt.extend_from_slice(&[
+        0x08, b'_', b'S', b'5', b'_', 0x12, 0x08, 0x04, 0x0a, s5, 0x0a, s5, 0x00, 0x00,
+    ]);
     finalize(&mut dsdt);
 
     let mut facs = vec![0u8; 64];
@@ -549,6 +582,62 @@ pub fn acpi_tables(vcpus: u32) -> Vec<(u64, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The \_S5 entry's two sleep types, read from the DSDT: `Name(_S5_, Package(4) { a, b, 0, 0 })`.
+    fn s5_of(dsdt: &[u8]) -> Option<(u8, u8)> {
+        let at = dsdt.windows(5).position(|w| w == b"\x08_S5_")?;
+        let p = &dsdt[at + 5..];
+        (p.first() == Some(&0x12) && p.get(3) == Some(&0x0a) && p.get(5) == Some(&0x0a))
+            .then(|| (p[4], p[6]))
+    }
+
+    #[test]
+    fn the_tables_name_the_switch_off_type() {
+        let t = acpi_tables(2);
+        let dsdt = &t.iter().find(|(_, b)| b.starts_with(b"DSDT")).unwrap().1;
+        let (a, b) = s5_of(dsdt).expect("a \\_S5 entry");
+        assert_eq!(
+            (u16::from(a), u16::from(b)),
+            (layout::S5_TYPE, layout::S5_TYPE)
+        );
+    }
+
+    #[test]
+    fn only_the_named_switch_off_type_switches_off() {
+        let en = 1u16 << 13;
+        let typed = |t: u16| en | (t << 10);
+        assert_eq!(pm1_write(typed(layout::S5_TYPE)), Pm1::Off);
+        assert_eq!(
+            pm1_write(typed(layout::S5_TYPE) | 1),
+            Pm1::Off,
+            "SCI_EN beside it changes nothing"
+        );
+        for t in (0..8).filter(|t| *t != layout::S5_TYPE) {
+            assert_eq!(
+                pm1_write(typed(t)),
+                Pm1::Unknown(t),
+                "type {t} is not switch off"
+            );
+        }
+        assert_eq!(
+            pm1_write(layout::S5_TYPE << 10),
+            Pm1::Nothing,
+            "no SLP_EN, nothing asked"
+        );
+        assert_eq!(pm1_write(1), Pm1::Nothing);
+    }
+
+    #[test]
+    fn an_unnamed_sleep_is_recorded_once_a_type() {
+        let asked = std::sync::atomic::AtomicU8::new(0);
+        assert!(first_ask(&asked, 3), "the first ask for type 3 is recorded");
+        assert!(
+            (0..1000).all(|_| !first_ask(&asked, 3)),
+            "asked again, it is not"
+        );
+        assert!(first_ask(&asked, 1), "another type is its own first");
+        assert!(!first_ask(&asked, 1));
+    }
 
     #[test]
     fn tables_sum_to_zero_and_fit() {
