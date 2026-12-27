@@ -794,7 +794,7 @@ impl PackStore {
     }
 
     /// Record, after the locator of `manifest`, the κ of the disk's mark when the sleep was made,
-    /// so a wake can tell whether the disk was saved since ([`crate::disk::wake_check`]).
+    /// so a wake can tell whether the disk was saved since (`disk::wake_check`).
     ///
     /// # Errors
     ///
