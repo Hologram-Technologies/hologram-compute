@@ -102,6 +102,29 @@ theorem{
   axioms: [Quot.sound, propext]
 }
 
+definition{
+  name: breaksANewDiskIsReadAsItWasMade,
+  parameters: [form : Nat],
+  result: Bool,
+  body: (((form =? 1) || (form =? 2)) && ((not (0 <? (Mark::hvBlockNew form))) || (not ((Mark::hvBlock 2 (Mark::hvBlockNew form)) =? (Mark::hvBlockNew form)))))
+}
+
+theorem{
+  name: aNewDiskIsReadAsItWasMade,
+  parameters: [form : Nat],
+  statement: ((breaksANewDiskIsReadAsItWasMade form) = false),
+  proof: linear_arithmetic{definitions: [Mark::blockPiece, Mark::blockRefused, Mark::blockSmall, Mark::hvBlock, Mark::hvBlockNew, breaksANewDiskIsReadAsItWasMade]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: newBlocksByExample,
+  parameters: [],
+  statement: ((cons (Mark::hvBlockNew 1) (cons (Mark::hvBlockNew 2) (cons (Mark::hvBlockNew 0) (cons (Mark::hvBlockNew 3) (nil Nat))))) = (cons 4096 (cons 512 (cons 0 (cons 0 (nil Nat)))))),
+  proof: reflexivity{},
+  axioms: []
+}
+
 theorem{
   name: anOldSleepStillWakes,
   parameters: [],

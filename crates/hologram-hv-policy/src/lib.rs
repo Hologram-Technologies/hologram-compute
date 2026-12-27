@@ -21,8 +21,18 @@ pub mod hv_block;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_block_new.rs"]
+pub mod hv_block_new;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_block_wake.rs"]
 pub mod hv_block_wake;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_byte.rs"]
+pub mod hv_byte;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
@@ -61,6 +71,11 @@ pub mod hv_filled;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_form.rs"]
+pub mod hv_form;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_forward.rs"]
 pub mod hv_forward;
 
@@ -88,6 +103,11 @@ pub mod hv_image;
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_input.rs"]
 pub mod hv_input;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_line.rs"]
+pub mod hv_line;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
@@ -156,13 +176,33 @@ pub mod hv_screen;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_sleep_form.rs"]
+pub mod hv_sleep_form;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_sleep_helper.rs"]
+pub mod hv_sleep_helper;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_sleep_kept.rs"]
 pub mod hv_sleep_kept;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_start.rs"]
+pub mod hv_start;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_start_without.rs"]
 pub mod hv_start_without;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_started.rs"]
+pub mod hv_started;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
@@ -184,6 +224,11 @@ pub mod hv_wake;
 #[path = "gen/hv_wake_do.rs"]
 pub mod hv_wake_do;
 
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_way_in.rs"]
+pub mod hv_way_in;
+
 #[cfg(test)]
 mod tests {
     /// Every module is the bytes its provenance names.
@@ -194,7 +239,9 @@ mod tests {
             "hv_again",
             "hv_append",
             "hv_block",
+            "hv_block_new",
             "hv_block_wake",
+            "hv_byte",
             "hv_call",
             "hv_closing",
             "hv_disk_fits",
@@ -202,12 +249,14 @@ mod tests {
             "hv_egress6",
             "hv_engine",
             "hv_filled",
+            "hv_form",
             "hv_forward",
             "hv_gpu",
             "hv_gpu_admit",
             "hv_grant",
             "hv_image",
             "hv_input",
+            "hv_line",
             "hv_listed",
             "hv_mark",
             "hv_mark_form",
@@ -221,12 +270,17 @@ mod tests {
             "hv_say",
             "hv_say_step",
             "hv_screen",
+            "hv_sleep_form",
+            "hv_sleep_helper",
             "hv_sleep_kept",
+            "hv_start",
             "hv_start_without",
+            "hv_started",
             "hv_sync",
             "hv_sync_time",
             "hv_wake",
             "hv_wake_do",
+            "hv_way_in",
         ] {
             let src = std::fs::read(gen.join(format!("src/gen/{name}.rs"))).unwrap();
             let prov =

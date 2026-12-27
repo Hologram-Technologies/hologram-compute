@@ -29,63 +29,73 @@ theorem{
 
 definition{
   name: breaksWorkNeedsAwake,
-  parameters: [window : Nat, state : Nat, call : Nat],
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
   result: Bool,
-  body: ((((call =? (Policy::callRun)) || ((call =? (Policy::callType)) || ((6 <? call) && (call <? 11)))) && ((Policy::hvCall window state call) =? (Policy::answerAllow))) && (not (state =? (Policy::stateAwake))))
+  body: (((Policy::hvCall window state call helper) =? (Policy::answerAllow)) && (((call =? (Policy::callRun)) && ((not (state =? (Policy::stateAwake))) || (not (helper =? 1)))) || (((call =? (Policy::callType)) || (6 <? call)) && ((not (state =? (Policy::stateAwake))) && (not (state =? (Policy::stateRunning)))))))
 }
 
 theorem{
   name: workNeedsAwake,
-  parameters: [window : Nat, state : Nat, call : Nat],
-  statement: ((breaksWorkNeedsAwake window state call) = false),
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  statement: ((breaksWorkNeedsAwake window state call helper) = false),
   proof: linear_arithmetic{
     definitions: [
       Policy::answerAllow,
       Policy::answerBusy,
       Policy::answerNoGrant,
+      Policy::answerNoHelper,
       Policy::answerUnknownCall,
       Policy::answerWakeFirst,
       Policy::callConsole,
+      Policy::callFiles,
       Policy::callRun,
       Policy::callType,
       Policy::hvCall,
       Policy::stateAwake,
+      Policy::stateRunning,
       Policy::stateSleeping,
+      Policy::stateSleepingAlone,
       Policy::stateWaking,
       Policy::windowOwn,
+      Policy::withoutHelper,
       breaksWorkNeedsAwake
     ]
   },
-  axioms: [Quot.sound, propext]
+  axioms: [Classical.choice, Quot.sound, propext]
 }
 
 definition{
   name: breaksWakeFirstOnlyAsleep,
-  parameters: [window : Nat, state : Nat, call : Nat],
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
   result: Bool,
-  body: (((Policy::hvCall window state call) =? (Policy::answerWakeFirst)) && (not ((state =? (Policy::stateAsleep)) && (window =? (Policy::windowOwn)))))
+  body: (((Policy::hvCall window state call helper) =? (Policy::answerWakeFirst)) && (not ((state =? (Policy::stateAsleep)) && (window =? (Policy::windowOwn)))))
 }
 
 theorem{
   name: wakeFirstOnlyAsleep,
-  parameters: [window : Nat, state : Nat, call : Nat],
-  statement: ((breaksWakeFirstOnlyAsleep window state call) = false),
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  statement: ((breaksWakeFirstOnlyAsleep window state call helper) = false),
   proof: linear_arithmetic{
     definitions: [
       Policy::answerAllow,
       Policy::answerBusy,
       Policy::answerNoGrant,
+      Policy::answerNoHelper,
       Policy::answerUnknownCall,
       Policy::answerWakeFirst,
       Policy::callConsole,
+      Policy::callFiles,
       Policy::callRun,
       Policy::callType,
       Policy::hvCall,
       Policy::stateAsleep,
       Policy::stateAwake,
+      Policy::stateRunning,
       Policy::stateSleeping,
+      Policy::stateSleepingAlone,
       Policy::stateWaking,
       Policy::windowOwn,
+      Policy::withoutHelper,
       breaksWakeFirstOnlyAsleep
     ]
   },
@@ -94,31 +104,36 @@ theorem{
 
 definition{
   name: breaksAsleepNeverRefused,
-  parameters: [window : Nat, state : Nat, call : Nat],
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
   result: Bool,
-  body: ((((window =? (Policy::windowOwn)) && (state =? (Policy::stateAsleep))) && (call <? 11)) && (not (((Policy::hvCall window state call) =? (Policy::answerAllow)) || ((Policy::hvCall window state call) =? (Policy::answerWakeFirst)))))
+  body: (((((window =? (Policy::windowOwn)) && (state =? (Policy::stateAsleep))) && (call <? 11)) && ((helper =? 1) || (not ((call =? (Policy::callRun)) || (call =? (Policy::callFiles)))))) && (not(((Policy::hvCall window state call helper) =? (Policy::answerAllow)) || ((Policy::hvCall window state call helper) =? (Policy::answerWakeFirst)))))
 }
 
 theorem{
   name: asleepNeverRefused,
-  parameters: [window : Nat, state : Nat, call : Nat],
-  statement: ((breaksAsleepNeverRefused window state call) = false),
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  statement: ((breaksAsleepNeverRefused window state call helper) = false),
   proof: linear_arithmetic{
     definitions: [
       Policy::answerAllow,
       Policy::answerBusy,
       Policy::answerNoGrant,
+      Policy::answerNoHelper,
       Policy::answerUnknownCall,
       Policy::answerWakeFirst,
       Policy::callConsole,
+      Policy::callFiles,
       Policy::callRun,
       Policy::callType,
       Policy::hvCall,
       Policy::stateAsleep,
       Policy::stateAwake,
+      Policy::stateRunning,
       Policy::stateSleeping,
+      Policy::stateSleepingAlone,
       Policy::stateWaking,
       Policy::windowOwn,
+      Policy::withoutHelper,
       breaksAsleepNeverRefused
     ]
   },
@@ -127,30 +142,35 @@ theorem{
 
 definition{
   name: breaksBusyOnlyInTransition,
-  parameters: [window : Nat, state : Nat, call : Nat],
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
   result: Bool,
-  body: (((Policy::hvCall window state call) =? (Policy::answerBusy)) && (not ((state =? (Policy::stateWaking)) || ((state =? (Policy::stateSleeping)) || (3 <? state)))))
+  body: (((Policy::hvCall window state call helper) =? (Policy::answerBusy)) && (not ((state =? (Policy::stateWaking)) || ((state =? (Policy::stateSleeping)) || (4 <? state)))))
 }
 
 theorem{
   name: busyOnlyInTransition,
-  parameters: [window : Nat, state : Nat, call : Nat],
-  statement: ((breaksBusyOnlyInTransition window state call) = false),
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  statement: ((breaksBusyOnlyInTransition window state call helper) = false),
   proof: linear_arithmetic{
     definitions: [
       Policy::answerAllow,
       Policy::answerBusy,
       Policy::answerNoGrant,
+      Policy::answerNoHelper,
       Policy::answerUnknownCall,
       Policy::answerWakeFirst,
       Policy::callConsole,
+      Policy::callFiles,
       Policy::callRun,
       Policy::callType,
       Policy::hvCall,
       Policy::stateAwake,
+      Policy::stateRunning,
       Policy::stateSleeping,
+      Policy::stateSleepingAlone,
       Policy::stateWaking,
       Policy::windowOwn,
+      Policy::withoutHelper,
       breaksBusyOnlyInTransition
     ]
   },
@@ -159,30 +179,35 @@ theorem{
 
 definition{
   name: breaksOtherWindowRefused,
-  parameters: [window : Nat, state : Nat, call : Nat],
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
   result: Bool,
-  body: (((not (window =? (Policy::windowOwn))) && (call <? 11)) && (not ((Policy::hvCall window state call) =? (Policy::answerNoGrant))))
+  body: (((not (window =? (Policy::windowOwn))) && (call <? 11)) && (not ((Policy::hvCall window state call helper) =? (Policy::answerNoGrant))))
 }
 
 theorem{
   name: otherWindowRefused,
-  parameters: [window : Nat, state : Nat, call : Nat],
-  statement: ((breaksOtherWindowRefused window state call) = false),
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  statement: ((breaksOtherWindowRefused window state call helper) = false),
   proof: linear_arithmetic{
     definitions: [
       Policy::answerAllow,
       Policy::answerBusy,
       Policy::answerNoGrant,
+      Policy::answerNoHelper,
       Policy::answerUnknownCall,
       Policy::answerWakeFirst,
       Policy::callConsole,
+      Policy::callFiles,
       Policy::callRun,
       Policy::callType,
       Policy::hvCall,
       Policy::stateAwake,
+      Policy::stateRunning,
       Policy::stateSleeping,
+      Policy::stateSleepingAlone,
       Policy::stateWaking,
       Policy::windowOwn,
+      Policy::withoutHelper,
       breaksOtherWindowRefused
     ]
   },
@@ -208,31 +233,36 @@ theorem{
 
 definition{
   name: breaksGrantAgreesWithAnswer,
-  parameters: [window : Nat, state : Nat, call : Nat],
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
   result: Bool,
-  body: ((call <? 11) && (((Policy::hvGrant window call) && ((Policy::hvCall window state call) =? (Policy::answerNoGrant))) || ((not (Policy::hvGrant window call)) && (not ((Policy::hvCall window state call) =? (Policy::answerNoGrant))))))
+  body: ((call <? 11) && (((Policy::hvGrant window call) && ((Policy::hvCall window state call helper) =? (Policy::answerNoGrant))) || ((not (Policy::hvGrant window call)) && (not ((Policy::hvCall window state call helper) =? (Policy::answerNoGrant))))))
 }
 
 theorem{
   name: grantAgreesWithAnswer,
-  parameters: [window : Nat, state : Nat, call : Nat],
-  statement: ((breaksGrantAgreesWithAnswer window state call) = false),
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  statement: ((breaksGrantAgreesWithAnswer window state call helper) = false),
   proof: linear_arithmetic{
     definitions: [
       Policy::answerAllow,
       Policy::answerBusy,
       Policy::answerNoGrant,
+      Policy::answerNoHelper,
       Policy::answerUnknownCall,
       Policy::answerWakeFirst,
       Policy::callConsole,
+      Policy::callFiles,
       Policy::callRun,
       Policy::callType,
       Policy::hvCall,
       Policy::hvGrant,
       Policy::stateAwake,
+      Policy::stateRunning,
       Policy::stateSleeping,
+      Policy::stateSleepingAlone,
       Policy::stateWaking,
       Policy::windowOwn,
+      Policy::withoutHelper,
       breaksGrantAgreesWithAnswer
     ]
   },
@@ -243,7 +273,7 @@ definition{
   name: breaksStatesClosed,
   parameters: [state : Nat, event : Nat],
   result: Bool,
-  body: (not ((Policy::hvNext state event) <? 4))
+  body: (not ((Policy::hvNext state event) <? 6))
 }
 
 theorem{
@@ -255,13 +285,16 @@ theorem{
       Policy::eventFailed,
       Policy::eventHalted,
       Policy::eventReady,
+      Policy::eventRunning,
       Policy::eventSleep,
       Policy::eventSlept,
       Policy::eventWake,
       Policy::hvNext,
       Policy::stateAsleep,
       Policy::stateAwake,
+      Policy::stateRunning,
       Policy::stateSleeping,
+      Policy::stateSleepingAlone,
       Policy::stateWaking,
       breaksStatesClosed
     ]
@@ -285,13 +318,16 @@ theorem{
       Policy::eventFailed,
       Policy::eventHalted,
       Policy::eventReady,
+      Policy::eventRunning,
       Policy::eventSleep,
       Policy::eventSlept,
       Policy::eventWake,
       Policy::hvNext,
       Policy::stateAsleep,
       Policy::stateAwake,
+      Policy::stateRunning,
       Policy::stateSleeping,
+      Policy::stateSleepingAlone,
       Policy::stateWaking,
       breaksAwakeOnlyFromWaking
     ]
@@ -484,6 +520,7 @@ theorem{
       Policy::drawSoftware,
       Policy::hvGpu,
       Policy::windowOwn,
+      Policy::withoutHelper,
       breaksGpuAlwaysUsed
     ]
   },
@@ -507,6 +544,7 @@ theorem{
       Policy::drawSoftware,
       Policy::hvGpu,
       Policy::windowOwn,
+      Policy::withoutHelper,
       breaksGpuNeedsAll
     ]
   },
@@ -530,6 +568,7 @@ theorem{
       Policy::drawSoftware,
       Policy::hvGpu,
       Policy::windowOwn,
+      Policy::withoutHelper,
       breaksDrawIsOneOfTwo
     ]
   },
@@ -764,13 +803,16 @@ theorem{
       Policy::eventFailed,
       Policy::eventHalted,
       Policy::eventReady,
+      Policy::eventRunning,
       Policy::eventSleep,
       Policy::eventSlept,
       Policy::eventWake,
       Policy::hvNext,
       Policy::stateAsleep,
       Policy::stateAwake,
+      Policy::stateRunning,
       Policy::stateSleeping,
+      Policy::stateSleepingAlone,
       Policy::stateWaking,
       breaksHaltedIsNeverAwake
     ]
@@ -1040,6 +1082,425 @@ theorem{
   statement: ((((plantedTailOnLengthAlone 0 0 0 0 0) =? (Policy::recordTail)) && (not (0 =? 1))) = true),
   proof: reflexivity{},
   axioms: []
+}
+
+definition{
+  name: callBefore,
+  parameters: [window : Nat, state : Nat, call : Nat],
+  result: Nat,
+  body: (if (10 <? call) then 2 else (if (not (window =? 0)) then 3 else (if (call =? 4) then 0 else (if ((3 <? state) || ((state =? 1) || (state =? 3))) then 1 else (if ((call =? 2) || ((call =? 3) || (6 <? call))) then (if (state =? 2) then 0 else 4) else 0)))))
+}
+
+definition{
+  name: asksForTheHelper,
+  parameters: [call : Nat],
+  result: Bool,
+  body: ((call =? 2) || (call =? 5))
+}
+
+definition{
+  name: breaksOldAnswersStay,
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  result: Bool,
+  body: (((state <? 4) && ((helper =? 1) || (not (asksForTheHelper call)))) && (not ((Policy::hvCall window state call helper) =? (callBefore window state call))))
+}
+
+theorem{
+  name: oldAnswersStay,
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  statement: ((breaksOldAnswersStay window state call helper) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::answerAllow,
+      Policy::answerBusy,
+      Policy::answerNoGrant,
+      Policy::answerNoHelper,
+      Policy::answerUnknownCall,
+      Policy::answerWakeFirst,
+      Policy::callConsole,
+      Policy::callFiles,
+      Policy::callRun,
+      Policy::callType,
+      Policy::hvCall,
+      Policy::stateAwake,
+      Policy::stateRunning,
+      Policy::stateSleeping,
+      Policy::stateSleepingAlone,
+      Policy::stateWaking,
+      Policy::windowOwn,
+      Policy::withoutHelper,
+      asksForTheHelper,
+      breaksOldAnswersStay,
+      callBefore
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: noHelperIsRight,
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  result: Bool,
+  body: ((window =? 0) && ((asksForTheHelper call) && ((state =? 4) || ((state =? 5) || (not (helper =? 1))))))
+}
+
+definition{
+  name: breaksNoHelperExactly,
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  result: Bool,
+  body: ((((Policy::hvCall window state call helper) =? 5) && (not (noHelperIsRight window state call helper))) || ((not ((Policy::hvCall window state call helper) =? 5)) && (noHelperIsRight window state call helper)))
+}
+
+theorem{
+  name: noHelperExactly,
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  statement: ((breaksNoHelperExactly window state call helper) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::answerAllow,
+      Policy::answerBusy,
+      Policy::answerNoGrant,
+      Policy::answerNoHelper,
+      Policy::answerUnknownCall,
+      Policy::answerWakeFirst,
+      Policy::callConsole,
+      Policy::callFiles,
+      Policy::callRun,
+      Policy::callType,
+      Policy::hvCall,
+      Policy::stateAwake,
+      Policy::stateRunning,
+      Policy::stateSleeping,
+      Policy::stateSleepingAlone,
+      Policy::stateWaking,
+      Policy::windowOwn,
+      Policy::withoutHelper,
+      asksForTheHelper,
+      breaksNoHelperExactly,
+      noHelperIsRight
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksNeverAllowedWithoutAHelper,
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  result: Bool,
+  body: (((asksForTheHelper call) && ((state =? 4) || ((state =? 5) || (not (helper =? 1))))) && ((Policy::hvCall window state call helper) =? 0))
+}
+
+theorem{
+  name: neverAllowedWithoutAHelper,
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  statement: ((breaksNeverAllowedWithoutAHelper window state call helper) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::answerAllow,
+      Policy::answerBusy,
+      Policy::answerNoGrant,
+      Policy::answerNoHelper,
+      Policy::answerUnknownCall,
+      Policy::answerWakeFirst,
+      Policy::callConsole,
+      Policy::callFiles,
+      Policy::callRun,
+      Policy::callType,
+      Policy::hvCall,
+      Policy::stateAwake,
+      Policy::stateRunning,
+      Policy::stateSleeping,
+      Policy::stateSleepingAlone,
+      Policy::stateWaking,
+      Policy::windowOwn,
+      Policy::withoutHelper,
+      asksForTheHelper,
+      breaksNeverAllowedWithoutAHelper
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksRunningAllowsTheOtherNine,
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  result: Bool,
+  body: ((((window =? 0) && (state =? 4)) && ((call <? 11) && (not (asksForTheHelper call)))) && (not ((Policy::hvCall window state call helper) =? 0)))
+}
+
+theorem{
+  name: runningAllowsTheOtherNine,
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  statement: ((breaksRunningAllowsTheOtherNine window state call helper) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::answerAllow,
+      Policy::answerBusy,
+      Policy::answerNoGrant,
+      Policy::answerNoHelper,
+      Policy::answerUnknownCall,
+      Policy::answerWakeFirst,
+      Policy::callConsole,
+      Policy::callFiles,
+      Policy::callRun,
+      Policy::callType,
+      Policy::hvCall,
+      Policy::stateAwake,
+      Policy::stateRunning,
+      Policy::stateSleeping,
+      Policy::stateSleepingAlone,
+      Policy::stateWaking,
+      Policy::windowOwn,
+      Policy::withoutHelper,
+      asksForTheHelper,
+      breaksRunningAllowsTheOtherNine
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: nextBefore,
+  parameters: [state : Nat, event : Nat],
+  result: Nat,
+  body: (if (3 <? state) then 0 else (if ((state =? 0) && (event =? 0)) then 1 else (if ((state =? 1) && (event =? 1)) then 2 else (if ((state =? 1) && (event =? 4)) then 0 else (if ((state =? 2) && (event =? 2)) then 3 else (if ((state =? 2) && (event =? 5)) then 0 else (if ((state =? 3) && (event =? 3)) then 0 else (if ((state =? 3) && (event =? 4)) then 2 else state))))))))
+}
+
+definition{
+  name: breaksOldStepsStay,
+  parameters: [state : Nat, event : Nat],
+  result: Bool,
+  body: (((state <? 4) && (event <? 6)) && (not ((Policy::hvNext state event) =? (nextBefore state event))))
+}
+
+theorem{
+  name: oldStepsStay,
+  parameters: [state : Nat, event : Nat],
+  statement: ((breaksOldStepsStay state event) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::eventFailed,
+      Policy::eventHalted,
+      Policy::eventReady,
+      Policy::eventRunning,
+      Policy::eventSleep,
+      Policy::eventSlept,
+      Policy::eventWake,
+      Policy::hvNext,
+      Policy::stateAsleep,
+      Policy::stateAwake,
+      Policy::stateRunning,
+      Policy::stateSleeping,
+      Policy::stateSleepingAlone,
+      Policy::stateWaking,
+      breaksOldStepsStay,
+      nextBefore
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksAwakeOnlyByThreeWays,
+  parameters: [state : Nat, event : Nat],
+  result: Bool,
+  body: (((Policy::hvNext state event) =? 2) && (not ((state =? 2) || (((state =? 1) && (event =? 1)) || ((state =? 3) && (event =? 4))))))
+}
+
+theorem{
+  name: awakeOnlyByThreeWays,
+  parameters: [state : Nat, event : Nat],
+  statement: ((breaksAwakeOnlyByThreeWays state event) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::eventFailed,
+      Policy::eventHalted,
+      Policy::eventReady,
+      Policy::eventRunning,
+      Policy::eventSleep,
+      Policy::eventSlept,
+      Policy::eventWake,
+      Policy::hvNext,
+      Policy::stateAsleep,
+      Policy::stateAwake,
+      Policy::stateRunning,
+      Policy::stateSleeping,
+      Policy::stateSleepingAlone,
+      Policy::stateWaking,
+      breaksAwakeOnlyByThreeWays
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksRunningOnlyByThreeWays,
+  parameters: [state : Nat, event : Nat],
+  result: Bool,
+  body: (((Policy::hvNext state event) =? 4) && (not ((state =? 4) || (((state =? 1) && (event =? 6)) || ((state =? 5) && (event =? 4))))))
+}
+
+theorem{
+  name: runningOnlyByThreeWays,
+  parameters: [state : Nat, event : Nat],
+  statement: ((breaksRunningOnlyByThreeWays state event) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::eventFailed,
+      Policy::eventHalted,
+      Policy::eventReady,
+      Policy::eventRunning,
+      Policy::eventSleep,
+      Policy::eventSlept,
+      Policy::eventWake,
+      Policy::hvNext,
+      Policy::stateAsleep,
+      Policy::stateAwake,
+      Policy::stateRunning,
+      Policy::stateSleeping,
+      Policy::stateSleepingAlone,
+      Policy::stateWaking,
+      breaksRunningOnlyByThreeWays
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksRunningGoesOnlyThreeWays,
+  parameters: [state : Nat, event : Nat],
+  result: Bool,
+  body: ((state =? 4) && (not ((Policy::hvNext state event) =? (if (event =? 5) then 0 else (if (event =? 2) then 5 else 4)))))
+}
+
+theorem{
+  name: runningGoesOnlyThreeWays,
+  parameters: [state : Nat, event : Nat],
+  statement: ((breaksRunningGoesOnlyThreeWays state event) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::eventFailed,
+      Policy::eventHalted,
+      Policy::eventReady,
+      Policy::eventRunning,
+      Policy::eventSleep,
+      Policy::eventSlept,
+      Policy::eventWake,
+      Policy::hvNext,
+      Policy::stateAsleep,
+      Policy::stateAwake,
+      Policy::stateRunning,
+      Policy::stateSleeping,
+      Policy::stateSleepingAlone,
+      Policy::stateWaking,
+      breaksRunningGoesOnlyThreeWays
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksAFailedSleepRunsOn,
+  parameters: [state : Nat, event : Nat],
+  result: Bool,
+  body: ((state =? 5) && (not ((Policy::hvNext state event) =? (if (event =? 3) then 0 else (if (event =? 4) then 4 else 5)))))
+}
+
+theorem{
+  name: aFailedSleepRunsOn,
+  parameters: [state : Nat, event : Nat],
+  statement: ((breaksAFailedSleepRunsOn state event) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::eventFailed,
+      Policy::eventHalted,
+      Policy::eventReady,
+      Policy::eventRunning,
+      Policy::eventSleep,
+      Policy::eventSlept,
+      Policy::eventWake,
+      Policy::hvNext,
+      Policy::stateAsleep,
+      Policy::stateAwake,
+      Policy::stateRunning,
+      Policy::stateSleeping,
+      Policy::stateSleepingAlone,
+      Policy::stateWaking,
+      breaksAFailedSleepRunsOn
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksNoHelperIsEverPromised,
+  parameters: [state : Nat, event : Nat],
+  result: Bool,
+  body: (((state =? 4) || (state =? 5)) && (((Policy::hvNext state event) =? 2) || ((Policy::hvNext state event) =? 3)))
+}
+
+theorem{
+  name: noHelperIsEverPromised,
+  parameters: [state : Nat, event : Nat],
+  statement: ((breaksNoHelperIsEverPromised state event) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::eventFailed,
+      Policy::eventHalted,
+      Policy::eventReady,
+      Policy::eventRunning,
+      Policy::eventSleep,
+      Policy::eventSlept,
+      Policy::eventWake,
+      Policy::hvNext,
+      Policy::stateAsleep,
+      Policy::stateAwake,
+      Policy::stateRunning,
+      Policy::stateSleeping,
+      Policy::stateSleepingAlone,
+      Policy::stateWaking,
+      breaksNoHelperIsEverPromised
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksSleepingAloneAnswers,
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  result: Bool,
+  body: ((((window =? 0) && (state =? 5)) && (call <? 11)) && (not ((Policy::hvCall window state call helper) =? (if (asksForTheHelper call) then 5 else (if (call =? 4) then 0 else 1)))))
+}
+
+theorem{
+  name: sleepingAloneAnswers,
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  statement: ((breaksSleepingAloneAnswers window state call helper) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::answerAllow,
+      Policy::answerBusy,
+      Policy::answerNoGrant,
+      Policy::answerNoHelper,
+      Policy::answerUnknownCall,
+      Policy::answerWakeFirst,
+      Policy::callConsole,
+      Policy::callFiles,
+      Policy::callRun,
+      Policy::callType,
+      Policy::hvCall,
+      Policy::stateAwake,
+      Policy::stateRunning,
+      Policy::stateSleeping,
+      Policy::stateSleepingAlone,
+      Policy::stateWaking,
+      Policy::windowOwn,
+      Policy::withoutHelper,
+      asksForTheHelper,
+      breaksSleepingAloneAnswers
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
 }
 \end{semanticmodule}
 \end{lexlean}

@@ -59,6 +59,10 @@ pub enum State {
     Awake = 2,
     /// Writing its names.
     Sleeping = 3,
+    /// Running, with no helper of ours inside.
+    Running = 4,
+    /// Writing its names, with no helper of ours inside.
+    SleepingAlone = 5,
 }
 
 impl State {
@@ -67,6 +71,8 @@ impl State {
             1 => Self::Waking,
             2 => Self::Awake,
             3 => Self::Sleeping,
+            4 => Self::Running,
+            5 => Self::SleepingAlone,
             _ => Self::Asleep,
         }
     }
@@ -131,6 +137,10 @@ pub enum Event {
     Failed = 4,
     /// The guest ended itself (powered off, reset, or a fault the machine cannot go on from).
     Halted = 5,
+    /// The processors run, in a machine with no helper of ours to answer.
+    Running = 6,
+    /// Nothing yet.
+    Nothing = 7,
 }
 
 /// Which window calls: Hologram's own, or any other.
@@ -164,6 +174,8 @@ pub enum Answer {
     NoGrant,
     /// The machine is asleep: wake it, then make the call.
     WakeFirst,
+    /// The machine has no helper of ours inside to do it.
+    NoHelper,
 }
 
 impl Answer {
@@ -175,18 +187,25 @@ impl Answer {
             Self::Busy => Some("machine.busy"),
             Self::Unknown => Some("machine.call"),
             Self::NoGrant => Some("machine.grant"),
+            Self::NoHelper => Some("machine.helper"),
         }
     }
 }
 
-/// `hvCall`: the answer to `call` from `window` while the machine is in `state`.
+/// `hvCall`: the answer to `call` from `window` while the machine is in `state`; `helper`: our helper is inside.
 #[must_use]
-pub fn answer(window: Window, state: State, call: Call) -> Answer {
-    match hologram_hv_policy::hv_call::run(window.word(), state as u64, call as u64) {
+pub fn answer(window: Window, state: State, call: Call, helper: bool) -> Answer {
+    match hologram_hv_policy::hv_call::run(
+        window.word(),
+        state as u64,
+        call as u64,
+        u64::from(helper),
+    ) {
         0 => Answer::Allow,
         1 => Answer::Busy,
         3 => Answer::NoGrant,
         4 => Answer::WakeFirst,
+        5 => Answer::NoHelper,
         _ => Answer::Unknown,
     }
 }
@@ -195,6 +214,18 @@ pub fn answer(window: Window, state: State, call: Call) -> Answer {
 #[must_use]
 pub fn granted(window: Window, call: Call) -> bool {
     hologram_hv_policy::hv_grant::run(window.word(), call as u64)
+}
+
+/// `hvStarted`: what a start has come to: `ready` once our `helper` answered; without one, `running` once the
+/// processors run.
+#[must_use]
+pub fn started(helper: bool, ready: bool, running: bool) -> Event {
+    let [helper, ready, running] = [helper, ready, running].map(u64::from);
+    match hologram_hv_policy::hv_started::run(helper, ready, running) {
+        1 => Event::Ready,
+        6 => Event::Running,
+        _ => Event::Nothing,
+    }
 }
 
 /// `hvNext`: the state after `event`.
@@ -535,29 +566,47 @@ mod tests {
 
         use Call::*;
         for c in Call::ALL {
-            assert_eq!(answer(Window::Other, State::Awake, c), Answer::NoGrant);
+            assert_eq!(
+                answer(Window::Other, State::Awake, c, true),
+                Answer::NoGrant
+            );
             assert!(!granted(Window::Other, c));
             assert!(granted(Window::Own, c));
             // A sleeping machine answers every call.
             assert!(
                 matches!(
-                    answer(Window::Own, State::Asleep, c),
+                    answer(Window::Own, State::Asleep, c, true),
                     Answer::Allow | Answer::WakeFirst
                 ),
                 "{c:?}"
             );
         }
-        assert_eq!(answer(Window::Own, State::Asleep, Run), Answer::WakeFirst);
-        assert_eq!(answer(Window::Own, State::Asleep, Files), Answer::Allow);
-        assert_eq!(answer(Window::Own, State::Awake, Run), Answer::Allow);
-        assert_eq!(answer(Window::Own, State::Waking, Run), Answer::Busy);
-        assert_eq!(answer(Window::Own, State::Sleeping, Files), Answer::Busy);
-        assert_eq!(answer(Window::Own, State::Waking, Console), Answer::Allow);
+        assert_eq!(
+            answer(Window::Own, State::Asleep, Run, true),
+            Answer::WakeFirst
+        );
+        assert_eq!(
+            answer(Window::Own, State::Asleep, Files, true),
+            Answer::Allow
+        );
+        assert_eq!(answer(Window::Own, State::Awake, Run, true), Answer::Allow);
+        assert_eq!(answer(Window::Own, State::Waking, Run, true), Answer::Busy);
+        assert_eq!(
+            answer(Window::Own, State::Sleeping, Files, true),
+            Answer::Busy
+        );
+        assert_eq!(
+            answer(Window::Own, State::Waking, Console, true),
+            Answer::Allow
+        );
         assert_eq!(Answer::Busy.code(), Some("machine.busy"));
         for c in [Look, Input, Forward, Screen] {
-            assert_eq!(answer(Window::Own, State::Asleep, c), Answer::WakeFirst);
-            assert_eq!(answer(Window::Own, State::Awake, c), Answer::Allow);
-            assert_eq!(answer(Window::Own, State::Waking, c), Answer::Busy);
+            assert_eq!(
+                answer(Window::Own, State::Asleep, c, true),
+                Answer::WakeFirst
+            );
+            assert_eq!(answer(Window::Own, State::Awake, c, true), Answer::Allow);
+            assert_eq!(answer(Window::Own, State::Waking, c, true), Answer::Busy);
         }
         assert!(screen(1920, 1080) && screen(7680, 4320) && screen(320, 200));
         assert!(!screen(7681, 4320) && !screen(1920, 4321) && !screen(319, 200) && !screen(0, 0));
@@ -679,6 +728,33 @@ mod tests {
             record(true, false, After::Unknown, false, false),
             Record::Unreadable
         );
+        // A machine without our helper: it runs, sleeps and wakes, and refuses only what the helper does.
+        assert_eq!(started(true, false, true), Event::Nothing);
+        assert_eq!(started(true, true, true), Event::Ready);
+        assert_eq!(started(false, false, false), Event::Nothing);
+        assert_eq!(started(false, false, true), Event::Running);
+        for (from, event, to) in [
+            (State::Waking, Event::Running, State::Running),
+            (State::Running, Event::Sleep, State::SleepingAlone),
+            (State::SleepingAlone, Event::Slept, State::Asleep),
+            (State::SleepingAlone, Event::Failed, State::Running),
+            (State::Running, Event::Halted, State::Asleep),
+        ] {
+            assert_eq!(next(from, event), to);
+        }
+        for c in Call::ALL {
+            let a = answer(Window::Own, State::Running, c, false);
+            let needs = matches!(c, Call::Run | Call::Files);
+            assert_eq!(a == Answer::NoHelper, needs, "{c:?}");
+            assert_eq!(a.code(), needs.then_some("machine.helper"));
+            if needs {
+                // Sentence 7, and no step offered with it.
+                let n = crate::MachineError::Refused(a).number();
+                assert_eq!(n, 7);
+                assert_eq!(hologram_hv_policy::hv_say::run(n, 0, 0), 7);
+                assert_eq!(hologram_hv_policy::hv_say_step::run(7, 0), 0);
+            }
+        }
         assert_eq!(next(State::Awake, Event::Halted), State::Asleep);
         assert_eq!(next(State::Asleep, Event::Halted), State::Asleep);
     }

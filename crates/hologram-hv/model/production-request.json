@@ -68,6 +68,19 @@
     },
     {
       "package": {
+        "name": "hv_block_new",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Mark.hvBlockNew",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
         "name": "hv_block_wake",
         "version": "1.0.0"
       },
@@ -134,7 +147,7 @@
     {
       "package": {
         "name": "hv_call",
-        "version": "3.0.0"
+        "version": "4.0.0"
       },
       "root": "HvPolicy.Policy.hvCall",
       "targets": [
@@ -277,7 +290,7 @@
     {
       "package": {
         "name": "hv_next",
-        "version": "2.0.0"
+        "version": "3.0.0"
       },
       "root": "HvPolicy.Policy.hvNext",
       "targets": [
@@ -345,6 +358,110 @@
         "version": "1.0.0"
       },
       "root": "HvPolicy.Policy.hvScreen",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_byte",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Start.hvByte",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_form",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Start.hvForm",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_line",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Start.hvLine",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_sleep_form",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Start.hvSleepForm",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_sleep_helper",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Start.hvSleepHelper",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_start",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Start.hvStart",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_started",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Start.hvStarted",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_way_in",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Start.hvWayIn",
       "targets": [
         {
           "id": "rust-core",

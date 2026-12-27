@@ -34,6 +34,9 @@ pub(crate) fn store_err<E: std::fmt::Debug>(what: &'static str) -> impl Fn(E) ->
 /// wake of the sleep `woken` is first checked against it. Without one, the overlay is made in the
 /// scratch folder and the disk keeps nothing.
 ///
+/// `block` is the block size told to Linux: the sleep's own at a wake; at a cold start a new disk's (`hvBlockNew`),
+/// where the disk's mark names none.
+///
 /// # Errors
 ///
 /// [`MachineError`]; [`MachineError::Disk`] for a disk refused by name.
@@ -47,6 +50,7 @@ pub(crate) fn open_disk(
     named: &kappa::Names,
     offsets: Option<&[u64]>,
     woken: Option<&KappaLabel71>,
+    block: u64,
 ) -> Result<KappaDisk, MachineError> {
     let tree_bytes = store
         .get(&tree_k)
@@ -87,19 +91,28 @@ pub(crate) fn open_disk(
     let opened = match (&mark, woken) {
         (Some(m), None) => {
             let last = cfg.last_sleep.as_ref();
-            KappaDisk::reopen(file, base, tree, tree_k, overlay, store.clone(), m, last).map(
-                |mut d| {
-                    // Given at a cold start only when it passes over the machine's sleep (`Config::image`).
-                    if cfg.image == Some(base) {
-                        d.start_without();
-                    }
-                    d
-                },
+            KappaDisk::reopen(
+                file,
+                base,
+                tree,
+                tree_k,
+                overlay,
+                store.clone(),
+                m,
+                last,
+                block,
             )
+            .map(|mut d| {
+                // Given at a cold start only when it passes over the machine's sleep (`Config::image`).
+                if cfg.image == Some(base) {
+                    d.start_without();
+                }
+                d
+            })
         }
         (Some(m), Some(k)) => {
             let other = cfg.image.is_some_and(|i| i != base);
-            disk::wake_check(store, k, m, named, other).and_then(|()| {
+            disk::wake_check(store, k, m, named, other, block).and_then(|()| {
                 let mut d = KappaDisk::new(
                     file,
                     base,
@@ -111,6 +124,7 @@ pub(crate) fn open_disk(
                     store.clone(),
                     Some(m),
                 )?;
+                d.set_block(block);
                 d.take_mark()?;
                 Ok(d)
             })
@@ -129,7 +143,11 @@ pub(crate) fn open_disk(
                     offsets,
                     store.clone(),
                     None,
-                ),
+                )
+                .map(|mut d| {
+                    d.set_block(block);
+                    d
+                }),
                 _ => Err(disk::DiskError::OtherImage),
             }
         }
@@ -189,11 +207,6 @@ pub fn import(
     modules: &Path,
     disk: &Path,
 ) -> Result<(KappaLabel71, Base), MachineError> {
-    let store = PackStore::shared(store_dir).map_err(store_err("open store"))?;
-    let bz = std::fs::read(vmlinuz).map_err(host("read vmlinuz"))?;
-    let elf = boot::vmlinux_from_bzimage(&bz).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
-    boot::Kernel::parse(&elf).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
-    let kernel = store.put("blake3", &elf).map_err(store_err("kernel"))?;
     let agent = std::fs::read(agent).map_err(host("read agent"))?;
     let mut mods = Vec::new();
     // `modules` is the release's `kernel` folder; its `modules.dep` is beside it and names its
@@ -205,9 +218,47 @@ pub fn import(
         let b = std::fs::read(release.join(&m)).map_err(host("read module"))?;
         mods.push(boot::module_file(&m, b).map_err(|e| MachineError::Boot(format!("{e:?}")))?);
     }
-    let initrd = store
-        .put("blake3", &boot::initrd(&agent, &mods))
-        .map_err(store_err("initrd"))?;
+    let initrd = boot::initrd(&agent, &mods);
+    record(store_dir, vmlinuz, &initrd, disk, None)
+}
+
+/// Import a system's own files into `store`, none of them changed: its kernel (`vmlinuz`, unpacked), its first files
+/// (`initrd`, stored byte for byte), the command line it starts with, and its whole disk. The machine starts as the
+/// system does by itself, with no helper of ours inside.
+///
+/// # Errors
+///
+/// [`MachineError::Boot`] for a command line `hvLine` refuses; else as [`import`].
+pub fn import_own(
+    store_dir: &Path,
+    vmlinuz: &Path,
+    initrd: &Path,
+    line: &str,
+    disk: &Path,
+) -> Result<(KappaLabel71, Base), MachineError> {
+    if !Base::line_allowed(line) {
+        return Err(MachineError::Boot(
+            "the command line is empty, too long, or not plain text".into(),
+        ));
+    }
+    let initrd = std::fs::read(initrd).map_err(host("read initrd"))?;
+    record(store_dir, vmlinuz, &initrd, disk, Some(line.to_string()))
+}
+
+/// Store the parts of a machine and its record: what both imports share.
+fn record(
+    store_dir: &Path,
+    vmlinuz: &Path,
+    initrd: &[u8],
+    disk: &Path,
+    own_line: Option<String>,
+) -> Result<(KappaLabel71, Base), MachineError> {
+    let store = PackStore::shared(store_dir).map_err(store_err("open store"))?;
+    let bz = std::fs::read(vmlinuz).map_err(host("read vmlinuz"))?;
+    let elf = boot::vmlinux_from_bzimage(&bz).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
+    boot::Kernel::parse(&elf).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
+    let kernel = store.put("blake3", &elf).map_err(store_err("kernel"))?;
+    let initrd = store.put("blake3", initrd).map_err(store_err("initrd"))?;
     let mut f = File::open(disk).map_err(host("open disk"))?;
     let mut b = hologram_space::PieceTreeBuilder::new();
     let mut buf = vec![0u8; 1 << 20];
@@ -229,6 +280,7 @@ pub fn import(
         disk: disk_k,
         disk_tree,
         disk_path: disk.to_path_buf(),
+        own_line,
     };
     let bk = store
         .put("blake3", &base.encode())
@@ -276,6 +328,19 @@ pub(crate) fn read_record(
     }
     disk::read_answer(Piece::Record, found)?;
     Err(DiskError::Refused(disk::Refusal::SleepLost))
+}
+
+/// Whether the sleep `man` was made as this machine runs, with our helper inside or without (`hvSleepHelper`).
+///
+/// # Errors
+///
+/// [`MachineError::Disk`] with `sleep.image`: it is another machine's sleep.
+pub(crate) fn same_helper(cfg: &Config, man: &Manifest) -> Result<(), MachineError> {
+    let (now, slept) = (u64::from(cfg.helper), u64::from(man.helper));
+    if hologram_hv_policy::hv_sleep_helper::run(now, u64::from(man.form()), slept) {
+        return Ok(());
+    }
+    Err(MachineError::Disk(disk::Refusal::SleepImage))
 }
 
 /// Where each piece `man` names sits in the pack, pages first: as its locator says (`known`), else by the index. A
@@ -359,6 +424,97 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    /// A system's own files are stored as they are, and its record says how it starts and nothing of this computer:
+    /// the same files from another folder give the same name. Any other spelling is refused.
+    #[test]
+    fn a_systems_own_files_are_kept_and_named_alike_everywhere() {
+        let dir = std::env::temp_dir().join(format!("hv-own-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let k = hologram_space::kappa::address_bytes;
+        let record = |place: &str| Base {
+            kernel: k(b"kernel"),
+            initrd: k(b"first files"),
+            disk: k(b"disk"),
+            disk_tree: k(b"tree"),
+            disk_path: dir.join(place),
+            own_line: Some("root=PARTUUID=1 ro console=ttyS0,115200 ".into()),
+        };
+        let (here, there) = (record("here"), record("there"));
+        assert_eq!((here.form(), here.helper()), (2, false));
+        let bytes = here.encode();
+        assert_eq!(bytes, there.encode());
+        let read = Base::decode(&bytes).unwrap();
+        assert_eq!(read.line(), here.line(), "every space of the line is kept");
+        assert_eq!(
+            read,
+            Base {
+                disk_path: std::path::PathBuf::new(),
+                ..here.clone()
+            }
+        );
+        let text = String::from_utf8(bytes).unwrap();
+        for (from, to) in [
+            ("base 2", "base 3"),
+            ("start direct", "start firmware"),
+            ("start direct\n", ""),
+            ("ro console", "ro\u{7}console"),
+            ("line root", "line  root"),
+            ("115200 \n", "115200 \nmore\n"),
+            ("115200 \n", "115200 "),
+        ] {
+            let other = text.replacen(from, to, 1);
+            assert_ne!(other, text);
+            let same = Base::decode(other.as_bytes()).is_some_and(|b| b.line() == here.line());
+            assert!(!same, "{to:?}");
+        }
+        for line in ["", &"x".repeat(2048), "a\nb", "caf\u{e9}"] {
+            assert!(!Base::line_allowed(line));
+            let none = Path::new("none");
+            assert!(matches!(
+                import_own(&dir, none, none, line, none),
+                Err(MachineError::Boot(_))
+            ));
+        }
+        assert!(Base::line_allowed(&"x".repeat(2047)));
+        // Today's machine: its record keeps its bytes, the disk's place included.
+        let ours = Base {
+            own_line: None,
+            ..here
+        };
+        assert_eq!((ours.form(), ours.helper()), (1, true));
+        assert_eq!(ours.line(), crate::layout::CMDLINE);
+        let bytes = ours.encode();
+        assert!(bytes.starts_with(b"hologram-hv base 1\nkernel "));
+        assert_eq!(Base::decode(&bytes).unwrap(), ours);
+        // A sleep wakes only as it slept: with the helper inside, or without.
+        for (now, slept, same) in [
+            (true, true, true),
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            let man = Manifest {
+                helper: slept,
+                block: 4096,
+                mem_bytes: 0,
+                vcpus: 1,
+                backend: Vec::new(),
+                machine: Vec::new(),
+                devices: Vec::new(),
+                disk_base: k(b"disk"),
+                disk_tree: k(b"tree"),
+                disk_bytes: 0,
+                disk_blocks: Vec::new(),
+                ram: Vec::new(),
+            };
+            let cfg = Config {
+                helper: now,
+                ..Config::default()
+            };
+            assert_eq!(same_helper(&cfg, &man).is_ok(), same);
+        }
+    }
+
     /// A base record whose stored bytes no longer match its name is refused, never decoded:
     /// one changed byte inside the pack, behind the index, where opening the store doesn't look.
     #[test]
@@ -373,6 +529,7 @@ mod tests {
             disk: k(3),
             disk_tree: k(4),
             disk_path: dir.join("disk-aaaa.img"),
+            own_line: None,
         };
         let bk = {
             let store = PackStore::shared(&dir).unwrap();
@@ -415,7 +572,11 @@ mod tests {
             ..Config::default()
         };
         let (img_path, names) = (dir.join("img"), Vec::new());
-        let open = || open_disk(&cfg, &store, base, tree_k, &img_path, &names, None, None);
+        let open = || {
+            open_disk(
+                &cfg, &store, base, tree_k, &img_path, &names, None, None, 4096,
+            )
+        };
         let mut got = vec![0u8; 4096];
         for i in 0..64 {
             let mut a = open().unwrap();
@@ -482,7 +643,7 @@ mod tests {
         };
         let img = dir.join("img");
         let names = Vec::new();
-        let open = || open_disk(&cfg, &store, base, tree_k, &img, &names, None, None);
+        let open = || open_disk(&cfg, &store, base, tree_k, &img, &names, None, None, 4096);
         let mut a = open().unwrap();
         a.write(3 * 4096, &[7u8; 4096]).unwrap();
         let before = files(&dir.join("m"));
@@ -519,7 +680,7 @@ mod tests {
             disk_dir: Some(dir.join("m")),
             ..Config::default()
         };
-        assert!(open_disk(&plain, &store, base, tree_k, &img, &names, None, None).is_ok());
+        assert!(open_disk(&plain, &store, base, tree_k, &img, &names, None, None, 4096).is_ok());
         let named = Config {
             disk_dir: Some(dir.join("n")),
             last_sleep: Some(hologram_space::kappa::address_bytes(
@@ -529,14 +690,15 @@ mod tests {
         };
         assert!(
             matches!(
-                open_disk(&named, &store, base, tree_k, &img, &names, None, None),
+                open_disk(&named, &store, base, tree_k, &img, &names, None, None, 4096),
                 Err(MachineError::Disk(disk::Refusal::Missing))
             ),
             "the named last sleep is read, not passed over"
         );
         // Once saved in its own folder, the same lost sleep locks nothing out: the disk opens at its save.
         let block = {
-            let mut d = open_disk(&plain, &store, base, tree_k, &img, &names, None, None).unwrap();
+            let mut d =
+                open_disk(&plain, &store, base, tree_k, &img, &names, None, None, 4096).unwrap();
             d.write(3 * 4096, &[7u8; 4096]).unwrap();
             assert_eq!(d.flush().unwrap(), 1);
             [7u8; 4096]
@@ -545,7 +707,8 @@ mod tests {
             disk_dir: plain.disk_dir.clone(),
             ..named
         };
-        let mut d = open_disk(&saved, &store, base, tree_k, &img, &names, None, None).unwrap();
+        let mut d =
+            open_disk(&saved, &store, base, tree_k, &img, &names, None, None, 4096).unwrap();
         let mut got = [0u8; 4096];
         d.read(3 * 4096, &mut got).unwrap();
         assert!(got == block, "the saved block is read back");
@@ -571,7 +734,7 @@ mod tests {
                     ..Config::default()
                 };
                 let woken = Some(&slept);
-                match open_disk(&cfg, &store, base, tree_k, &img, &names, None, woken) {
+                match open_disk(&cfg, &store, base, tree_k, &img, &names, None, woken, 4096) {
                     Ok(_) => assert!(wakes, "another image is not opened"),
                     Err(e) => {
                         assert_eq!((e.code(), wakes), ("sleep.image", false));
@@ -599,6 +762,8 @@ mod tests {
         };
         let ((page, page_at), (block, block_at)) = (held(&page), held(&block));
         let sleep = |ram: [u8; 32], disk: [u8; 32]| Manifest {
+            helper: true,
+            block: 4096,
             mem_bytes: PAGE,
             vcpus: 1,
             backend: b"test".to_vec(),
@@ -680,7 +845,7 @@ mod tests {
         };
         let img = dir.join("img");
         let names = Vec::new();
-        let open = || open_disk(&cfg, &store, base, tree_k, &img, &names, None, None);
+        let open = || open_disk(&cfg, &store, base, tree_k, &img, &names, None, None, 4096);
         {
             let mut a = open().unwrap();
             a.write(3 * 4096, &[7u8; 4096]).unwrap();

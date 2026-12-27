@@ -36,6 +36,13 @@ pub struct Config {
     /// to name. An engine is given it for a cold start only when that start passes over the machine's sleep; the
     /// disk's next mark then names it.
     pub image: Option<KappaLabel71>,
+    /// Our helper is inside: the handle and a cold start take it from the machine's record ([`Base::helper`]). A
+    /// sleep wakes only as it slept, with the helper or without (`hvSleepHelper`).
+    pub helper: bool,
+    /// The caller's own list says that the machine started without its last sleep and has saved its disk since
+    /// ([`crate::native::NativeMachine::passed_over`]): it starts from the disk then, and that sleep only gives the
+    /// shared folder's files (`hvWayIn`).
+    pub passed_over: bool,
     /// Names the guest may reach (and their subdomains); empty means no network at all.
     pub allow: Vec<String>,
     /// Copy the guest's console to standard error as it is written.
@@ -62,6 +69,8 @@ impl Default for Config {
             disk_dir: None,
             last_sleep: None,
             image: None,
+            helper: true,
+            passed_over: false,
             allow: Vec::new(),
             echo_console: false,
             listeners: Listeners::default(),
@@ -78,20 +87,67 @@ impl Default for Config {
 pub struct Base {
     /// The kernel's ELF (unpacked once from the pinned `vmlinuz`).
     pub kernel: KappaLabel71,
-    /// The initrd (agent and modules).
+    /// The initrd: our agent and modules, or the system's own first files, byte for byte.
     pub initrd: KappaLabel71,
     /// The published disk.
     pub disk: KappaLabel71,
     /// Its 1 MiB piece table.
     pub disk_tree: KappaLabel71,
-    /// Where the disk's bytes are on this computer.
+    /// Where the disk's bytes are on this computer. The second form of the record does not hold it: it is empty there
+    /// until the caller names the place, so the same system has the same name on every computer.
     pub disk_path: PathBuf,
+    /// The system's own kernel command line, for a machine that starts from the system's own files, with no helper of
+    /// ours inside; `None` for one that starts with ours.
+    pub own_line: Option<String>,
 }
 
+/// The longest command line the kernel takes whole on x86-64 (its limit is 2,048 bytes, the closing zero included).
+const LINE_LIMIT: u64 = 2047;
+/// The word of a second-form record for a kernel entered directly, with no firmware (`hvStart`).
+const START_DIRECT: &str = "direct";
+
 impl Base {
+    /// Whether our helper is inside: a system that starts from its own files has none.
+    #[must_use]
+    pub fn helper(&self) -> bool {
+        self.own_line.is_none()
+    }
+
+    /// The record's form (`hvForm`).
+    #[must_use]
+    pub fn form(&self) -> u64 {
+        let own_line = u64::from(self.own_line.is_some());
+        hologram_hv_policy::hv_form::run(own_line, u64::from(self.helper()))
+    }
+
+    /// The kernel command line it starts with.
+    #[must_use]
+    pub fn line(&self) -> &str {
+        self.own_line.as_deref().unwrap_or(crate::layout::CMDLINE)
+    }
+
+    /// Whether `line` may be a system's own command line (`hvByte`, `hvLine`).
+    #[must_use]
+    pub fn line_allowed(line: &str) -> bool {
+        let not_plain = |b: &u8| !hologram_hv_policy::hv_byte::run(u64::from(*b));
+        let odd = line.as_bytes().iter().filter(|b| not_plain(b)).count();
+        hologram_hv_policy::hv_line::run(line.len() as u64, LINE_LIMIT, odd as u64)
+    }
+
     /// The base as a small text record (itself stored as a κ).
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
+        if self.form() == 2 {
+            return format!(
+                "hologram-hv base 2\nkernel {}\ninitrd {}\ndisk {}\ndisk_tree {}\nstart {START_DIRECT}\nline {}\n",
+                self.kernel.as_str(),
+                self.initrd.as_str(),
+                self.disk.as_str(),
+                self.disk_tree.as_str(),
+                self.line()
+            )
+            .into_bytes();
+        }
         format!(
             "hologram-hv base 1\nkernel {}\ninitrd {}\ndisk {}\ndisk_tree {}\ndisk_path {}\n",
             self.kernel.as_str(),
@@ -103,26 +159,41 @@ impl Base {
         .into_bytes()
     }
 
-    /// The dual of [`Base::encode`].
+    /// The dual of [`Base::encode`]. A second-form record has one spelling only: anything but the bytes `encode` gives
+    /// is refused, and so is a start word (`hvStart`) or a command line the rules do not allow.
     #[must_use]
     pub fn decode(b: &[u8]) -> Option<Self> {
         let t = std::str::from_utf8(b).ok()?;
         let mut lines = t.lines();
-        if lines.next()? != "hologram-hv base 1" {
-            return None;
-        }
+        let form = match lines.next()? {
+            "hologram-hv base 1" => 1,
+            "hologram-hv base 2" => 2,
+            _ => return None,
+        };
         let mut get = |k: &str| -> Option<String> {
             let l = lines.next()?;
             l.strip_prefix(k)?.strip_prefix(' ').map(str::to_string)
         };
         let label = |s: String| KappaLabel71::from_bytes(s.as_bytes()).ok();
-        Some(Self {
+        let mut base = Self {
             kernel: label(get("kernel")?)?,
             initrd: label(get("initrd")?)?,
             disk: label(get("disk")?)?,
             disk_tree: label(get("disk_tree")?)?,
-            disk_path: PathBuf::from(get("disk_path")?),
-        })
+            disk_path: PathBuf::new(),
+            own_line: None,
+        };
+        // The start word's number: 0 for a record that has none, 1 for `direct`, 2 for one this engine does not know.
+        let word = if form == 1 {
+            base.disk_path = PathBuf::from(get("disk_path")?);
+            0
+        } else {
+            let word = if get("start")? == START_DIRECT { 1 } else { 2 };
+            base.own_line = Some(get("line").filter(|l| Self::line_allowed(l))?);
+            word
+        };
+        let known = hologram_hv_policy::hv_start::run(form, word) == 1;
+        (known && (form == 1 || base.encode() == b)).then_some(base)
     }
 }
 
@@ -244,6 +315,8 @@ pub enum MachineError {
     Outside(&'static str),
     /// The disk refuses by name (HCI-117 to HCI-123).
     Disk(crate::disk::Refusal),
+    /// The same, after Linux had run in this start.
+    Stopped(crate::disk::Refusal),
 }
 
 impl From<crate::disk::DiskError> for MachineError {
@@ -267,7 +340,7 @@ impl MachineError {
         match self {
             Self::Refused(a) => a.code().unwrap_or("machine.failed"),
             Self::Outside(_) => "machine.call",
-            Self::Disk(r) => crate::disk::refusal_name(*r as u8),
+            Self::Disk(r) | Self::Stopped(r) => crate::disk::refusal_name(*r as u8),
             _ => "machine.failed",
         }
     }
@@ -279,6 +352,7 @@ impl MachineError {
         match self.code() {
             "machine.grant" => 1,
             "machine.busy" => 2,
+            "machine.helper" => 7,
             "disk.missing" => 8,
             "disk.mark" => 9,
             "disk.unsaved" => 10,
@@ -303,19 +377,24 @@ impl std::error::Error for MachineError {}
 
 /// The lifecycle, held to the model.
 #[derive(Debug, Clone, Copy)]
-pub struct Lifecycle(State);
-
-impl Default for Lifecycle {
-    fn default() -> Self {
-        Self(State::Asleep)
-    }
+pub struct Lifecycle {
+    state: State,
+    helper: bool,
 }
 
 impl Lifecycle {
+    /// An asleep machine; `helper`: our helper is inside.
+    #[must_use]
+    pub fn new(helper: bool) -> Self {
+        Self {
+            state: State::Asleep,
+            helper,
+        }
+    }
     /// The current state.
     #[must_use]
     pub fn state(self) -> State {
-        self.0
+        self.state
     }
     /// The model's answer to `call` from `window` now; a refusal is an error.
     ///
@@ -323,7 +402,7 @@ impl Lifecycle {
     ///
     /// [`MachineError::Refused`].
     pub fn check(self, window: Window, call: Call) -> Result<Answer, MachineError> {
-        let a = policy::answer(window, self.0, call);
+        let a = policy::answer(window, self.state, call, self.helper);
         match a.code() {
             None => Ok(a),
             Some(_) => Err(MachineError::Refused(a)),
@@ -331,7 +410,7 @@ impl Lifecycle {
     }
     /// Move by `event`, as the model says.
     pub fn on(&mut self, event: Event) {
-        self.0 = policy::next(self.0, event);
+        self.state = policy::next(self.state, event);
     }
 }
 

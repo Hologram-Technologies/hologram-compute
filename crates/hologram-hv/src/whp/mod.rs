@@ -25,7 +25,7 @@ use hologram_space::{KappaLabel71, KappaStore};
 
 use crate::agent_proto;
 use crate::base::{host, open_disk, places, read_record, store_err};
-pub use crate::base::{import, load_base, workspace_of};
+pub use crate::base::{import, import_own, load_base, workspace_of};
 use crate::boot;
 use crate::disk::{read_answer, KappaDisk, Piece};
 use crate::insn;
@@ -533,7 +533,7 @@ impl WhpMachine {
             vsock.set_wake(Arc::new(move || k.notify()));
         }
         Ok(Self {
-            life: Lifecycle::default(),
+            life: Lifecycle::new(cfg.helper),
             cfg,
             bus,
             vcpus: Vec::new(),
@@ -578,18 +578,22 @@ impl WhpMachine {
         Ok(())
     }
 
-    fn wait_agent(&mut self, t0: Instant, limit: Duration) -> Result<(), MachineError> {
+    /// Wait until the start is over, as `hvStarted` says: our helper answered, or, without one, the processors run.
+    fn wait_started(&mut self, t0: Instant, limit: Duration) -> Result<(), MachineError> {
         while t0.elapsed() < limit {
             if self.bus.stop.load(Ordering::SeqCst) {
                 return Err(MachineError::Host(self.why()));
             }
-            if let Some(mut s) = self.vsock.connect(agent_proto::PORT) {
-                if agent_proto::call(&mut s, "", "", Duration::from_millis(500)).is_some() {
-                    self.agent = Some(s);
-                    self.ready_after = t0.elapsed();
-                    self.life.on(Event::Ready);
-                    return Ok(());
-                }
+            if self.cfg.helper {
+                self.agent = self.vsock.connect(agent_proto::PORT).and_then(|mut s| {
+                    agent_proto::call(&mut s, "", "", Duration::from_millis(500)).map(|_| s)
+                });
+            }
+            let event = crate::policy::started(self.cfg.helper, self.agent.is_some(), true);
+            if event != Event::Nothing {
+                self.ready_after = t0.elapsed();
+                self.life.on(event);
+                return Ok(());
             }
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -613,6 +617,10 @@ impl WhpMachine {
     /// [`MachineError`].
     pub fn boot(cfg: Config, base: &Base) -> Result<Self, MachineError> {
         let t0 = Instant::now();
+        let cfg = Config {
+            helper: base.helper(),
+            ..cfg
+        };
         let store = PackStore::shared(&cfg.store).map_err(store_err("open store"))?;
         // The store reads by its index, unverified: the kernel and the start files are compared
         // with their names, as a wake compares its manifest, before any byte is placed.
@@ -647,7 +655,7 @@ impl WhpMachine {
         }
         ram.write(initrd_at, &initrd)
             .map_err(|_| MachineError::Boot("initrd".into()))?;
-        let writes = boot::start_info(mem, initrd_at, initrd.len() as u64, layout::CMDLINE)
+        let writes = boot::start_info(mem, initrd_at, initrd.len() as u64, base.line())
             .into_iter()
             .chain(boot::acpi_tables(cfg.vcpus))
             .chain(std::iter::once((
@@ -669,6 +677,7 @@ impl WhpMachine {
             &Vec::new(),
             None,
             None,
+            hologram_hv_policy::hv_block_new::run(base.form()),
         )?;
         store.forget_index();
         let workspace: Workspace =
@@ -678,7 +687,7 @@ impl WhpMachine {
         enter(&m.bus.part, kernel.pvh_entry).map_err(MachineError::Host)?;
         m.life.on(Event::Wake);
         m.start()?;
-        m.wait_agent(t0, Duration::from_secs(60))?;
+        m.wait_started(t0, Duration::from_secs(60))?;
         Ok(m)
     }
 
@@ -699,6 +708,7 @@ impl WhpMachine {
                 String::from_utf8_lossy(&man.backend)
             )));
         }
+        crate::base::same_helper(&cfg, &man)?;
         let offsets = places(&store, &man, located.map(|(o, _)| o))?;
         let (ram_off, disk_off) = offsets.split_at(man.ram.len());
         let names: Arc<Vec<(u64, [u8; 32], u64)>> = Arc::new(
@@ -719,6 +729,7 @@ impl WhpMachine {
             &man.disk_blocks,
             Some(disk_off),
             Some(snapshot),
+            man.block,
         )?;
         store.forget_index();
         let workspace: Workspace =
@@ -736,7 +747,7 @@ impl WhpMachine {
         // A screen of another size than the one it slept with: the guest is told now.
         m.bus.poll(Slot::Gpu);
         drop(man);
-        m.wait_agent(t0, Duration::from_secs(30))?;
+        m.wait_started(t0, Duration::from_secs(30))?;
         Ok(m)
     }
 
@@ -1098,14 +1109,16 @@ impl WhpMachine {
             );
         }
 
-        let (base, tree, disk_bytes) = {
+        let (base, tree, disk_bytes, block) = {
             let d = self
                 .disk
                 .lock()
                 .map_err(|_| MachineError::Host("disk".into()))?;
-            (d.base_kappa, d.tree_kappa, d.len())
+            (d.base_kappa, d.tree_kappa, d.len(), u64::from(d.block()))
         };
         let man = Manifest {
+            helper: self.cfg.helper,
+            block,
             mem_bytes: ram.len(),
             vcpus: self.bus.vcpus,
             backend: BACKEND.to_vec(),
