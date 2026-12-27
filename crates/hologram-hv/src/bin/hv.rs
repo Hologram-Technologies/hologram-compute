@@ -81,6 +81,7 @@ fn main() {
             .map_or_else(std::env::temp_dir, PathBuf::from),
         disk_dir: None,
         last_sleep: None,
+        image: None,
         allow: a
             .get("allow")
             .map(|v| v.split(',').map(str::to_string).collect())

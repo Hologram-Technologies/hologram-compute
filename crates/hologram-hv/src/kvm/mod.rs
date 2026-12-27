@@ -669,21 +669,20 @@ impl KvmMachine {
         // The locator the sleep wrote says where the manifest and every named piece are, and
         // which pages the guest needed first; without it the index answers by name.
         rss_trace("store open");
-        let located = store.read_locator(snapshot);
+        // A locator that cannot be read now is passed over here: the index answers by name, or the wake stops.
+        let located = store.read_locator(snapshot).unwrap_or(None);
         let bytes = match &located {
             Some((m, _, _)) => m.clone(),
             None => store
                 .get(snapshot)
-                .map_err(store_err("manifest"))?
-                .ok_or_else(|| MachineError::Store("manifest not in the store".into()))?
+                .map_err(store_err(crate::machine::SLEEP_UNREADABLE))?
+                .ok_or_else(|| MachineError::Store(crate::machine::SLEEP_UNREADABLE.into()))?
                 .to_vec(),
         };
         if hologram_space::kappa::address_bytes(&bytes) != *snapshot {
-            return Err(MachineError::Store(
-                "the manifest is not what its name names".into(),
-            ));
+            return Err(MachineError::Store(crate::machine::SLEEP_UNREADABLE.into()));
         }
-        let man = Manifest::decode(&bytes).map_err(store_err("manifest"))?;
+        let man = Manifest::decode(&bytes).map_err(store_err(crate::machine::SLEEP_UNREADABLE))?;
         drop(bytes);
         if man.backend != BACKEND {
             return Err(MachineError::Boot(format!(
@@ -699,9 +698,13 @@ impl KvmMachine {
                         .iter()
                         .chain(&man.disk_blocks)
                         .map(|(_, d)| {
-                            store.locate(d).map(|l| l.0).ok_or_else(|| {
-                                MachineError::Store("a named piece is not in the store".into())
-                            })
+                            store
+                                .locate(d)
+                                .map_err(store_err("index"))?
+                                .map(|l| l.0)
+                                .ok_or_else(|| {
+                                    MachineError::Store("a named piece is not in the store".into())
+                                })
                         })
                         .collect::<Result<_, _>>()?,
                     Vec::new(),

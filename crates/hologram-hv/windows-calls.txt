@@ -26,7 +26,6 @@ call WHvGetVirtualProcessorXsaveState                 read its wide registers
 call WHvSetVirtualProcessorXsaveState                 write them
 call WHvGetVirtualProcessorInterruptControllerState2  read its interrupt state
 call WHvSetVirtualProcessorInterruptControllerState2  write it
-call WHvGetVirtualProcessorCpuidOutput                what it says about itself
 call WHvRequestInterrupt                              raise an interrupt
 
 # Memory, and this process's own use of memory and time (src/whp/mem.rs, src/whp/sys.rs)
@@ -36,6 +35,9 @@ call GetCurrentProcess                                this process, for the thre
 call GetProcessTimes                                  processor time used
 call K32GetProcessMemoryInfo                          memory in use
 call K32QueryWorkingSetEx                             which pages are in memory
+
+# The disk's working file (src/whp/sys.rs)
+call DeviceIoControl                                  mark it sparse, so Windows does not fill it with zeros first
 
 value WHvCapabilityCodeHypervisorPresent
 value WHvCapabilityCodeSyntheticProcessorFeaturesBanks

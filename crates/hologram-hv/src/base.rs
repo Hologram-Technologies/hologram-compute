@@ -75,6 +75,11 @@ pub(crate) fn open_disk(
     #[cfg(windows)]
     std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0400_0000);
     let overlay = options.open(&ov_path).map_err(host("overlay"))?;
+    // On a file system that has no sparse files the overlay still works, slower, and says so.
+    #[cfg(windows)]
+    if let Err(e) = crate::whp::sys::set_sparse(&overlay) {
+        eprintln!("hv: the disk's working file is not sparse ({e}): first writes will be slow");
+    }
     #[cfg(not(windows))]
     let _ = std::fs::remove_file(&ov_path);
     let mark = cfg.disk_dir.as_ref().map(|d| d.join("mark"));
@@ -83,30 +88,40 @@ pub(crate) fn open_disk(
             let last = cfg.last_sleep.as_ref();
             KappaDisk::reopen(file, base, tree, tree_k, overlay, store.clone(), m, last)
         }
-        (Some(m), Some(k)) => disk::wake_check(store, k, m).and_then(|()| {
-            KappaDisk::new(
-                file,
-                base,
-                tree,
-                tree_k,
-                overlay,
-                named,
-                offsets,
-                store.clone(),
-                Some(m),
-            )
-        }),
-        (None, _) => KappaDisk::new(
-            file,
-            base,
-            tree,
-            tree_k,
-            overlay,
-            named,
-            offsets,
-            store.clone(),
-            None,
-        ),
+        (Some(m), Some(k)) => {
+            let other = cfg.image.is_some_and(|i| i != base);
+            disk::wake_check(store, k, m, named, other).and_then(|()| {
+                KappaDisk::new(
+                    file,
+                    base,
+                    tree,
+                    tree_k,
+                    overlay,
+                    named,
+                    offsets,
+                    store.clone(),
+                    Some(m),
+                )
+            })
+        }
+        (None, woken) => {
+            // No folder to compare: the rule is asked about the image alone.
+            let other = woken.is_some() && cfg.image.is_some_and(|i| i != base);
+            match hologram_hv_policy::hv_disk_fits::run(0, 0, u64::from(other), 0, 0, 0) {
+                0 => KappaDisk::new(
+                    file,
+                    base,
+                    tree,
+                    tree_k,
+                    overlay,
+                    named,
+                    offsets,
+                    store.clone(),
+                    None,
+                ),
+                _ => Err(disk::DiskError::OtherImage),
+            }
+        }
     };
     let mut disk = opened.map_err(MachineError::from)?;
     if let Some(l) = lock {
@@ -218,20 +233,19 @@ pub fn import(
 /// [`MachineError::Store`].
 pub fn workspace_of(store_dir: &Path, snapshot: &Snapshot) -> Result<Vec<u8>, MachineError> {
     let store = PackStore::shared(store_dir).map_err(store_err("open store"))?;
-    let bytes = match store.read_locator(snapshot) {
+    // A locator that cannot be read now is passed over here: the index answers by name, or the wake stops.
+    let bytes = match store.read_locator(snapshot).unwrap_or(None) {
         Some((m, _, _)) => m,
         None => store
             .get(snapshot)
-            .map_err(store_err("manifest"))?
-            .ok_or_else(|| MachineError::Store("manifest not in the store".into()))?
+            .map_err(store_err(crate::machine::SLEEP_UNREADABLE))?
+            .ok_or_else(|| MachineError::Store(crate::machine::SLEEP_UNREADABLE.into()))?
             .to_vec(),
     };
     if hologram_space::kappa::address_bytes(&bytes) != *snapshot {
-        return Err(MachineError::Store(
-            "the manifest is not what its name names".into(),
-        ));
+        return Err(MachineError::Store(crate::machine::SLEEP_UNREADABLE.into()));
     }
-    let man = Manifest::decode(&bytes).map_err(store_err("manifest"))?;
+    let man = Manifest::decode(&bytes).map_err(store_err(crate::machine::SLEEP_UNREADABLE))?;
     let bad = || MachineError::Store("device state".into());
     let mut r = Reader::new(&man.devices);
     Serial::new().restore(&mut r).ok_or_else(bad)?;
@@ -437,9 +451,58 @@ mod tests {
             ..Config::default()
         };
         assert!(
-            open_disk(&named, &store, base, tree_k, &img, &names, None, None).is_err(),
+            matches!(
+                open_disk(&named, &store, base, tree_k, &img, &names, None, None),
+                Err(MachineError::Disk(disk::Refusal::Missing))
+            ),
             "the named last sleep is read, not passed over"
         );
+        // Once saved in its own folder, the same lost sleep locks nothing out: the disk opens at its save.
+        let block = {
+            let mut d = open_disk(&plain, &store, base, tree_k, &img, &names, None, None).unwrap();
+            d.write(3 * 4096, &[7u8; 4096]).unwrap();
+            assert_eq!(d.flush().unwrap(), 1);
+            [7u8; 4096]
+        };
+        let saved = Config {
+            disk_dir: plain.disk_dir.clone(),
+            ..named
+        };
+        let mut d = open_disk(&saved, &store, base, tree_k, &img, &names, None, None).unwrap();
+        let mut got = [0u8; 4096];
+        d.read(3 * 4096, &mut got).unwrap();
+        assert!(got == block, "the saved block is read back");
+        drop(d);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A wake of a sleep over another image than the machine's is refused in its own words, with a disk folder and
+    /// without one: never as `disk.wake`, which starts cold.
+    #[test]
+    fn a_sleep_of_another_image_is_refused_in_its_own_words() {
+        let (dir, store, base, tree_k) = image_place("other-image");
+        let img = dir.join("img");
+        let names = Vec::new();
+        let slept = store.put("blake3", b"a sleep").unwrap();
+        for disk_dir in [Some(dir.join("m")), None] {
+            for (image, wakes) in [(Some(base), true), (None, true), (Some(tree_k), false)] {
+                let cfg = Config {
+                    disk_dir: disk_dir.clone(),
+                    scratch: dir.join("scratch"),
+                    image,
+                    ..Config::default()
+                };
+                let woken = Some(&slept);
+                match open_disk(&cfg, &store, base, tree_k, &img, &names, None, woken) {
+                    Ok(_) => assert!(wakes, "another image is not opened"),
+                    Err(MachineError::Store(why)) => {
+                        assert!(!wakes && why == "this sleep belongs to another image");
+                    }
+                    Err(_) => panic!("refused for another reason"),
+                }
+            }
+        }
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }

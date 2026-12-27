@@ -314,12 +314,18 @@ impl PackStore {
             .open(&path)?;
         let pack = File::open(&path)?;
         let end = append.metadata()?.len();
-        let covered = fs::File::open(dir.join("index")).ok().and_then(|mut f| {
-            let mut h = [0u8; 16];
-            f.read_exact(&mut h).ok()?;
-            (&h[..8] == INDEX_MAGIC)
-                .then(|| u64::from_le_bytes(h[8..16].try_into().unwrap_or_default()))
-        });
+        // Only an index that is absent is none: one that cannot be read now refuses the open.
+        let covered = match File::open(dir.join("index")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            other => {
+                let mut h = [0u8; 16];
+                match other?.read_exact(&mut h) {
+                    Err(e) if e.kind() != io::ErrorKind::UnexpectedEof => return Err(e),
+                    read => (read.is_ok() && &h[..8] == INDEX_MAGIC)
+                        .then(|| u64::from_le_bytes(h[8..16].try_into().unwrap_or_default())),
+                }
+            }
+        };
         let (index, good, _) = if covered == Some(end) {
             (None, end, false)
         } else {
@@ -539,13 +545,21 @@ impl PackStore {
     }
 
     /// Where the piece named by `digest` is: its body's offset in the pack, and its length.
-    pub fn locate(&self, digest: &[u8; 32]) -> Option<(u64, u32)> {
-        self.with_index(|i| i.get(digest).copied()).ok().flatten()
+    ///
+    /// # Errors
+    ///
+    /// An index that cannot be read now: never the same as a piece that is not held.
+    pub fn locate(&self, digest: &[u8; 32]) -> Result<Option<(u64, u32)>, StoreError> {
+        self.with_index(|i| i.get(digest).copied())
     }
 
     /// Whether the piece named by `digest` is held.
-    pub fn has_digest(&self, digest: &[u8; 32]) -> bool {
-        self.locate(digest).is_some()
+    ///
+    /// # Errors
+    ///
+    /// As [`PackStore::locate`].
+    pub fn has_digest(&self, digest: &[u8; 32]) -> Result<bool, StoreError> {
+        Ok(self.locate(digest)?.is_some())
     }
 
     /// Put `bytes` already known to hash to `digest` (the caller hashed them): skips the second
@@ -559,7 +573,7 @@ impl PackStore {
         if self.broken.load(Ordering::SeqCst) {
             return Err(StoreError::BackendFailure(BROKEN));
         }
-        if let Some(off) = self.held(digest) {
+        if let Some(off) = self.held(digest)? {
             return Ok((off, false));
         }
         let len = u32::try_from(bytes.len()).map_err(|_| StoreError::OutOfRange)?;
@@ -572,7 +586,7 @@ impl PackStore {
             return Err(StoreError::BackendFailure(BROKEN));
         }
         // Another thread may have put it between the check and the lock.
-        if let Some(off) = self.held(digest) {
+        if let Some(off) = self.held(digest)? {
             return Ok((off, false));
         }
         // One program writes to a store at a time: the first put takes the writer lock (the
@@ -581,7 +595,7 @@ impl PackStore {
         // record go only with the lock held and the pack's length the end this store knows.
         let locked = self.take_writer(&mut g)?;
         // A copy past the disk's end counts once the writer has written it again.
-        if let Some(off) = self.held(digest) {
+        if let Some(off) = self.held(digest)? {
             return Ok((off, false));
         }
         let same = g.0.metadata().map_err(|e| io_err(&e))?.len() == g.1;
@@ -664,13 +678,15 @@ impl PackStore {
 
     /// Where a good copy of the piece named by `digest` is held: the copy the index names is read
     /// and hashed, and a damaged one is not taken as held (the caller then appends a new one).
-    fn held(&self, digest: &[u8; 32]) -> Option<u64> {
-        let (off, len) = self.locate(digest)?;
+    fn held(&self, digest: &[u8; 32]) -> Result<Option<u64>, StoreError> {
+        let Some((off, len)) = self.locate(digest)? else {
+            return Ok(None);
+        };
         if !self.counts(off, len) {
-            return None;
+            return Ok(None);
         }
-        let copy = self.get_at(off, len as usize).ok()?;
-        (blake3::hash(&copy).as_bytes() == digest).then_some(off)
+        let copy = self.get_at(off, len as usize).ok();
+        Ok(copy.and_then(|c| (blake3::hash(&c).as_bytes() == digest).then_some(off)))
     }
 
     /// The pack's length: where the next record goes.
@@ -718,7 +734,7 @@ impl PackStore {
     ///
     /// The filesystem's.
     pub fn get_digest(&self, digest: &[u8; 32]) -> Result<Option<Vec<u8>>, StoreError> {
-        match self.locate(digest) {
+        match self.locate(digest)? {
             Some((off, len)) => self.get_at(off, len as usize).map(Some),
             None => Ok(None),
         }
@@ -745,9 +761,16 @@ impl PackStore {
     ) -> io::Result<()> {
         let (moff, mlen) = self
             .locate(&blake3_digest(manifest).map_err(|_| io::Error::other("label"))?)
+            .map_err(|e| io::Error::other(format!("index: {e:?}")))?
             .ok_or_else(|| io::Error::other("manifest not stored"))?;
         let p = self.locator_path(manifest);
-        fs::create_dir_all(p.parent().unwrap_or(&self.dir))?;
+        let loc = p.parent().unwrap_or(&self.dir);
+        if !loc.try_exists()? {
+            fs::create_dir_all(loc)?;
+            // The new folder's own name, once; Windows opens no folder for this.
+            #[cfg(unix)]
+            File::open(&self.dir)?.sync_all()?;
+        }
         let mut b = Vec::with_capacity(8 * (4 + offsets.len() + hot.len()));
         for v in [moff, u64::from(mlen), offsets.len() as u64]
             .into_iter()
@@ -757,7 +780,17 @@ impl PackStore {
         {
             b.extend_from_slice(&v.to_le_bytes());
         }
-        fs::write(p, b)
+        // Whole and on the disk before it has its name: a cut file under it would refuse the sleep.
+        let tmp = p.with_extension("tmp");
+        let mut f = File::create(&tmp)?;
+        f.write_all(&b)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(tmp, &p)?;
+        // The name too, before the sleep is told; Windows opens no folder for this.
+        #[cfg(unix)]
+        File::open(loc)?.sync_all()?;
+        Ok(())
     }
 
     /// Record, after the locator of `manifest`, the κ of the disk's mark when the sleep was made,
@@ -768,44 +801,84 @@ impl PackStore {
     /// The filesystem's.
     pub fn mark_locator(&self, manifest: &KappaLabel71, mark: &KappaLabel71) -> io::Result<()> {
         let d = blake3_digest(mark).map_err(|_| io::Error::other("label"))?;
-        OpenOptions::new()
+        let mut f = OpenOptions::new()
             .append(true)
-            .open(self.locator_path(manifest))?
-            .write_all(&d)
+            .open(self.locator_path(manifest))?;
+        f.write_all(&d)?;
+        // On the disk before the sleep is told: the mark is kept nowhere else.
+        f.sync_all()
     }
 
-    /// The κ of the disk's mark recorded with the sleep `manifest`, if one was.
-    #[must_use]
-    pub fn locator_mark(&self, manifest: &KappaLabel71) -> Option<KappaLabel71> {
-        let b = fs::read(self.locator_path(manifest)).ok()?;
+    /// The κ of the disk's mark recorded with the sleep `manifest`, or `None` when none was: the
+    /// locator is whole and ends right after its hot pages.
+    ///
+    /// # Errors
+    ///
+    /// A locator that cannot be read now, or is cut or damaged: never the same as no mark. An absent one is
+    /// [`io::ErrorKind::NotFound`], and what it means is the caller's to say.
+    pub fn locator_mark(&self, manifest: &KappaLabel71) -> io::Result<Option<KappaLabel71>> {
+        let b = fs::read(self.locator_path(manifest))?;
         let word = |i: usize| -> Option<usize> {
-            let w: [u8; 8] = b.get(i * 8..i * 8 + 8)?.try_into().ok()?;
+            let at = i.checked_mul(8)?;
+            let w: [u8; 8] = b.get(at..at.checked_add(8)?)?.try_into().ok()?;
             usize::try_from(u64::from_le_bytes(w)).ok()
         };
-        let n = word(2)?;
-        let h = word(3 + n)?;
-        let tail = b.get((4 + n + h) * 8..)?;
-        let d: [u8; 32] = tail.try_into().ok()?;
-        Some(blake3_kappa(&d))
+        let tail = || -> Option<&[u8]> {
+            let n = word(2)?;
+            let h = word(n.checked_add(3)?)?;
+            b.get(n.checked_add(h)?.checked_add(4)?.checked_mul(8)?..)
+        };
+        match tail() {
+            Some([]) => Ok(None),
+            Some(t) if t.len() == 32 => Ok(t.try_into().ok().map(|d: [u8; 32]| blake3_kappa(&d))),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the sleep's locator is cut or damaged",
+            )),
+        }
     }
 
     /// What [`PackStore::write_locator`] recorded for `manifest`, if this pack has it: the
-    /// manifest's own bytes (unverified), the offsets, and the hot pages.
-    #[must_use]
-    pub fn read_locator(&self, manifest: &KappaLabel71) -> Option<(Vec<u8>, Vec<u64>, Vec<u64>)> {
-        let b = fs::read(self.locator_path(manifest)).ok()?;
+    /// manifest's own bytes (unverified), the offsets, and the hot pages. `None` for a locator
+    /// that is absent or damaged: one whose counts reach past its file or its pack.
+    ///
+    /// # Errors
+    ///
+    /// The filesystem's, for a locator or a pack that cannot be read now.
+    #[allow(clippy::type_complexity)]
+    pub fn read_locator(
+        &self,
+        manifest: &KappaLabel71,
+    ) -> io::Result<Option<(Vec<u8>, Vec<u64>, Vec<u64>)>> {
+        let b = match fs::read(self.locator_path(manifest)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            read => read?,
+        };
         let v: Vec<u64> = b
             .as_chunks::<8>()
             .0
             .iter()
             .map(|c| u64::from_le_bytes(*c))
             .collect();
-        let (moff, mlen, n) = (*v.first()?, *v.get(1)?, *v.get(2)? as usize);
-        let offsets = v.get(3..3 + n)?.to_vec();
-        let h = *v.get(3 + n)? as usize;
-        let hot = v.get(4 + n..4 + n + h)?.to_vec();
-        let man = self.get_at(moff, usize::try_from(mlen).ok()?).ok()?;
-        Some((man, offsets, hot))
+        let end = self.pack.metadata()?.len();
+        // Every count is held against what is there before it is added to, or room is made for it.
+        let parts = || {
+            let (moff, mlen, n) = (*v.first()?, *v.get(1)?, *v.get(2)? as usize);
+            v.get(n..)?;
+            let offsets = v.get(3..3 + n)?.to_vec();
+            let h = *v.get(3 + n)? as usize;
+            v.get(h..)?;
+            let hot = v.get(4 + n..4 + n + h)?.to_vec();
+            moff.checked_add(mlen).filter(|e| *e <= end)?;
+            Some((moff, usize::try_from(mlen).ok()?, offsets, hot))
+        };
+        let Some((moff, mlen, offsets, hot)) = parts() else {
+            return Ok(None);
+        };
+        let mut man = vec![0u8; mlen];
+        read_at(&self.pack, &mut man, moff)?;
+        self.read.fetch_add(mlen as u64, Ordering::Relaxed);
+        Ok(Some((man, offsets, hot)))
     }
 }
 
@@ -824,8 +897,10 @@ impl KappaStore for PackStore {
         Ok(self.get_digest(&d)?.map(Bytes::from))
     }
 
+    /// `false` also when the index cannot be read now, which the trait's answer cannot say; the put or get that follows
+    /// says it.
     fn contains(&self, kappa: &KappaLabel71) -> bool {
-        blake3_digest(kappa).is_ok_and(|d| self.has_digest(&d))
+        blake3_digest(kappa).is_ok_and(|d| self.has_digest(&d).unwrap_or(false))
     }
 
     fn pin(&self, kappa: &KappaLabel71) -> Result<(), StoreError> {
@@ -912,7 +987,7 @@ mod tests {
         {
             let s = PackStore::open(&dir).unwrap();
             assert_eq!(
-                s.read_locator(&k1),
+                s.read_locator(&k1).unwrap(),
                 Some((b"one page".to_vec(), vec![off], vec![7]))
             );
             assert_eq!(s.get_at(off, 15).unwrap(), b"after the index");
@@ -1021,8 +1096,46 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// A sleep's mark, after its locator: the locator still reads the same; an old locator, or a
-    /// tail that is not 32 bytes, reads as unmarked and never past the end.
+    /// An index that cannot be read is an error to whoever asks for a piece, and to the open, never a piece not held;
+    /// only `contains`, a yes or no, cannot say it.
+    #[test]
+    fn an_unreadable_index_is_never_a_piece_not_held() {
+        let dir = std::env::temp_dir().join(format!("hv-pack-unread-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let k = {
+            let s = PackStore::open(&dir).unwrap();
+            let k = s.put("blake3", b"held").unwrap();
+            s.flush().unwrap();
+            k
+        };
+        let s = PackStore::open(&dir).unwrap();
+        let whole = fs::read(dir.join("index")).unwrap();
+        fs::write(dir.join("index"), &whole[..whole.len() - 1]).unwrap();
+        let before = s.end();
+        assert!(s.get(&k).is_err() && s.locate(&blake3_digest(&k).unwrap()).is_err());
+        assert!(s.has_digest(&blake3_digest(&k).unwrap()).is_err());
+        assert!(!s.contains(&k), "a yes or no cannot say it");
+        assert!(s.put("blake3", b"new").is_err());
+        assert_eq!(s.end(), before, "the refused put wrote nothing");
+        fs::write(dir.join("index"), &whole).unwrap();
+        assert_eq!(s.get(&k).unwrap().unwrap().as_ref(), b"held");
+        drop(s);
+        // The same at the open: eight bytes, or a folder in the index's place, refuse it until the index is back.
+        fs::write(dir.join("index"), &whole[..8]).unwrap();
+        assert!(PackStore::open(&dir).is_err(), "a cut index");
+        fs::remove_file(dir.join("index")).unwrap();
+        fs::create_dir(dir.join("index")).unwrap();
+        assert!(PackStore::open(&dir).is_err(), "an index not readable now");
+        fs::remove_dir(dir.join("index")).unwrap();
+        fs::write(dir.join("index"), &whole).unwrap();
+        let s = PackStore::open(&dir).unwrap();
+        assert_eq!(s.get(&k).unwrap().unwrap().as_ref(), b"held");
+        drop(s);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A sleep's mark, after its locator: the locator still reads the same; an old locator
+    /// reads as unmarked; one absent, cut, or that cannot be read is an error.
     #[test]
     fn a_locator_mark_and_old_locators() {
         let dir = std::env::temp_dir().join(format!("hv-pack-mark-{}", std::process::id()));
@@ -1030,12 +1143,16 @@ mod tests {
         let s = PackStore::open(&dir).unwrap();
         let k = s.put("blake3", b"a sleep").unwrap();
         s.write_locator(&k, &[11, 12], &[3]).unwrap();
-        assert_eq!(s.locator_mark(&k), None, "an old locator is unmarked");
+        assert_eq!(
+            s.locator_mark(&k).unwrap(),
+            None,
+            "an old locator is unmarked"
+        );
         let mark = hologram_space::kappa::address_bytes(b"a mark");
         s.mark_locator(&k, &mark).unwrap();
-        assert_eq!(s.locator_mark(&k), Some(mark));
+        assert_eq!(s.locator_mark(&k).unwrap(), Some(mark));
         assert_eq!(
-            s.read_locator(&k),
+            s.read_locator(&k).unwrap(),
             Some((b"a sleep".to_vec(), vec![11, 12], vec![3])),
             "a marked locator reads the same"
         );
@@ -1045,13 +1162,40 @@ mod tests {
             let mut b = whole.clone();
             b.resize(cut, 0);
             fs::write(&path, &b).unwrap();
-            assert_eq!(
-                s.locator_mark(&k),
-                None,
-                "a tail of {} bytes",
-                cut + 32 - whole.len()
-            );
+            let e = s
+                .locator_mark(&k)
+                .expect_err("a cut mark is an error, never no mark");
+            assert_eq!(e.kind(), io::ErrorKind::InvalidData);
         }
+        // A damaged count, too large to be one: an error, never a panic. Its third word says how many offsets follow.
+        let mut b = whole.clone();
+        b[16..24].copy_from_slice(&(1u64 << 61).to_le_bytes());
+        fs::write(&path, &b).unwrap();
+        let e = s.locator_mark(&k).expect_err("a damaged count");
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        b[16..24].copy_from_slice(&u64::MAX.to_le_bytes());
+        fs::write(&path, &b).unwrap();
+        assert_eq!(
+            s.read_locator(&k).unwrap(),
+            None,
+            "a damaged count is no locator"
+        );
+        // The manifest's own length, far past the pack: no room is made for it.
+        let mut b = whole.clone();
+        b[8..16].copy_from_slice(&(1u64 << 45).to_le_bytes());
+        fs::write(&path, &b).unwrap();
+        assert_eq!(
+            s.read_locator(&k).unwrap(),
+            None,
+            "a damaged length is no locator"
+        );
+        // Absent is only "no such file"; one that is there and cannot be read is another error.
+        let absent =
+            |s: &PackStore| s.locator_mark(&k).unwrap_err().kind() == io::ErrorKind::NotFound;
+        fs::remove_file(&path).unwrap();
+        assert!(absent(&s), "an absent locator");
+        fs::create_dir(&path).unwrap();
+        assert!(!absent(&s), "one that cannot be read");
         drop(s);
         let _ = fs::remove_dir_all(&dir);
     }
