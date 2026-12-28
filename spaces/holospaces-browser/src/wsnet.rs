@@ -209,25 +209,26 @@ impl Egress for WsEgress {
         }
     }
 
-    fn send(&mut self, id: u32, data: &[u8]) {
+    fn send(&mut self, id: u32, data: &[u8]) -> usize {
         let mut s = self.shared.borrow_mut();
         if matches!(
             s.conns.get(&id).map(|c| c.status),
             Some(EgressStatus::Closed)
         ) {
-            return;
+            return 0;
         }
         let mut frame = Vec::with_capacity(5 + data.len());
         frame.push(OP_DATA);
         frame.extend_from_slice(&id.to_be_bytes());
         frame.extend_from_slice(data);
         s.send_frame(frame);
+        data.len()
     }
 
     fn close(&mut self, id: u32) {
         let mut s = self.shared.borrow_mut();
-        if let Some(c) = s.conns.get_mut(&id) {
-            c.status = EgressStatus::Closed;
+        if s.conns.remove(&id).is_none() {
+            return; // said once
         }
         let mut frame = Vec::with_capacity(5);
         frame.push(OP_CLOSE);

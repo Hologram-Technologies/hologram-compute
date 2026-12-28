@@ -13,12 +13,11 @@
 //! are none until one is asked for, and each is first put to the model (`hvForward`).
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use hologram_emulator::emulator::net::{Egress, EgressStatus, Nat, StdIngress, GUEST_MAC};
+use hologram_emulator::emulator::net::{Egress, EgressStatus, Nat, Socket, StdIngress, GUEST_MAC};
 
 use super::{Device, GuestMem, Queue, F_VERSION_1};
 use crate::policy;
@@ -29,7 +28,7 @@ const MAX_FRAME: usize = 65_536;
 
 enum Conn {
     Resolving(Receiver<Option<TcpStream>>),
-    Open { s: TcpStream, out: Vec<u8> },
+    Open(Socket),
     Closed,
 }
 
@@ -70,7 +69,6 @@ impl PolicyEgress {
                                 TcpStream::connect_timeout(&a, Duration::from_secs(10)).ok()
                             });
                         if let Some(s) = &stream {
-                            let _ = s.set_nonblocking(true);
                             let _ = s.set_nodelay(true);
                         }
                         let _ = reply.send(stream);
@@ -92,6 +90,13 @@ impl PolicyEgress {
         self.next = self.next.wrapping_add(1).max(1);
         self.conns.insert(id, c);
         id
+    }
+
+    fn socket(&mut self, id: u32) -> Option<&mut Socket> {
+        match self.conns.get_mut(&id) {
+            Some(Conn::Open(s)) => Some(s),
+            _ => None,
+        }
     }
 }
 
@@ -125,57 +130,29 @@ impl Egress for PolicyEgress {
         };
         if let Conn::Resolving(rx) = c {
             match rx.try_recv() {
-                Ok(Some(s)) => *c = Conn::Open { s, out: Vec::new() },
+                Ok(Some(s)) => *c = Conn::Open(Socket::new(s)),
                 Ok(None) | Err(TryRecvError::Disconnected) => *c = Conn::Closed,
                 Err(TryRecvError::Empty) => return EgressStatus::Connecting,
             }
         }
         match c {
-            Conn::Open { .. } => EgressStatus::Open,
+            Conn::Open(s) => s.status(),
             Conn::Resolving(_) => EgressStatus::Connecting,
             Conn::Closed => EgressStatus::Closed,
         }
     }
 
     fn recv(&mut self, id: u32) -> Vec<u8> {
-        let Some(Conn::Open { s, .. }) = self.conns.get_mut(&id) else {
-            return Vec::new();
-        };
-        let mut buf = vec![0u8; 16384];
-        match s.read(&mut buf) {
-            Ok(0) => {
-                self.conns.insert(id, Conn::Closed);
-                Vec::new()
-            }
-            Ok(n) => {
-                buf.truncate(n);
-                buf
-            }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => Vec::new(),
-            Err(_) => {
-                self.conns.insert(id, Conn::Closed);
-                Vec::new()
-            }
-        }
+        self.socket(id).map(Socket::recv).unwrap_or_default()
     }
 
-    fn send(&mut self, id: u32, data: &[u8]) {
-        let Some(Conn::Open { s, out }) = self.conns.get_mut(&id) else {
-            return;
-        };
-        out.extend_from_slice(data);
-        while !out.is_empty() {
-            match s.write(out) {
-                Ok(0) => break,
-                Ok(n) => {
-                    out.drain(..n);
-                }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(_) => {
-                    self.conns.insert(id, Conn::Closed);
-                    return;
-                }
-            }
+    fn send(&mut self, id: u32, data: &[u8]) -> usize {
+        self.socket(id).map_or(0, |s| s.send(data))
+    }
+
+    fn finish(&mut self, id: u32) {
+        if let Some(s) = self.socket(id) {
+            s.finish();
         }
     }
 
@@ -232,6 +209,8 @@ pub struct Net {
     egress: PolicyEgress,
     forwards: Forwards,
     pending: VecDeque<Vec<u8>>,
+    /// What the connections' clock counts from.
+    since: Instant,
 }
 
 impl Net {
@@ -243,6 +222,7 @@ impl Net {
             egress,
             forwards,
             pending: VecDeque::new(),
+            since: Instant::now(),
         }
     }
 
@@ -299,6 +279,7 @@ impl Device for Net {
         self.deliver(queues, mem) || used
     }
     fn poll(&mut self, queues: &mut [Queue], mem: &dyn GuestMem) -> bool {
+        self.nat.clock(self.since.elapsed().as_millis() as u64);
         self.nat.poll(&mut self.egress);
         if let Ok(mut i) = self.forwards.0.lock() {
             self.nat.poll_ingress(&mut *i);
@@ -309,11 +290,12 @@ impl Device for Net {
         self.pending.clear();
     }
     /// The names behind the addresses the guest was given: it may still use them after a wake.
+    /// And the ends of its connections: at the wake it is told that each broke off.
     fn save(&self) -> Vec<u8> {
-        self.nat.save_names()
+        self.nat.save()
     }
     fn restore(&mut self, state: &[u8]) {
-        self.nat.restore_names(state);
+        self.nat.restore(state);
     }
 }
 
@@ -476,8 +458,310 @@ mod tests {
             // Still so after another sleep.
             let mut again = net();
             again.restore(&woken.save());
+            // First it hears that the connection it had open broke off (RST and ACK).
+            let told = again.nat.take_rx().expect("the open connection");
+            assert_eq!(
+                told[14 + 20 + 2..][..2],
+                40_000u16.to_be_bytes(),
+                "list {i}"
+            );
+            assert_eq!(told[14 + 20 + 13], 0x14, "list {i}");
             assert_eq!(ask(&mut again, "third.example"), None, "list {i}");
             assert_eq!(connect(&mut again, 40_000, old), "198.18.0.1", "list {i}");
         }
+    }
+}
+
+/// Connections to a listener on this computer, put where a looked-up one would stand, so that
+/// nothing leaves the computer.
+#[cfg(test)]
+mod streams {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    const SYN: u8 = 2;
+    const FIN: u8 = 1;
+    const RST: u8 = 4;
+    const ACK: u8 = 16;
+    const FAR: [u8; 4] = [198, 18, 9, 9];
+    const ROOM: usize = 262_144;
+
+    /// One connection as Linux sees it, and its far side.
+    struct Guest {
+        net: Net,
+        far: Option<TcpStream>,
+        port: u16,
+        seq: u32,
+        ack: u32,
+        window: usize,
+        /// The marks Linux was told, and the bytes it got.
+        marks: u8,
+        got: Vec<u8>,
+    }
+
+    impl Guest {
+        /// Connected, on `port`, over `net`.
+        fn on(net: Net, port: u16) -> Self {
+            let l = TcpListener::bind("127.0.0.1:0").expect("a listener");
+            let s = TcpStream::connect(l.local_addr().expect("its address")).expect("connected");
+            let far = l.accept().expect("accepted").0;
+            far.set_nonblocking(true).expect("not blocking");
+            let mut g = Self {
+                net,
+                far: Some(far),
+                port,
+                seq: 1,
+                ack: 0,
+                window: 0,
+                marks: 0,
+                got: Vec::new(),
+            };
+            let id = g.net.egress.next;
+            g.say(SYN, &[]);
+            g.net.egress.conns.insert(id, Conn::Open(Socket::new(s)));
+            g.round();
+            g.say(ACK, &[]);
+            g.round();
+            g.marks = 0;
+            g
+        }
+
+        fn new() -> Self {
+            let net = Net::new(PolicyEgress::new(Vec::new()), Forwards::default());
+            Self::on(net, 40_000)
+        }
+
+        fn say(&mut self, flags: u8, data: &[u8]) {
+            let mut t = vec![0u8; 20];
+            t[0..2].copy_from_slice(&self.port.to_be_bytes());
+            t[2..4].copy_from_slice(&80u16.to_be_bytes());
+            t[4..8].copy_from_slice(&self.seq.to_be_bytes());
+            t[8..12].copy_from_slice(&self.ack.to_be_bytes());
+            (t[12], t[13], t[14], t[15]) = (5 << 4, flags, 0xff, 0xff);
+            t.extend_from_slice(data);
+            let mut f = vec![0u8; 34];
+            f[6..12].copy_from_slice(&GUEST_MAC);
+            (f[12], f[14], f[22], f[23]) = (8, 0x45, 64, 6);
+            f[16..18].copy_from_slice(&(20 + t.len() as u16).to_be_bytes());
+            f[26..30].copy_from_slice(&[10, 0, 2, 15]);
+            f[30..34].copy_from_slice(&FAR);
+            f.extend_from_slice(&t);
+            self.net.nat.on_guest_frame(&f, &mut self.net.egress);
+        }
+
+        /// One round of the engine, and what Linux is told in it.
+        fn round(&mut self) {
+            self.net.nat.poll(&mut self.net.egress);
+            self.hear();
+        }
+
+        fn hear(&mut self) {
+            while let Some(f) = self.net.nat.take_rx() {
+                let t = &f[34..];
+                let number = |at: usize| u32::from_be_bytes(t[at..at + 4].try_into().expect("4"));
+                let data = &t[usize::from(t[12] >> 4) * 4..];
+                self.got.extend_from_slice(data);
+                self.marks |= t[13] & (FIN | RST);
+                let marks = u32::from(t[13] & (SYN | FIN) != 0);
+                (self.ack, self.seq) = (number(4) + data.len() as u32 + marks, number(8));
+                self.window = u16::from_be_bytes([t[14], t[15]]).into();
+            }
+        }
+
+        /// Rounds until `enough`, with Linux acknowledging what it got; fails after 20 seconds.
+        fn until(&mut self, what: &str, mut enough: impl FnMut(&mut Self) -> bool) {
+            let t = Instant::now();
+            while !enough(self) {
+                assert!(t.elapsed() < Duration::from_secs(20), "{what}");
+                self.round();
+                self.say(ACK, &[]);
+            }
+        }
+
+        /// Linux sends as long as the window lets it, up to `n` bytes: how many were taken.
+        fn upload(&mut self, n: usize) -> usize {
+            let mut sent = 0;
+            while sent < n && self.window > 0 {
+                let before = self.seq;
+                let part = 1460.min(self.window).min(n - sent);
+                let data: Vec<u8> = (sent..sent + part).map(|i| (i % 251) as u8).collect();
+                self.say(ACK, &data);
+                self.hear();
+                sent += self.seq.wrapping_sub(before) as usize;
+            }
+            sent
+        }
+
+        /// What the far side has now, at most `most` bytes of it.
+        fn far_reads(&mut self, most: usize) -> Vec<u8> {
+            let mut b = vec![0u8; most];
+            let n = self.far.as_mut().map_or(0, |f| f.read(&mut b).unwrap_or(0));
+            b.truncate(n);
+            b
+        }
+
+        fn held(&self) -> usize {
+            self.net.egress.conns.len()
+        }
+    }
+
+    /// `n` bytes as `upload` sends them.
+    fn right(b: &[u8]) -> bool {
+        b.iter().enumerate().all(|(i, v)| *v == (i % 251) as u8)
+    }
+
+    #[test]
+    fn what_waits_is_limited_and_all_of_it_arrives_over_a_slow_line() {
+        let mut g = Guest::new();
+        let (all, mut sent, mut got) = (4 << 20, 0, Vec::new());
+        // The far side reads nothing: Linux is stopped by the window, with one room full.
+        while g.window > 0 {
+            sent += g.upload(1460);
+            if g.window == 0 {
+                g.round();
+            }
+        }
+        let waits = g.net.nat.save().len();
+        assert!(waits < 100, "a sleep keeps no content: {waits}");
+        g.until("the upload arrives", |g| {
+            let b = g.far_reads(16 << 10);
+            got.extend_from_slice(&b);
+            if sent < all && g.window > 0 {
+                sent += g.upload((all - sent).min(1460));
+            }
+            got.len() >= all && sent >= all
+        });
+        assert_eq!(got.len(), sent);
+    }
+
+    #[test]
+    fn everything_sent_before_closing_arrives_in_order_and_then_the_end() {
+        let mut g = Guest::new();
+        let sent = g.upload(ROOM);
+        assert!(sent > 0);
+        g.say(FIN | ACK, &[]);
+        let (mut got, mut end) = (Vec::new(), false);
+        g.until("the end arrives", |g| {
+            let mut b = [0u8; 4096];
+            match g.far.as_mut().expect("the far side").read(&mut b) {
+                Ok(0) => end = true,
+                Ok(n) => got.extend_from_slice(&b[..n]),
+                Err(_) => {}
+            }
+            end
+        });
+        assert_eq!(got.len(), sent);
+        assert!(right(&got));
+    }
+
+    #[test]
+    fn an_answer_after_linux_said_all_arrives_and_then_nothing_is_held() {
+        let mut g = Guest::new();
+        g.say(ACK, b"ask");
+        g.hear();
+        g.say(FIN | ACK, &[]);
+        let mut asked = Vec::new();
+        g.until("the question arrives", |g| {
+            asked.extend_from_slice(&g.far_reads(16));
+            asked == b"ask"
+        });
+        for _ in 0..50 {
+            g.round();
+            g.say(ACK, &[]);
+        }
+        assert_eq!(g.held(), 1, "the far side may still answer");
+        g.far
+            .as_mut()
+            .expect("far")
+            .write_all(b"late")
+            .expect("sent");
+        g.far = None;
+        g.until("the answer arrives", |g| g.marks & FIN != 0);
+        assert_eq!((g.got.as_slice(), g.marks), (&b"late"[..], FIN));
+        g.until("let go", |g| g.held() == 0);
+    }
+
+    #[test]
+    fn a_thousand_broken_off_by_linux_leave_nothing_held() {
+        let mut net = Net::new(PolicyEgress::new(Vec::new()), Forwards::default());
+        for i in 0..1000 {
+            let mut g = Guest::on(net, 30_000 + i);
+            g.say(RST, &[]);
+            g.round();
+            assert_eq!(g.held(), 0);
+            net = g.net;
+        }
+    }
+
+    #[test]
+    fn a_download_the_far_side_breaks_off_is_told_as_broken_off() {
+        let mut g = Guest::new();
+        g.say(ACK, b"ask");
+        g.round();
+        std::thread::sleep(Duration::from_millis(100));
+        g.far = None; // with something unread: the system breaks the connection off
+        g.until("Linux is told", |g| g.marks != 0);
+        assert_eq!((g.marks, g.held()), (RST, 0));
+    }
+
+    #[test]
+    fn a_dead_connection_found_while_sending_is_let_go_and_told() {
+        let mut g = Guest::new();
+        g.far
+            .as_mut()
+            .expect("far")
+            .write_all(b"part")
+            .expect("sent");
+        g.until("the part arrives", |g| g.got == b"part");
+        g.far = None;
+        g.until("Linux is told", |g| {
+            if g.marks & RST == 0 && g.held() > 0 {
+                g.say(ACK, b"more");
+                g.hear();
+            }
+            g.held() == 0
+        });
+        assert_ne!(g.marks & RST, 0);
+    }
+
+    #[test]
+    fn a_far_side_that_stays_silent_after_linux_said_all_is_let_go_after_four_minutes() {
+        let mut g = Guest::new();
+        g.net.nat.clock(1_000);
+        g.say(FIN | ACK, &[]);
+        g.round();
+        g.net.nat.clock(240_999);
+        g.round();
+        assert_eq!((g.held(), g.marks), (1, 0));
+        g.net.nat.clock(241_000);
+        g.round();
+        assert_eq!((g.held(), g.marks), (0, RST));
+        // Open on both sides it may be quiet as long as it likes.
+        let mut g = Guest::new();
+        g.net.nat.clock(86_400_000);
+        g.round();
+        assert_eq!((g.held(), g.marks), (1, 0));
+    }
+
+    #[test]
+    fn after_a_sleep_with_a_full_room_linux_is_told_that_it_broke_off() {
+        let mut g = Guest::new();
+        g.upload(ROOM);
+        let (state, seq, ack) = (g.net.save(), g.seq, g.ack);
+        g.net = Net::new(PolicyEgress::new(Vec::new()), Forwards::default());
+        g.net.restore(&state);
+        g.hear();
+        assert_eq!(g.marks, RST, "without Linux saying anything");
+        assert_eq!(
+            (g.seq, g.ack),
+            (seq, ack),
+            "with the counters Linux expects"
+        );
+        // And whoever still sends, as after an older sleep, is told so too.
+        g.marks = 0;
+        g.say(ACK, b"more");
+        g.hear();
+        assert_eq!(g.marks, RST);
     }
 }
