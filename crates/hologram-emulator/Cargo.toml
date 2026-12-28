@@ -24,6 +24,11 @@ dlmalloc = { version = "0.2", features = ["global"], optional = true }
 # for tests that compare them with the x86-64 interpreter.
 wasmi = { version = "=2.0.0-beta.2", default-features = false, optional = true }
 
+# How much of a connection may wait and when it ends (hvStream*, the model's). The printed rules
+# need 64-bit atomics; a chip without them takes no connection (emulator/net.rs, `closed`).
+[target.'cfg(target_has_atomic = "64")'.dependencies]
+hologram-hv-policy = { workspace = true }
+
 # The system-emulator codemodule (ADR-009 execution surface) is built FROM this crate as a wasm32
 # `cdylib` — `scripts/build-emulator.sh` runs `cargo rustc -p hologram-emulator --features codemodule
 # --crate-type cdylib`. The `crate-type` stays the default `lib` so normal builds produce no cdylib.

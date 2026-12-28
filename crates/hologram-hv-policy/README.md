@@ -44,6 +44,10 @@ Each package's `src/lib.rs` is carried here unedited, as one module per root (`s
 | `hv_closing` | whether a closing window waits for its machines | rust-core |
 | `hv_name` | whether a machine's name is used, made or refused | rust-core |
 | `hv_sleep_kept` | whether an earlier sleep is kept beside a new one | rust-core |
+| `hv_stream_next` | what a guest's connection does next: goes on, tells one side of the end, is let go or broken off | rust-core |
+| `hv_stream_say_again` | whether the guest is told again how much may be sent | rust-core |
+| `hv_stream_takes` | whether bytes still fit into a connection's waiting room | rust-core |
+| `hv_stream_window` | how much the guest may send now | rust-core |
 
 Each module's entry point is `run`.
 

@@ -3,6 +3,11 @@
 //! Every module below is a byte-for-byte copy of the `src/lib.rs` of a package `lexlean
 //! production build` emitted; its entry point is `run`. The lints are off for them because they
 //! are generated code, held to their provenance digests rather than to this crate's style.
+//!
+//! The emulator asks `hv_stream_*` where there is no standard library too; the one rule that needs
+//! it is left out there.
+
+#![cfg_attr(any(target_arch = "wasm32", target_os = "none"), no_std)]
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
@@ -109,6 +114,7 @@ pub mod hv_input;
 #[path = "gen/hv_line.rs"]
 pub mod hv_line;
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "none")))]
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_listed.rs"]
@@ -203,6 +209,26 @@ pub mod hv_start_without;
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_started.rs"]
 pub mod hv_started;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_stream_next.rs"]
+pub mod hv_stream_next;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_stream_say_again.rs"]
+pub mod hv_stream_say_again;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_stream_takes.rs"]
+pub mod hv_stream_takes;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_stream_window.rs"]
+pub mod hv_stream_window;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]

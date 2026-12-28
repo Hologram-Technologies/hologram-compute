@@ -667,8 +667,8 @@ pub fn f1(v0: u64, v1: u64) -> bool {
                     let a13 = 8193u64;
                     if nat_eq(a12, a13) {
                         let a14 = v1;
-                        let a15 = 0u64;
-                        if nat_eq(a14, a15) {
+                        let a15 = 512u64;
+                        if nat_lt(a14, a15) {
                             true
                         } else {
                             let a16 = v1;
