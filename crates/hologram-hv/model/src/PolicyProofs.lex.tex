@@ -409,6 +409,31 @@ theorem{
   axioms: [Classical.choice, Quot.sound, propext]
 }
 
+definition{
+  name: breaksV6SpecialIsPrivate,
+  parameters: [g1 : Nat, port : Nat, listed : Nat],
+  result: Bool,
+  body: ((((Policy::hvEgress6 8193 g1 port listed) =? (Policy::egressPrivate)) && (not ((g1 <? 512) || (g1 =? 3512)))) || ((not ((Policy::hvEgress6 8193 g1 port listed) =? (Policy::egressPrivate))) && ((g1 <? 512) || (g1 =? 3512))))
+}
+
+theorem{
+  name: v6SpecialIsPrivate,
+  parameters: [g1 : Nat, port : Nat, listed : Nat],
+  statement: ((breaksV6SpecialIsPrivate g1 port listed) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::egressAllow,
+      Policy::egressNotListed,
+      Policy::egressPort,
+      Policy::egressPrivate,
+      Policy::globalV6,
+      Policy::hvEgress6,
+      breaksV6SpecialIsPrivate
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
 theorem{
   name: subdomainListed,
   parameters: [],
