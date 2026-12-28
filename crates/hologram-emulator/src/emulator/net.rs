@@ -359,7 +359,7 @@ impl Nat {
     }
 
     /// The machine's clock, before each poll: milliseconds from any start. Without it every poll
-    /// counts as [`POLL_MS`].
+    /// counts as `POLL_MS`.
     pub fn clock(&mut self, ms: u64) {
         (self.now, self.clocked) = (ms, true);
     }
