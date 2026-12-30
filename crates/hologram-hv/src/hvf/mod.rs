@@ -30,6 +30,7 @@ use crate::virtio::blk::Blk;
 use crate::virtio::fs::{Workspace, P9};
 use crate::virtio::gpu::{Display, Frame};
 use crate::virtio::net::Forwards;
+use crate::virtio::GuestMem;
 use crate::virtio::Transport;
 use mem::GuestRam;
 use uart::Pl011;
@@ -431,20 +432,16 @@ fn run_loop(id: u64, exit: *mut sys::Exit, bus: &Bus, stop: &AtomicBool) {
             bus.halt("hv_vcpu_run");
             break;
         }
-        // SAFETY: the framework owns `exit` for the life of this vCPU; we only read it.
-        let ex = unsafe { &*exit };
-        if ex.reason == sys::EXIT_CANCELED {
+        let Some((reason, syndrome, gpa)) = sys::exit_view(exit) else {
+            continue;
+        };
+        if reason == sys::EXIT_CANCELED {
             continue;
         }
-        if ex.reason != sys::EXIT_EXCEPTION {
+        if reason != sys::EXIT_EXCEPTION {
             continue;
         }
-        if !handle_exception(
-            id,
-            bus,
-            ex.exception.syndrome,
-            ex.exception.physical_address,
-        ) {
+        if !handle_exception(id, bus, syndrome, gpa) {
             break;
         }
     }
@@ -573,7 +570,7 @@ impl Engine for HvfMachine {
         self.workspace.clone()
     }
     fn adopt_workspace(&self, saved: &[u8]) {
-        if let Ok(fs) = hologram_emulator::emulator::ninep::from_snapshot(saved) {
+        if let Some(fs) = hologram_emulator::emulator::ninep::from_snapshot(saved) {
             if let Ok(mut w) = self.workspace.lock() {
                 *w = fs;
             }

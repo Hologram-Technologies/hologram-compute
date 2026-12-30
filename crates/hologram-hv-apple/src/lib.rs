@@ -183,3 +183,14 @@ pub fn set_spi(intid: u32, level: bool) {
 pub fn x(n: u32) -> u32 {
     n
 }
+
+/// Reason, syndrome and guest physical address of the last exit.
+#[must_use]
+pub fn exit_view(exit: *mut Exit) -> Option<(u32, u64, u64)> {
+    if exit.is_null() {
+        return None;
+    }
+    // SAFETY: the framework owns `exit` for the life of the vCPU that created it.
+    let e = unsafe { &*exit };
+    Some((e.reason, e.exception.syndrome, e.exception.physical_address))
+}

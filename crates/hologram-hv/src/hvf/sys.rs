@@ -73,3 +73,9 @@ pub fn set_spi(intid: u32, level: bool) {
 pub fn x(n: u32) -> u32 {
     hologram_hv_apple::x(n)
 }
+
+/// Reason, syndrome and guest physical address of the last exit.
+#[must_use]
+pub fn exit_view(exit: *mut Exit) -> Option<(u32, u64, u64)> {
+    hologram_hv_apple::exit_view(exit)
+}
