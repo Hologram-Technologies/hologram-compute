@@ -39,7 +39,7 @@ use crate::layout::{self, Slot, PAGE};
 use crate::machine::{Base, Config, Lifecycle, MachineError, Output, Snapshot, Stats};
 use crate::pack::PackStore;
 use crate::policy::{self, Event};
-use crate::virtio::blk::Blk;
+use crate::virtio::blk::{Blk, Seen};
 use crate::virtio::fs::{Workspace, P9};
 use crate::virtio::gpu::{Display, Frame, Gpu};
 use crate::virtio::input::{Input, InputDevice, InputHost, Kind};
@@ -65,6 +65,8 @@ struct Bus {
     com1: EventFd,
     transports: Vec<Mutex<Transport>>,
     irqs: Vec<EventFd>,
+    /// The line that says the fresh number changed.
+    fresh: EventFd,
     kick: EventFd,
     stop: AtomicBool,
     why: Mutex<Option<String>>,
@@ -332,9 +334,13 @@ pub struct KvmMachine {
     keys: InputHost,
     pointer: InputHost,
     forwards: Forwards,
+    /// What the guest last did with its disk.
+    disk_seen: Seen,
     /// RAM names, ascending: the page, its digest, and where its piece sits in the pack. Shared
     /// with the pager.
     names: Arc<Vec<(u64, [u8; 32], u64)>>,
+    /// Its devices by name: a machine from before the fresh number has none until it starts anew.
+    parts: Vec<[u8; 4]>,
     /// Whether KVM logs dirty pages (`HV_DIRTY_LOG=1`); otherwise a sleep looks at every resident
     /// page and hashes it, which costs the guest nothing while it runs.
     dirty_log: bool,
@@ -386,19 +392,25 @@ impl KvmMachine {
             vm.register_irqfd(&fd, s.gsi()).map_err(host("irqfd"))?;
             irqs.push(fd);
         }
+        let fresh = EventFd::new(libc::EFD_NONBLOCK).map_err(host("eventfd"))?;
+        vm.register_irqfd(&fresh, layout::FRESH_GSI)
+            .map_err(host("irqfd"))?;
 
         let disk = Arc::new(Mutex::new(p.disk));
         let vsock = VsockHost::new();
         let display = Display::new(cfg.display);
         let (keys, pointer) = (InputHost::default(), InputHost::default());
         let forwards = Forwards::default();
+        let blk = Blk::new(disk.clone());
+        let disk_seen = blk.seen();
         // In `Slot` order.
         let transports = vec![
-            Mutex::new(Transport::new(Box::new(Blk::new(disk.clone())))),
+            Mutex::new(Transport::new(Box::new(blk))),
             Mutex::new(Transport::new(Box::new(P9::new(p.workspace.clone())))),
             Mutex::new(Transport::new(Box::new(Net::new(
                 PolicyEgress::new(cfg.allow.clone()),
                 forwards.clone(),
+                cfg.helper,
             )))),
             Mutex::new(Transport::new(Box::new(Vsock::new(vsock.clone())))),
             Mutex::new(Transport::new(Self::screen_device(&cfg, &display))),
@@ -431,6 +443,7 @@ impl KvmMachine {
             com1,
             transports,
             irqs,
+            fresh,
             kick: EventFd::new(libc::EFD_NONBLOCK).map_err(host("eventfd"))?,
             stop: AtomicBool::new(false),
             why: Mutex::new(None),
@@ -474,7 +487,9 @@ impl KvmMachine {
             keys,
             pointer,
             forwards,
+            disk_seen,
             names: Arc::new(Vec::new()),
+            parts: crate::base::parts_now(),
             dirty_log,
             hot: Vec::new(),
             pager: p.pager,
@@ -670,6 +685,7 @@ impl KvmMachine {
             vcpu::setup(v, &m.cpuids[i], (i == 0).then_some(kernel.pvh_entry))
                 .map_err(MachineError::Host)?;
         }
+        m.fresh_number()?;
         m.life.on(Event::Wake);
         m.start(fds, msrs)?;
         mem::trim();
@@ -699,6 +715,7 @@ impl KvmMachine {
         }
         let (known, hot) = located.unzip();
         crate::base::same_helper(&cfg, &man)?;
+        let parts = crate::base::same_made(&man)?;
         let offsets = places(&store, &man, known)?;
         let hot = hot.unwrap_or_default();
         rss_trace("manifest decoded");
@@ -796,6 +813,8 @@ impl KvmMachine {
         m.names = names;
         m.restore_machine(&man.machine, &fds)?;
         m.restore_devices(&man.devices)?;
+        m.parts = parts;
+        m.fresh_number()?;
         // A page that could not be had while the machine was put together: no processor has
         // run, and the wake is refused by the name `hvReadCode` gave the read.
         if let Some(why) = m.bus.why.lock().ok().and_then(|w| w.clone()) {
@@ -844,6 +863,14 @@ impl KvmMachine {
         for (i, v) in fds.iter().enumerate() {
             vcpu::restore(v, &self.cpuids[i], r.bytes().map_err(|_| bad())?)
                 .map_err(MachineError::Host)?;
+        }
+        Ok(())
+    }
+
+    /// The fresh number is written and its message made ready. To be called before any processor runs.
+    fn fresh_number(&self) -> Result<(), MachineError> {
+        if crate::base::fresh_number(&*self.bus.ram, &self.parts, crate::base::drawn)? {
+            let _ = self.bus.fresh.write(1);
         }
         Ok(())
     }
@@ -1152,6 +1179,8 @@ fn device_loop(bus: &Bus) {
                 bus.raise(i);
             }
         }
+        bus.poll(Slot::Keys);
+        bus.poll(Slot::Pointer);
     }
 }
 
@@ -1450,6 +1479,7 @@ impl KvmMachine {
             vcpus: self.cfg.vcpus,
             backend: BACKEND.to_vec(),
             machine,
+            made: Some(crate::base::made(&self.parts)),
             devices,
             disk_base: base,
             disk_tree: tree,
@@ -1550,6 +1580,9 @@ impl crate::machine::Engine for KvmMachine {
     }
     fn send_input(&self, input: Input) -> bool {
         KvmMachine::send_input(self, input)
+    }
+    fn disk_seen(&self) -> (u64, u64) {
+        self.disk_seen.look()
     }
     fn forwards(&self) -> Forwards {
         KvmMachine::forwards(self)

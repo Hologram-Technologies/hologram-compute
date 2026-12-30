@@ -39,6 +39,11 @@ call K32QueryWorkingSetEx                             which pages are in memory
 # The disk's working file (src/whp/sys.rs)
 call DeviceIoControl                                  mark it sparse, so Windows does not fill it with zeros first
 
+# A fresh random number for a machine that wakes, and word of the computer's own sleep (src/whp/sys.rs)
+call BCryptGenRandom                                  a random number from Windows; without one a wake is refused
+call PowerRegisterSuspendResumeNotification           hear that the computer goes to sleep, and that it is back
+call PowerUnregisterSuspendResumeNotification         stop hearing it
+
 value WHvCapabilityCodeHypervisorPresent
 value WHvCapabilityCodeSyntheticProcessorFeaturesBanks
 value WHvMapGpaRangeFlagExecute

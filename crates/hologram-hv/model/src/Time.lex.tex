@@ -1,0 +1,46 @@
+\begin{lexlean}{Time}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\title{Native machine policy}
+\begin{semanticmodule}
+definition{name: timePort, parameters: [], result: Nat, body: 123, executable: true}
+
+definition{name: timeLength, parameters: [], result: Nat, body: 48, executable: true}
+
+definition{name: timeQuestion, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: timeSecondsBefore1970, parameters: [], result: Nat, body: 2208988800, executable: true}
+
+definition{name: timePartsInOneMs, parameters: [], result: Nat, body: 4294967, executable: true}
+
+definition{name: cardOutMs, parameters: [], result: Nat, body: 500, executable: true}
+
+definition{
+  name: hvTimeAsk,
+  parameters: [toPort : Nat, length : Nat, version : Nat, mode : Nat],
+  result: Bool,
+  body: ((toPort =? (timePort)) && ((not (length <? (timeLength))) && ((mode =? (timeQuestion)) && ((version =? 3) || (version =? 4))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvTimeSays,
+  parameters: [part : Nat, unixSeconds : Nat, ms : Nat],
+  result: Nat,
+  body: (if (part =? 0) then (unixSeconds + (timeSecondsBefore1970)) else (prim multiply ms (timePartsInOneMs) : Nat)),
+  executable: true,
+  production: {effects: [overflow], targets: [rust-core]}
+}
+
+definition{
+  name: hvCardOut,
+  parameters: [helper : Nat, woken : Nat, sinceMs : Nat],
+  result: Bool,
+  body: ((not (helper =? 1)) && ((woken =? 1) && (sinceMs <? (cardOutMs)))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+\end{semanticmodule}
+\end{lexlean}

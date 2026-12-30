@@ -1,0 +1,76 @@
+\begin{lexlean}{TimeProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\importmodule{Time}
+\title{Native machine policy proofs}
+\begin{semanticmodule}
+definition{
+  name: breaksOnlyAWholeTimeQuestionIsAnswered,
+  parameters: [toPort : Nat, length : Nat, version : Nat, mode : Nat],
+  result: Bool,
+  body: ((Time::hvTimeAsk toPort length version mode) && ((not (toPort =? 123)) || ((length <? 48) || (not (mode =? 3)))))
+}
+
+theorem{
+  name: onlyAWholeTimeQuestionIsAnswered,
+  parameters: [toPort : Nat, length : Nat, version : Nat, mode : Nat],
+  statement: ((breaksOnlyAWholeTimeQuestionIsAnswered toPort length version mode) = false),
+  proof: linear_arithmetic{definitions: [Time::hvTimeAsk, Time::timeLength, Time::timePort, Time::timeQuestion, breaksOnlyAWholeTimeQuestionIsAnswered]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: theSecondsAreThisComputers,
+  parameters: [unixSeconds : Nat, ms : Nat],
+  statement: ((Time::hvTimeSays 0 unixSeconds ms) = (unixSeconds + 2208988800)),
+  proof: linear_arithmetic{definitions: [Time::hvTimeSays, Time::timePartsInOneMs, Time::timeSecondsBefore1970]},
+  axioms: [propext]
+}
+
+definition{
+  name: breaksThePartIsNeverAheadNorAMicrosecondBehind,
+  parameters: [unixSeconds : Nat, ms : Nat],
+  result: Bool,
+  body: ((ms <? 1000) && (((prim multiply ms 4294967296 : Nat) <? (prim multiply (Time::hvTimeSays 1 unixSeconds ms) 1000 : Nat)) || (not ((prim multiply ms 4294967296 : Nat) <? ((prim multiply (Time::hvTimeSays 1 unixSeconds ms) 1000 : Nat) + 4294967)))))
+}
+
+theorem{
+  name: thePartIsNeverAheadNorAMicrosecondBehind,
+  parameters: [unixSeconds : Nat, ms : Nat],
+  statement: ((breaksThePartIsNeverAheadNorAMicrosecondBehind unixSeconds ms) = false),
+  proof: linear_arithmetic{definitions: [Time::hvTimeSays, Time::timePartsInOneMs, Time::timeSecondsBefore1970, breaksThePartIsNeverAheadNorAMicrosecondBehind]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksTheCardIsOutOnlyShortlyAfterAWake,
+  parameters: [helper : Nat, woken : Nat, sinceMs : Nat],
+  result: Bool,
+  body: ((Time::hvCardOut helper woken sinceMs) && ((helper =? 1) || ((not (woken =? 1)) || (not (sinceMs <? (Time::cardOutMs))))))
+}
+
+theorem{
+  name: theCardIsOutOnlyShortlyAfterAWake,
+  parameters: [helper : Nat, woken : Nat, sinceMs : Nat],
+  statement: ((breaksTheCardIsOutOnlyShortlyAfterAWake helper woken sinceMs) = false),
+  proof: linear_arithmetic{definitions: [Time::cardOutMs, Time::hvCardOut, breaksTheCardIsOutOnlyShortlyAfterAWake]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksAWakeAlwaysTakesItOut,
+  parameters: [helper : Nat],
+  result: Bool,
+  body: ((not (helper =? 1)) && (not (Time::hvCardOut helper 1 0)))
+}
+
+theorem{
+  name: aWakeAlwaysTakesItOut,
+  parameters: [helper : Nat],
+  statement: ((breaksAWakeAlwaysTakesItOut helper) = false),
+  proof: linear_arithmetic{definitions: [Time::cardOutMs, Time::hvCardOut, breaksAWakeAlwaysTakesItOut]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+\end{semanticmodule}
+\end{lexlean}

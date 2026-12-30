@@ -633,12 +633,16 @@ pub fn f0(v0: u64) -> u64 {
     if nat_eq(a1, a2) {
         f1()
     } else {
-        0u64
+        f2()
     }
 }
 
 pub fn f1() -> u64 {
     30000u64
+}
+
+pub fn f2() -> u64 {
+    5000u64
 }
 
 pub fn run(p0: u64) -> u64 {

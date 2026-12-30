@@ -189,6 +189,10 @@ pub enum Refusal {
     Block = 17,
     /// The disk was last saved by a newer Hologram.
     Newer = 19,
+    /// The sleep was made on another processor (`hvSameProcessor`).
+    SleepProcessor = 23,
+    /// The sleep was made by a newer Hologram.
+    SleepNewer = 24,
 }
 
 /// A refusal's name as the hub's rules give it (`Hci.Disk::stateRefusalName`), or "" for a code
@@ -206,6 +210,8 @@ pub fn refusal_name(code: u8) -> &'static str {
         15 => "sleep.read",
         17 => "disk.block",
         19 => "disk.newer",
+        23 => "sleep.processor",
+        24 => "sleep.newer",
         _ => "",
     }
 }
@@ -2270,6 +2276,7 @@ mod tests {
                 vcpus: 1,
                 backend: b"test".to_vec(),
                 machine: Vec::new(),
+                made: None,
                 devices: Vec::new(),
                 disk_base: p.kappa,
                 disk_tree: p.kappa,
@@ -2326,6 +2333,7 @@ mod tests {
                 vcpus: 1,
                 backend: b"test".to_vec(),
                 machine: Vec::new(),
+                made: None,
                 devices: Vec::new(),
                 disk_base: other,
                 disk_tree: other,

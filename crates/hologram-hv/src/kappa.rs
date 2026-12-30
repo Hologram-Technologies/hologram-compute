@@ -19,9 +19,22 @@ pub const MAGIC: &[u8; 4] = b"HVK1";
 pub const VERSION: u32 = 1;
 /// The version of any other machine's: it says whether the helper is inside and what block size Linux was told.
 pub const VERSION_2: u32 = 2;
+/// The version of a machine that lists its devices and its processor ([`Made`]).
+pub const VERSION_3: u32 = 3;
 
 /// Names by index: `(index, BLAKE3 digest of the 4 KiB at that index)`, ascending.
 pub type Names = Vec<(u64, [u8; 32])>;
+
+/// What a machine was made of when it slept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Made {
+    /// Its devices by name, in the order of their states in [`Manifest::devices`].
+    pub parts: Vec<[u8; 4]>,
+    /// Its processor's maker and model, as the processor names them.
+    pub kind: Vec<u8>,
+    /// Its processor's features, as the processor lists them.
+    pub features: Vec<u8>,
+}
 
 /// A sleeping machine (see the module).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +51,8 @@ pub struct Manifest {
     pub backend: Vec<u8>,
     /// Processor and interrupt-controller state, in the backend's encoding.
     pub machine: Vec<u8>,
+    /// Its devices and its processor; `None` in a sleep from before they were recorded.
+    pub made: Option<Made>,
     /// The devices' state (serial, virtio transports, the workspace).
     pub devices: Vec<u8>,
     /// The published base disk.
@@ -57,6 +72,8 @@ pub struct Manifest {
 pub enum ManifestError {
     /// Wrong magic or version.
     NotManifest,
+    /// A form this engine does not know yet: a newer one wrote it.
+    Newer,
     /// Cut short, or a field does not agree with itself.
     Malformed,
 }
@@ -194,8 +211,13 @@ impl Manifest {
     /// The record's version (`hvSleepForm`).
     #[must_use]
     pub fn form(&self) -> u32 {
-        match hologram_hv_policy::hv_sleep_form::run(u64::from(self.helper), self.block) {
+        match hologram_hv_policy::hv_sleep_form::run(
+            u64::from(self.made.is_some()),
+            u64::from(self.helper),
+            self.block,
+        ) {
             1 => VERSION,
+            3 => VERSION_3,
             _ => VERSION_2,
         }
     }
@@ -208,9 +230,14 @@ impl Manifest {
         );
         o.extend_from_slice(MAGIC);
         o.extend_from_slice(&self.form().to_le_bytes());
-        if self.form() == VERSION_2 {
+        if self.form() != VERSION {
             o.extend_from_slice(&u32::from(self.helper).to_le_bytes());
             o.extend_from_slice(&self.block.to_le_bytes());
+        }
+        if let Some(made) = &self.made {
+            put_bytes(&mut o, made.parts.as_flattened());
+            put_bytes(&mut o, &made.kind);
+            put_bytes(&mut o, &made.features);
         }
         o.extend_from_slice(&self.mem_bytes.to_le_bytes());
         o.extend_from_slice(&self.vcpus.to_le_bytes());
@@ -239,11 +266,25 @@ impl Manifest {
         let form = r.u32()?;
         let (helper, block) = match form {
             VERSION => (true, 4096),
-            VERSION_2 => match r.u32()? {
+            VERSION_2 | VERSION_3 => match r.u32()? {
                 h @ (0 | 1) => (h == 1, r.u64()?),
                 _ => return Err(ManifestError::Malformed),
             },
-            _ => return Err(ManifestError::NotManifest),
+            0 => return Err(ManifestError::NotManifest),
+            _ => return Err(ManifestError::Newer),
+        };
+        let made = if form == VERSION_3 {
+            let (parts, rest) = r.bytes()?.as_chunks::<4>();
+            if !rest.is_empty() {
+                return Err(ManifestError::Malformed);
+            }
+            Some(Made {
+                parts: parts.to_vec(),
+                kind: r.bytes()?.to_vec(),
+                features: r.bytes()?.to_vec(),
+            })
+        } else {
+            None
         };
         let mem_bytes = r.u64()?;
         let vcpus = r.u32()?;
@@ -265,6 +306,7 @@ impl Manifest {
             vcpus,
             backend,
             machine,
+            made,
             devices,
             disk_base,
             disk_tree,
@@ -307,6 +349,7 @@ mod tests {
             vcpus: 4,
             backend: b"kvm-x86_64".to_vec(),
             machine: vec![1, 2, 3],
+            made: None,
             devices: vec![4],
             disk_base: k,
             disk_tree: k,
@@ -346,6 +389,24 @@ mod tests {
         twice.extend_from_slice(&4096u64.to_le_bytes());
         twice.extend_from_slice(&b[8..]);
         assert_eq!(Manifest::decode(&twice), Err(ManifestError::Malformed));
+        // A sleep that lists its devices and its processor, and one from a newer engine.
+        let listed = Manifest {
+            made: Some(Made {
+                parts: vec![*b"VBLK", *b"VGEN"],
+                kind: b"kind".to_vec(),
+                features: vec![1, 2, 3, 4],
+            }),
+            ..m.clone()
+        };
+        let mut b = listed.encode();
+        assert_eq!(b[4..8], 3u32.to_le_bytes());
+        assert_eq!(Manifest::decode(&b).unwrap(), listed);
+        assert_eq!(
+            Manifest::decode(&b[..b.len() - 1]),
+            Err(ManifestError::Malformed)
+        );
+        b[4] = 4;
+        assert_eq!(Manifest::decode(&b), Err(ManifestError::Newer));
         assert!(is_zero(&[0u8; 4096]));
         let mut p = [0u8; 4096];
         p[4095] = 1;

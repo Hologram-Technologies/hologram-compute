@@ -51,7 +51,7 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all --check
 
-      # hologram-hv's direct calls into Windows are the 26 in windows-calls.txt. Names are read from the text, comments
+      # hologram-hv's direct calls into Windows are the 29 in windows-calls.txt. Names are read from the text, comments
       # left out: Windows functions are written in mixed case, its types in capitals.
       - name: Windows calls are the listed ones
         shell: bash
@@ -74,13 +74,13 @@ jobs:
           }
           src=crates/hologram-hv/src list=crates/hologram-hv/windows-calls.txt
           check "$src" "$list"
-          test "$(grep -c '^call ' "$list")" -le 26 # fewer is welcome; more is a decision made here as well
+          test "$(grep -c '^call ' "$list")" -le 29 # fewer is welcome; more is a decision made here as well
           # The one road the text can't show: the `windows` crate under another name, or another crate like it.
           manifest() { ! grep -nE 'package *= *"windows|^ *"?(windows[-_][a-z]+|winapi|ntapi)' "$1"; }
           manifest crates/hologram-hv/Cargo.toml
           printf 'w = { package = "windows", version = "0.58" }\n' > "$RUNNER_TEMP/renamed.toml"
           if manifest "$RUNNER_TEMP/renamed.toml" > /dev/null; then echo "::error::a renamed crate was not refused"; exit 1; fi
-          # The check itself must refuse: a 27th call in six spellings, and a listed call that is gone.
+          # The check itself must refuse: a 30th call in six spellings, and a listed call that is gone.
           for planted in \
             'use windows::Win32::System::Memory::VirtualProtect;' \
             'fn f() { unsafe { windows::Win32::System::Memory::VirtualProtect(a, b, c, d) }; }' \

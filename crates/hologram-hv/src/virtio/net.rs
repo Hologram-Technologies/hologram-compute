@@ -11,11 +11,16 @@
 //! Nothing reaches the guest from outside unless the host forwards a port ([`Forwards`]): a
 //! listener on `127.0.0.1` whose connections the same NAT opens toward the guest's port. There
 //! are none until one is asked for, and each is first put to the model (`hvForward`).
+//!
+//! The guest's time questions are answered here, from this computer's clock. After a wake a guest
+//! without our helper sees its card unplugged for a moment (`hvCardOut`), so that it asks at once.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 use hologram_emulator::emulator::net::{Egress, EgressStatus, Nat, Socket, StdIngress, GUEST_MAC};
 
@@ -23,6 +28,7 @@ use super::{Device, GuestMem, Queue, F_VERSION_1};
 use crate::policy;
 
 const F_MAC: u64 = 1 << 5;
+const F_STATUS: u64 = 1 << 16;
 const HDR: usize = 12;
 const MAX_FRAME: usize = 65_536;
 
@@ -203,6 +209,18 @@ impl Forwards {
     }
 }
 
+/// Says to the network device that the computer is back from its own sleep. For the guest that is
+/// a wake: its clock is behind.
+#[derive(Clone, Default)]
+pub struct Back(Arc<AtomicBool>);
+
+impl Back {
+    /// The computer is back.
+    pub fn say(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// The network device.
 pub struct Net {
     nat: Nat,
@@ -211,18 +229,46 @@ pub struct Net {
     pending: VecDeque<Vec<u8>>,
     /// What the connections' clock counts from.
     since: Instant,
+    /// Whether our helper runs in the guest.
+    helper: bool,
+    /// Restored from a sleep; the guest has not run since.
+    slept: bool,
+    /// When this device was first served after a wake, or after the computer was back.
+    woken: Option<Instant>,
+    back: Back,
+    /// Whether the card says that it is plugged in.
+    plugged: bool,
 }
 
 impl Net {
     /// A device whose traffic leaves through `egress` and arrives through `forwards`.
     #[must_use]
-    pub fn new(egress: PolicyEgress, forwards: Forwards) -> Self {
+    pub fn new(egress: PolicyEgress, forwards: Forwards, helper: bool) -> Self {
         Self {
             nat: Nat::new(),
             egress,
             forwards,
             pending: VecDeque::new(),
             since: Instant::now(),
+            helper,
+            slept: false,
+            woken: None,
+            back: Back::default(),
+            plugged: true,
+        }
+    }
+
+    /// The way to say that the computer itself has slept.
+    #[must_use]
+    pub fn back(&self) -> Back {
+        self.back.clone()
+    }
+
+    /// This computer's clocks, for the network.
+    fn clocks(&mut self) {
+        self.nat.clock(self.since.elapsed().as_millis() as u64);
+        if let Ok(now) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) {
+            self.nat.wall(now);
         }
     }
 
@@ -253,18 +299,24 @@ impl Device for Net {
         1
     }
     fn features(&self) -> u64 {
-        F_VERSION_1 | F_MAC
+        F_VERSION_1 | F_MAC | F_STATUS
     }
     fn queues(&self) -> usize {
         2
     }
     fn config(&self) -> Vec<u8> {
         let mut c = GUEST_MAC.to_vec();
-        c.extend_from_slice(&[0, 0]);
+        c.extend_from_slice(&u16::from(self.plugged).to_le_bytes());
         c
+    }
+    fn config_changed(&mut self) -> bool {
+        let ms = self.woken.map_or(0, |t| t.elapsed().as_millis() as u64);
+        let plugged = !policy::card_out(self.helper, self.woken.is_some(), ms);
+        std::mem::replace(&mut self.plugged, plugged) != plugged
     }
     fn notify(&mut self, q: usize, queues: &mut [Queue], mem: &dyn GuestMem) -> bool {
         let mut used = false;
+        self.clocks();
         if q == 1 {
             while let Ok(Some(c)) = queues[1].pop(mem) {
                 if let Ok(b) = c.read_all(mem, HDR + MAX_FRAME) {
@@ -279,7 +331,10 @@ impl Device for Net {
         self.deliver(queues, mem) || used
     }
     fn poll(&mut self, queues: &mut [Queue], mem: &dyn GuestMem) -> bool {
-        self.nat.clock(self.since.elapsed().as_millis() as u64);
+        if std::mem::take(&mut self.slept) | self.back.0.swap(false, Ordering::SeqCst) {
+            self.woken = Some(Instant::now());
+        }
+        self.clocks();
         self.nat.poll(&mut self.egress);
         if let Ok(mut i) = self.forwards.0.lock() {
             self.nat.poll_ingress(&mut *i);
@@ -296,6 +351,7 @@ impl Device for Net {
     }
     fn restore(&mut self, state: &[u8]) {
         self.nat.restore(state);
+        self.slept = true;
     }
 }
 
@@ -306,7 +362,7 @@ mod tests {
     /// A network with nothing listed: every connection is refused, and `refused` says to what the
     /// guest asked to connect. Nothing leaves this computer.
     fn net() -> Net {
-        Net::new(PolicyEgress::new(Vec::new()), Forwards::default())
+        Net::new(PolicyEgress::new(Vec::new()), Forwards::default(), false)
     }
 
     fn ipv4(proto: u8, dst: [u8; 4], l4: &[u8]) -> Vec<u8> {
@@ -323,6 +379,72 @@ mod tests {
         f.extend_from_slice(&h);
         f.extend_from_slice(l4);
         f
+    }
+
+    /// Whoever is asked, the time comes from this computer, with the question's own mark.
+    #[test]
+    fn a_time_question_is_answered_from_this_computers_clock() {
+        let mut net = net();
+        let question = |port: u16, first: u8, len: usize| {
+            let mut u = [40_002u16.to_be_bytes(), port.to_be_bytes()].concat();
+            u.extend_from_slice(&(8 + len as u16).to_be_bytes());
+            u.extend_from_slice(&[0, 0]);
+            u.extend((0..len).map(|i| if i == 0 { first } else { i as u8 }));
+            ipv4(17, [198, 18, 0, 9], &u)
+        };
+        let mut say = |f: &[u8]| {
+            net.clocks();
+            net.nat.on_guest_frame(f, &mut net.egress);
+            net.nat.take_rx()
+        };
+        let unix = || {
+            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+            now.unwrap().as_millis() as u64
+        };
+        let before = unix();
+        let f = say(&question(123, 0x23, 48)).expect("an answer");
+        let after = unix();
+        assert_eq!(f[26..34], [198, 18, 0, 9, 10, 0, 2, 15]);
+        let a = &f[42..];
+        assert_eq!((a.len(), a[0], a[1]), (48, 0x24, 10));
+        assert_eq!(a[24..32], (40..48).collect::<Vec<u8>>()[..]);
+        let word = |at: usize| u64::from(u32::from_be_bytes(a[at..at + 4].try_into().unwrap()));
+        let said = (word(40) + (1 << 32) - 2_208_988_800) % (1 << 32) * 1000
+            + (word(44) * 1000).div_ceil(1 << 32);
+        assert!((before..=after).contains(&said), "{before} {said} {after}");
+        // Another port, a server's answer, an old version, one cut short.
+        for q in [
+            (124, 0x23, 48),
+            (123, 0x24, 48),
+            (123, 0x0b, 48),
+            (123, 0x23, 47),
+        ] {
+            assert!(say(&question(q.0, q.1, q.2)).is_none(), "{q:?}");
+        }
+    }
+
+    /// Only after a wake, for a moment, and never for a guest with our helper.
+    #[test]
+    fn after_a_wake_the_card_is_unplugged_for_a_moment() {
+        for helper in [false, true] {
+            let mut net = Net::new(PolicyEgress::new(Vec::new()), Forwards::default(), helper);
+            let up = |net: &Net| net.config()[6] == 1;
+            assert!(!net.config_changed() && up(&net));
+            net.restore(&[]);
+            net.woken = net.slept.then(Instant::now);
+            assert_eq!((net.config_changed(), up(&net)), (!helper, helper));
+            assert!(!net.config_changed(), "told once");
+            net.woken = Instant::now().checked_sub(Duration::from_secs(1));
+            assert_eq!((net.config_changed(), up(&net)), (!helper, true));
+            // The computer itself slept: the same, told once.
+            let mem = crate::virtio::testmem::VecMem(std::sync::Mutex::new(vec![0; 4096]));
+            net.back().say();
+            for woken in [true, false] {
+                net.woken = None;
+                net.poll(&mut [Queue::default(), Queue::default()], &mem);
+                assert_eq!(net.woken.is_some(), woken);
+            }
+        }
     }
 
     /// The guest looks `name` up; the address it is given.
@@ -528,7 +650,7 @@ mod streams {
         }
 
         fn new() -> Self {
-            let net = Net::new(PolicyEgress::new(Vec::new()), Forwards::default());
+            let net = Net::new(PolicyEgress::new(Vec::new()), Forwards::default(), false);
             Self::on(net, 40_000)
         }
 
@@ -684,7 +806,7 @@ mod streams {
 
     #[test]
     fn a_thousand_broken_off_by_linux_leave_nothing_held() {
-        let mut net = Net::new(PolicyEgress::new(Vec::new()), Forwards::default());
+        let mut net = Net::new(PolicyEgress::new(Vec::new()), Forwards::default(), false);
         for i in 0..1000 {
             let mut g = Guest::on(net, 30_000 + i);
             g.say(RST, &[]);
@@ -749,7 +871,7 @@ mod streams {
         let mut g = Guest::new();
         g.upload(ROOM);
         let (state, seq, ack) = (g.net.save(), g.seq, g.ack);
-        g.net = Net::new(PolicyEgress::new(Vec::new()), Forwards::default());
+        g.net = Net::new(PolicyEgress::new(Vec::new()), Forwards::default(), false);
         g.net.restore(&state);
         g.hear();
         assert_eq!(g.marks, RST, "without Linux saying anything");

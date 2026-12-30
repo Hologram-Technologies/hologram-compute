@@ -31,6 +31,15 @@ pub const PM1A_CNT_PORT: u16 = 0x604;
 /// The sleep type the DSDT's `\_S5` names for switch off, written with `SLP_EN` to the control block.
 /// No other sleep type is named, so any other one is not switch off.
 pub const S5_TYPE: u16 = 5;
+/// Where the machine's fresh number is: 16 bytes in a page of their own, in the memory the kernel
+/// is told not to use. A wake writes a new one there before any processor runs.
+pub const FRESH_ADDR: u64 = 0xF_F000;
+/// The fresh number's bytes.
+pub const FRESH_BYTES: usize = 16;
+/// The interrupt line that says the fresh number changed, after the pointer's.
+pub const FRESH_GSI: u32 = 19;
+/// The fresh number's name among a machine's devices, in the tables and in a sleep's record.
+pub const FRESH_NAME: [u8; 4] = *b"VGEN";
 /// The end of conventional memory below 1 MiB that the kernel may use.
 pub const EBDA_START: u64 = 0x9_FC00;
 /// The start of high memory.

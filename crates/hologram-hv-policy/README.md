@@ -1,6 +1,6 @@
 # hologram-hv-policy
 
-The decisions of Hologram's native machine (`hologram-hv`), as LexLean projected them. The model is `Policy`, `Fits`, `Mark`, `Start`, `Sync`, `Without`, `Wake`, `Closing` and `Keeping` (`.lex.tex`) in `crates/hologram-hv/model/src` in hologram-compute, and the theorems of each are in the file of the same name with `Proofs` after it; Lean's kernel checks them. `lexlean production build` 0.4.6 projected thirty-six roots into certified Rust packages.
+The decisions of Hologram's native machine (`hologram-hv`), as LexLean projected them. The model is `Closing`, `Device`, `Fits`, `Keeping`, `Keys`, `Mark`, `MayWake`, `Off`, `Policy`, `Start`, `Stream`, `Sync`, `Time`, `Wake` and `Without` (`.lex.tex`) in `crates/hologram-hv/model/src` in hologram-compute, and the theorems of each are in the file of the same name with `Proofs` after it; Lean's kernel checks them. `lexlean production build` 0.4.6 projected sixty-three roots into certified Rust packages.
 
 Each package's `src/lib.rs` is carried here unedited, as one module per root (`src/gen/<root>.rs`), next to its provenance record (`provenance/<root>.json`). A test holds every module to the BLAKE3 digest its provenance records, so a changed byte fails the build's tests.
 
@@ -15,6 +15,10 @@ Each package's `src/lib.rs` is carried here unedited, as one module per root (`s
 | `hv_listed` | whether a host name is on the allow list | rust-std |
 | `hv_screen` | whether a screen size is one the machine offers | rust-core |
 | `hv_input` | whether a key, pointer or wheel event is one the machine delivers | rust-core |
+| `hv_keys` | whether the next report of a key or the pointer goes now or waits for the reader | rust-core |
+| `hv_time_ask` | whether a packet is a time question that is answered | rust-core |
+| `hv_time_says` | the time as such an answer writes it | rust-core |
+| `hv_card_out` | whether the network card says that it is unplugged, for a moment after a wake | rust-core |
 | `hv_forward` | whether a guest port may be forwarded to a host port | rust-core |
 | `hv_gpu` | whether a guest draws with the computer's GPU or in software | rust-core |
 | `hv_gpu_admit` | whether the 3D screen device passes a guest's command on, or which refusal it answers | rust-core |
@@ -41,8 +45,16 @@ Each package's `src/lib.rs` is carried here unedited, as one module per root (`s
 | `hv_sync`, `hv_sync_time` | whether files were written out before a sleep, and how long to wait for that | rust-core |
 | `hv_say`, `hv_say_step` | the sentence a refusal is told in, and the step offered with it | rust-core |
 | `hv_wake`, `hv_wake_do` | whether an app wakes a sleep or starts from the disk, and what it then does | rust-core |
+| `hv_device_says` | whether this computer has room to start a Linux, or why not | rust-core |
+| `hv_device_processors`, `hv_device_memory` | how many processors and how much memory that Linux gets | rust-core |
+| `hv_device_screen` | whether the graphics card draws or the processor | rust-core |
+| `hv_wake_says`, `hv_wake_missing` | whether there is room to wake a sleep of its own size, or why not, and how much memory is missing | rust-core |
+| `hv_may_wake` | whether a Linux may be woken beside the others that run | rust-core |
 | `hv_closing` | whether a closing window waits for its machines | rust-core |
+| `hv_off` | what a call is told once Linux has switched itself off | rust-core |
 | `hv_name` | whether a machine's name is used, made or refused | rust-core |
+| `hv_same_processor` | whether a sleep was made on this processor, or how its wake is refused | rust-core |
+| `hv_wake_fresh` | whether a waking machine may run, must first be given its fresh number, or is refused | rust-core |
 | `hv_sleep_kept` | whether an earlier sleep is kept beside a new one | rust-core |
 | `hv_stream_next` | what a guest's connection does next: goes on, tells one side of the end, is let go or broken off | rust-core |
 | `hv_stream_say_again` | whether the guest is told again how much may be sent | rust-core |
@@ -79,6 +91,8 @@ Its machine record is text, one item a line, in this order and in no other spell
 Its sleep's record says version 2, then whether our helper was inside (4 bytes) and the block size told to Linux (8 bytes), both little endian; the rest is as in version 1.
 
 An engine from before these forms refuses both.
+
+A sleep that lists what its machine was made of says version 3: the two fields of version 2, then three byte strings, each with its length before it (8 bytes): the devices' names (4 bytes each), the processor's maker and model, and its features. The rest is as in version 1. An engine from before version 3 calls such a sleep lost, though it is whole; from version 3 on, an engine calls a newer one `sleep.newer`.
 
 ## When a start is over
 

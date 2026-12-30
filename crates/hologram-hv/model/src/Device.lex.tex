@@ -1,0 +1,205 @@
+\begin{lexlean}{Device}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\title{Natural number addition}
+\begin{semanticmodule}
+definition{
+  name: engineProcessors,
+  parameters: [],
+  result: Nat,
+  body: 39,
+  executable: true
+}
+
+definition{
+  name: engineMemory,
+  parameters: [],
+  result: Nat,
+  body: 32768,
+  executable: true
+}
+
+definition{
+  name: fewProcessors,
+  parameters: [],
+  result: Nat,
+  body: 2,
+  executable: true
+}
+
+definition{
+  name: lower,
+  parameters: [a : Nat, b : Nat],
+  result: Nat,
+  body: (if (a <? b) then a else b),
+  executable: true
+}
+
+definition{
+  name: orSmall,
+  parameters: [fact : Nat, small : Nat],
+  result: Nat,
+  body: (if (fact =? 0) then small else fact),
+  executable: true
+}
+
+definition{
+  name: quarter,
+  parameters: [total : Nat],
+  result: Nat,
+  body: (prim quotient total 4 0 : Nat),
+  executable: true
+}
+
+definition{
+  name: kept,
+  parameters: [],
+  result: Nat,
+  body: 2000,
+  executable: true
+}
+
+definition{
+  name: even,
+  parameters: [n : Nat],
+  result: Nat,
+  body: (prim subtract n (prim remainder n 2 0 : Nat) : Nat),
+  executable: true
+}
+
+definition{
+  name: processorsUpTo,
+  parameters: [threads : Nat, tested : Nat],
+  result: Nat,
+  body: (lower (orSmall threads (fewProcessors)) (lower (orSmall tested (fewProcessors)) (engineProcessors))),
+  executable: true
+}
+
+definition{
+  name: threeQuarters,
+  parameters: [total : Nat],
+  result: Nat,
+  body: (prim subtract total (quarter total) : Nat),
+  executable: true
+}
+
+definition{
+  name: memoryLimit,
+  parameters: [least : Nat, tested : Nat, most : Nat],
+  result: Nat,
+  body: (lower (orSmall most least) (lower (orSmall tested least) (engineMemory))),
+  executable: true
+}
+
+definition{
+  name: memoryRoom,
+  parameters: [free : Nat, promise : Nat, reserve : Nat, least : Nat],
+  result: Nat,
+  body: (if (free =? 0) then least else (prim subtract (lower free (orSmall promise free)) reserve : Nat)),
+  executable: true
+}
+
+definition{
+  name: memoryUpTo,
+  parameters: [room : Nat, limit : Nat, least : Nat],
+  result: Nat,
+  body: (if ((even (lower room limit)) <? least) then least else (even (lower room limit))),
+  executable: true
+}
+
+definition{
+  name: notRead,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, least : Nat, testedProcessors : Nat, testedMemory : Nat, disk : Nat, needs : Nat],
+  result: Bool,
+  body: ((threads =? 0) || ((free =? 0) || ((testedProcessors =? 0) || ((testedMemory =? 0) || ((total =? 0) || (disk =? 0)))))),
+  executable: true
+}
+
+definition{
+  name: hvDeviceSays,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, least : Nat, testedProcessors : Nat, testedMemory : Nat, disk : Nat, needs : Nat],
+  result: Nat,
+  body: (if ((least =? 0) || ((memoryLimit least testedMemory (threeQuarters total)) <? least)) then 2 else (if ((memoryRoom free promise (kept) least) <? least) then 3 else (if ((0 <? disk) && (disk <? needs)) then 4 else (if (notRead threads free promise total least testedProcessors testedMemory disk needs) then 1 else 0)))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvDeviceProcessors,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, least : Nat, testedProcessors : Nat, testedMemory : Nat, disk : Nat, needs : Nat],
+  result: Nat,
+  body: (if ((hvDeviceSays threads free promise total least testedProcessors testedMemory disk needs) <? 2) then (processorsUpTo threads testedProcessors) else 0),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvDeviceMemory,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, least : Nat, testedProcessors : Nat, testedMemory : Nat, disk : Nat, needs : Nat],
+  result: Nat,
+  body: (if ((hvDeviceSays threads free promise total least testedProcessors testedMemory disk needs) <? 2) then (memoryUpTo (memoryRoom free promise (kept) least) (memoryLimit least testedMemory (threeQuarters total)) least) else 0),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvDeviceScreen,
+  parameters: [card : Nat, shown : Nat],
+  result: Nat,
+  body: (if ((card =? 1) && (shown =? 1)) then 1 else 0),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: mostWithReserve,
+  parameters: [],
+  result: Nat,
+  body: 34768,
+  executable: true
+}
+
+definition{
+  name: wakeTooLarge,
+  parameters: [threads : Nat, total : Nat, processors : Nat, memory : Nat],
+  result: Nat,
+  body: (if (((engineProcessors) <? processors) || (((engineMemory) <? memory) || (((0 <? threads) && (threads <? processors)) || ((0 <? total) && ((threeQuarters total) <? memory))))) then 1 else 0),
+  executable: true
+}
+
+definition{
+  name: wakeRoom,
+  parameters: [free : Nat, promise : Nat, memory : Nat],
+  result: Nat,
+  body: (memoryRoom free promise (kept) memory),
+  executable: true
+}
+
+definition{
+  name: hvWakeSays,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, processors : Nat, memory : Nat],
+  result: Nat,
+  body: (if ((processors =? 0) || (memory =? 0)) then 5 else (if (0 <? (wakeTooLarge threads total processors memory)) then 2 else (if ((wakeRoom free promise memory) <? memory) then 3 else (if ((threads =? 0) || ((free =? 0) || (total =? 0))) then 1 else 0)))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: missing,
+  parameters: [there : Nat, memory : Nat],
+  result: Nat,
+  body: (prim subtract (prim subtract (mostWithReserve) there : Nat) (prim subtract (engineMemory) memory : Nat) : Nat),
+  executable: true
+}
+
+definition{
+  name: hvWakeMissing,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, processors : Nat, memory : Nat],
+  result: Nat,
+  body: (if ((hvWakeSays threads free promise total processors memory) =? 3) then (missing (lower free (orSmall promise free)) memory) else 0),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+\end{semanticmodule}
+\end{lexlean}

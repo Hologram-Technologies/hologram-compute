@@ -50,9 +50,24 @@ pub struct NativeMachine<E: Engine> {
     /// The refusal that stopped a running machine, until a wake is asked for again: its sleep is not woken again by a
     /// call that only needs the machine awake. With whether a caller was told.
     stopped: Option<(Refusal, bool)>,
+    /// Linux switched itself off (not a restart), until it is started again.
+    off: bool,
     /// Set by a start that passed over the last sleep, until the next sleep: the disk's mark as it was before that
     /// start. Another mark now says that the disk was saved since.
     without: Option<Option<Snapshot>>,
+}
+
+/// Alt, SysRq and S: the keys by which Linux itself writes everything out to its disks. Nobody
+/// has to be signed in, and no program takes part.
+fn press_write_out<E: Engine>(m: &E) {
+    const KEYS: [u16; 3] = [56, 99, 31]; // left Alt, SysRq, S
+
+    // A key that finds no room ends it, so that no program gets the letter alone.
+    let press = |&code: &u16| m.send_input(Input::Key { code, down: true });
+    let pressed = KEYS.iter().take_while(|k| press(k)).count();
+    for &code in KEYS[..pressed].iter().rev() {
+        m.send_input(Input::Key { code, down: false });
+    }
 }
 
 impl<E: Engine> NativeMachine<E> {
@@ -75,6 +90,7 @@ impl<E: Engine> NativeMachine<E> {
             refused_image: 2,
             refused_code: 0,
             stopped: None,
+            off: false,
             without: None,
         }
     }
@@ -259,7 +275,7 @@ impl<E: Engine> NativeMachine<E> {
                 self.life
                     .on(policy::started(self.base.helper(), true, true));
                 (self.refused_code, self.refused_ran, self.refused_tries) = (0, 0, 0);
-                self.stopped = None;
+                (self.stopped, self.off) = (None, false);
                 // A machine that slept wakes with its clocks where they stopped, so its time of
                 // day is behind by as long as it slept: it is told the host's. Left as it is
                 // when the guest does not answer; nothing else of a wake depends on it.
@@ -304,6 +320,7 @@ impl<E: Engine> NativeMachine<E> {
         if let Ok(w) = m.workspace().lock() {
             w.snapshot_into(&mut ws);
         }
+        self.off = m.halted().as_deref() == Some("poweroff");
         m.power_off();
         self.asleep_ws = Some(ws);
         self.asleep_ws_dirty = true;
@@ -311,7 +328,8 @@ impl<E: Engine> NativeMachine<E> {
     }
 
     /// Every call that needs the machine asks here first, the one place a guest that stopped by
-    /// itself is found and let go, so no call goes on to it as if it were awake.
+    /// itself is found and let go, so no call goes on to it as if it were awake. One that switched itself off is started
+    /// again only by a wake (`hvOff`).
     fn check(&mut self, window: Window, call: Call) -> Result<Answer, MachineError> {
         if let Some(m) = self.running.take() {
             match m.halted() {
@@ -326,7 +344,11 @@ impl<E: Engine> NativeMachine<E> {
                 None => self.running = Some(m),
             }
         }
-        self.life.check(window, call)
+        let answer = policy::off(self.off, self.life.check(window, call)?);
+        match answer.code() {
+            None => Ok(answer),
+            Some(_) => Err(MachineError::Refused(answer)),
+        }
     }
 
     /// Change the workspace: the running machine's, or (asleep) the one kept at sleep, which the
@@ -562,18 +584,35 @@ impl<E: Engine> Machine for NativeMachine<E> {
         self.check(window, Call::Sleep)?;
         // Linux writes what it holds to its disk first, so files saved before a sleep that is never woken are on it.
         // What is written between this and the pause is in the sleep alone. A guest that does not answer in time
-        // sleeps all the same. `hvSync` decides, and `hvSyncTime` how long; a Linux without our helper is not asked.
+        // sleeps all the same. `hvSync` decides, and `hvSyncTime` how long. Our helper is asked; a Linux without it
+        // gets the keys by which every Linux writes everything out, and its disk says when that is done.
         if let Some(m) = self.running.as_mut() {
             let helper = u64::from(self.base.helper());
-            let sync =
-                |asked, answer, ms| hologram_hv_policy::hv_sync::run(helper, asked, answer, ms);
-            let mut answer = sync(0, 0, 0);
-            if answer == 0 {
+            let sync = |asked, answer, quiet, ms| {
+                hologram_hv_policy::hv_sync::run(helper, asked, answer, quiet, ms)
+            };
+            let mut answer = sync(0, 0, 0, 0);
+            if answer == 0 && self.base.helper() {
                 let limit = Duration::from_millis(hologram_hv_policy::hv_sync_time::run(helper));
                 let asked = Instant::now();
                 let written = matches!(m.run_cmd("sync", "", limit), Ok(o) if o.exit_code == 0);
                 let ms = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
-                answer = sync(1, if written { 1 } else { 2 }, ms);
+                answer = sync(1, if written { 1 } else { 2 }, 0, ms);
+            } else if answer == 0 {
+                // One being served now began before the keys and says nothing about them.
+                let (kept, quiet) = m.disk_seen();
+                let before = kept + u64::from(quiet == 0);
+                let asked = Instant::now();
+                press_write_out(m);
+                loop {
+                    let (kept, quiet) = m.disk_seen();
+                    let ms = asked.elapsed().as_millis() as u64;
+                    answer = sync(1, u64::from(kept > before), quiet.min(ms), ms);
+                    if answer != 1 || m.halted().is_some() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
             self.written_out = answer == 2;
         }
@@ -746,6 +785,8 @@ mod a_refused_wake {
         static STARTED: Cell<(Option<Snapshot>, Option<Snapshot>)> = const { Cell::new((None, None)) };
         /// Why the running machine stopped by itself, when it did.
         static STOPPED: Cell<Option<Refusal>> = const { Cell::new(None) };
+        /// The word with which Linux ended itself, when it did.
+        static ENDED: Cell<Option<&'static str>> = const { Cell::new(None) };
     }
 
     struct Stub;
@@ -783,7 +824,8 @@ mod a_refused_wake {
         }
         fn power_off(&mut self) {}
         fn halted(&self) -> Option<String> {
-            STOPPED.get().map(|_| "a page is missing".into())
+            let missing = STOPPED.get().map(|_| "a page is missing");
+            missing.or(ENDED.get()).map(Into::into)
         }
         fn refused(&self) -> Option<Refusal> {
             STOPPED.get()
@@ -803,6 +845,9 @@ mod a_refused_wake {
         fn resize(&self, _: u32, _: u32) {}
         fn send_input(&self, _: Input) -> bool {
             false
+        }
+        fn disk_seen(&self) -> (u64, u64) {
+            (0, u64::MAX)
         }
         fn forwards(&self) -> crate::virtio::net::Forwards {
             unimplemented!()
@@ -841,6 +886,7 @@ mod a_refused_wake {
             vcpus: 1,
             backend: b"test".to_vec(),
             machine: Vec::new(),
+            made: None,
             devices,
             disk_base: k(slept_over),
             disk_tree: k(b"tree"),
@@ -1172,6 +1218,50 @@ mod a_refused_wake {
         );
     }
 
+    /// Linux that switched itself off stays off, whatever its window asks, until it is started; one that restarts
+    /// comes back with the next call.
+    #[test]
+    fn a_linux_switched_off_is_started_only_by_a_wake() {
+        let (cfg, base, _) = machine("off", b"image");
+        let mut m = NativeMachine::<Stub>::new(cfg, base);
+        BOOTS.set(0);
+        STOPPED.set(None);
+        m.wake(Window::Own, None).expect("a start");
+        ENDED.set(Some("poweroff"));
+        let own = Window::Own;
+        for _ in 0..2 {
+            assert_eq!(refused(m.look(own, true)), "machine.off");
+            assert_eq!(refused(m.pointer_image(own)), "machine.off");
+            let key = Input::Key {
+                code: 30,
+                down: true,
+            };
+            assert_eq!(refused(m.input(own, key)), "machine.off");
+            assert_eq!(refused(m.screen(own, 1280, 800)), "machine.off");
+            assert_eq!(refused(m.type_keys(own, b"a")), "machine.off");
+            assert_eq!(refused(m.forward(own, 8080, 0)), "machine.off");
+            let ran = m.run(own, "true", "", Duration::from_secs(1));
+            assert_eq!(refused(ran), "machine.off");
+        }
+        // Another window is still told that it has no grant; a sleep starts nothing; the files are there.
+        assert_eq!(refused(m.look(Window::Other, true)), "machine.grant");
+        assert!(m.sleep(own).is_err());
+        assert!(m.list_files(own, "").is_ok());
+        assert_eq!((BOOTS.get(), m.state()), (1, State::Asleep));
+        ENDED.set(None);
+        m.wake(own, None).expect("a start asked for by itself");
+        assert_eq!(BOOTS.get(), 2);
+        m.screen(own, 1280, 800).expect("running again");
+        for (n, why) in [(3, "reset"), (4, "shutdown (triple fault or reboot)")] {
+            ENDED.set(Some(why));
+            assert_eq!(m.state(), State::Asleep);
+            assert!(m.list_files(own, "").is_ok());
+            ENDED.set(None);
+            m.screen(own, 1280, 800).expect("a restart comes back");
+            assert_eq!(BOOTS.get(), n, "{why}");
+        }
+    }
+
     #[test]
     fn a_page_gone_while_linux_runs_is_told_once_and_never_tried_in_a_loop() {
         let (cfg, base, slept) = machine_with("stopped", b"image", devices(&FILES));
@@ -1265,7 +1355,10 @@ mod a_stopped_guest {
         assert!(m.list_files(Window::Own, "").expect("list").is_some());
         m.write_file(Window::Own, "after", b"too")
             .expect("write asleep");
-        // Woken again: both are there for the guest.
+        // Started again, which takes a wake: both are there for the guest.
+        let off = m.run(Window::Own, "true", "", limit).expect_err("off");
+        assert_eq!(off.code(), "machine.off");
+        m.wake(Window::Own, None).expect("a start");
         let o = m
             .run(
                 Window::Own,
@@ -1275,7 +1368,7 @@ mod a_stopped_guest {
             )
             .expect("run");
         assert_eq!(o.stdout, b"kept\ntoo");
-        // Stopped again before each of these: the call wakes the machine, never reaches the stopped one.
+        // Switched off again before each of these: the call neither starts the machine nor reaches the stopped one.
         for call in ["screen", "input", "forward"] {
             let _ = m.run(Window::Own, "poweroff -f", "", Duration::from_secs(5));
             let t0 = Instant::now();
@@ -1286,8 +1379,7 @@ mod a_stopped_guest {
                 );
                 std::thread::sleep(Duration::from_millis(100));
             }
-            // What the woken guest makes of it is not asked here: it may not take input yet.
-            let _ = match call {
+            let refused = match call {
                 "screen" => m.screen(Window::Own, 1280, 800),
                 "input" => m.input(
                     Window::Own,
@@ -1298,7 +1390,9 @@ mod a_stopped_guest {
                 ),
                 _ => m.forward(Window::Own, 8080, 0).map(drop),
             };
-            assert_eq!(m.state(), State::Awake, "{call} did not wake the machine");
+            assert_eq!(refused.expect_err(call).code(), "machine.off");
+            assert_eq!(m.state(), State::Asleep, "{call} started the machine");
+            m.wake(Window::Own, None).expect("a start");
         }
         m.stop(Window::Own).expect("stop");
     }

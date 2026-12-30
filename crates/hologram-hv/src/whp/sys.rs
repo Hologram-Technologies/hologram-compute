@@ -8,7 +8,12 @@
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
+use std::sync::Mutex;
 
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Security::Cryptography::{
+    BCryptGenRandom, BCRYPT_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+};
 use windows::Win32::System::Hypervisor::{
     WHvCancelRunVirtualProcessor, WHvCapabilityCodeHypervisorPresent,
     WHvCapabilityCodeSyntheticProcessorFeaturesBanks, WHvCreatePartition,
@@ -24,6 +29,13 @@ use windows::Win32::System::Hypervisor::{
     WHvSuspendPartitionTime, WHvX64LocalApicEmulationModeXApic, WHV_INTERRUPT_CONTROL,
     WHV_PARTITION_HANDLE, WHV_PARTITION_PROPERTY_CODE, WHV_REGISTER_NAME, WHV_REGISTER_VALUE,
     WHV_RUN_VP_EXIT_CONTEXT,
+};
+use windows::Win32::System::Power::{
+    PowerRegisterSuspendResumeNotification, PowerUnregisterSuspendResumeNotification,
+    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND,
 };
 
 /// A register's name (the platform's number for it).
@@ -224,6 +236,20 @@ pub fn host_tsc() -> u64 {
     unsafe {
         std::arch::x86_64::_rdtsc()
     }
+}
+
+/// Fill `out` from the system's own random source; `false` when it gives nothing.
+#[must_use]
+pub fn random(out: &mut [u8]) -> bool {
+    // SAFETY: `out` is ours and its length is passed with it; the preferred source needs no handle.
+    unsafe {
+        BCryptGenRandom(
+            BCRYPT_ALG_HANDLE::default(),
+            out,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    }
+    .is_ok()
 }
 
 /// Processor time this process has used so far, in seconds (kernel and user, every thread;
@@ -653,11 +679,113 @@ impl Drop for Partition {
     }
 }
 
+/// What hears of this computer's own sleep: `true` as it begins, `false` after it.
+type Tell = Box<dyn Fn(bool) + Send + Sync>;
+
+/// While this lives, Windows says when the computer goes to sleep and when it is back. It waits
+/// for the answer to the first for about two seconds.
+pub struct PowerWatch {
+    handle: HPOWERNOTIFY,
+    /// What Windows calls into. It is never freed, only emptied: Microsoft does not say that the
+    /// end of a registration waits for a call on its way, and a late one must find it empty.
+    told: &'static Mutex<Option<Tell>>,
+}
+
+impl PowerWatch {
+    /// Tell `tell` from now on.
+    ///
+    /// # Errors
+    ///
+    /// The platform's.
+    pub fn new(tell: Tell) -> Result<Self, String> {
+        let told: &'static Mutex<Option<Tell>> = Box::leak(Box::new(Mutex::new(Some(tell))));
+        let ask: &'static _ = Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+            Callback: Some(on_power),
+            Context: std::ptr::from_ref(told).cast_mut().cast(),
+        }));
+        let mut handle = std::ptr::null_mut();
+        // SAFETY: `ask` and what it points to are never freed.
+        let asked = unsafe {
+            PowerRegisterSuspendResumeNotification(
+                DEVICE_NOTIFY_CALLBACK,
+                HANDLE(std::ptr::from_ref(ask).cast_mut().cast()),
+                &raw mut handle,
+            )
+        };
+        if let Err(e) = asked.ok() {
+            empty(told);
+            return Err(err("hear of the computer's sleep")(e));
+        }
+        Ok(Self {
+            handle: HPOWERNOTIFY(handle as isize),
+            told,
+        })
+    }
+}
+
+impl Drop for PowerWatch {
+    fn drop(&mut self) {
+        // SAFETY: registered in `new`, ended once.
+        let _ = unsafe { PowerUnregisterSuspendResumeNotification(self.handle) };
+        empty(self.told);
+    }
+}
+
+/// Nothing is told any more. A call that runs now is waited for.
+fn empty(told: &Mutex<Option<Tell>>) {
+    *told
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
+unsafe extern "system" fn on_power(told: *const c_void, what: u32, _: *const c_void) -> u32 {
+    // SAFETY: what `PowerWatch::new` registered; it is never freed.
+    let told = unsafe { &*told.cast::<Mutex<Option<Tell>>>() };
+    let told = told
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(tell) = told.as_ref() {
+        match what {
+            PBT_APMSUSPEND => tell(true),
+            PBT_APMRESUMEAUTOMATIC => tell(false),
+            _ => {}
+        }
+    }
+    0
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{present, Exit, Partition, Val, CS, RFLAGS, RIP};
+    use super::{on_power, present, Exit, Partition, PowerWatch, Val, CS, RFLAGS, RIP};
+    use super::{PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND};
     use crate::virtio::GuestMem;
     use crate::whp::mem::GuestRam;
+
+    /// Windows may still be on its way when the watch ends: a late call finds nothing to tell.
+    #[test]
+    fn a_late_word_of_the_computers_sleep_tells_nothing() {
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let h = heard.clone();
+        let Ok(watch) = PowerWatch::new(Box::new(move |s| h.lock().unwrap().push(s))) else {
+            eprintln!("this computer does not say when it sleeps; not run");
+            return;
+        };
+        let told = std::ptr::from_ref(watch.told).cast();
+        let say = |what| {
+            // SAFETY: what is told is never freed.
+            assert_eq!(unsafe { on_power(told, what, std::ptr::null()) }, 0);
+        };
+        say(PBT_APMSUSPEND);
+        say(PBT_APMRESUMEAUTOMATIC);
+        drop(watch);
+        assert_eq!(
+            std::sync::Arc::strong_count(&heard),
+            1,
+            "what was told is gone"
+        );
+        say(PBT_APMSUSPEND);
+        assert_eq!(*heard.lock().unwrap(), [true, false]);
+    }
 
     /// A partition runs guest code and hands back its port write. Where the platform is not
     /// present (a computer or a CI runner without it), the test says so and checks nothing.
