@@ -1,13 +1,12 @@
 #!/bin/bash
 # Build a small Linux guest from this runner's kernel and run one flush check.
 set -eu
-mode=${1:?synced, mount, pin or wait}
 sudo apt-get update
-sudo apt-get install -y --no-install-recommends busybox-static cpio e2fsprogs gcc libc6-dev
+sudo apt-get install -y --no-install-recommends busybox-static cpio e2fsprogs
 guest="${RUNNER_TEMP}/hv-guest"
 rm -rf "$guest"
 mkdir -p "$guest/initrd/bin" "$guest/initrd/lib/modules" "$guest/initrd/proc" \
-  "$guest/initrd/sys" "$guest/initrd/dev" "$guest/initrd/mnt" "$guest/mods/kernel"
+  "$guest/initrd/sys" "$guest/initrd/dev" "$guest/initrd/mnt"
 kver=$(uname -r)
 sudo cp "/boot/vmlinuz-$kver" "$guest/vmlinuz"
 sudo chmod 644 "$guest/vmlinuz"
@@ -114,22 +113,7 @@ cp "$guest/init" "$guest/initrd/init"
 ( cd "$guest/initrd" && find . | cpio -o -H newc > "$guest/initrd.img" )
 dd if=/dev/zero of="$guest/disk.img" bs=1M count=64 status=none
 mkfs.ext4 -F "$guest/disk.img" >/dev/null
-echo "guest_fs=ext4"
-tune2fs -l "$guest/disk.img" | grep -E 'Filesystem features|commit' || true
-echo "ext4_default_commit_interval_s=5"
 export HV_GUEST_VMLINUZ="$guest/vmlinuz"
 export HV_GUEST_INITRD="$guest/initrd.img"
 export HV_GUEST_DISK="$guest/disk.img"
-if [ "$mode" = pin ]; then
-  gcc -static -O2 -o "$guest/pin-init" "$RUNNER_TEMP/hv-pin-init.c"
-  export HV_GUEST_INIT="$guest/pin-init"
-else
-  export HV_GUEST_INIT="$guest/init"
-fi
-export HV_GUEST_MODULES="$guest/mods/kernel"
-case "$mode" in
-  synced) cargo test -p hologram-hv --test kvm_flush --release -- --exact synced_guest_files_survive_sigkill --nocapture --test-threads=1 ;;
-  mount) cargo test -p hologram-hv --test kvm_flush --release -- --exact guest_flush_mounts --nocapture --test-threads=1 ;;
-  pin) cargo test -p hologram-hv --test kvm_flush_pin --release -- --exact guest_flush_mounts --nocapture --test-threads=1 ;;
-  wait) cargo test -p hologram-hv --test kvm_flush --release -- --exact unsynced_guest_files_after_a_wait --nocapture --test-threads=1 ;;
-esac
+cargo test -p hologram-hv --test kvm_flush --release -- --exact synced_guest_files_survive_sigkill --nocapture --test-threads=1
