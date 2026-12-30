@@ -23,13 +23,75 @@ const F_SEG_MAX: u64 = 1 << 2;
 /// The bounce buffer: requests are streamed through it, so a large request costs no allocation.
 const CHUNK: usize = 128 * 1024;
 
-/// The answer to a flush (HCI-120): done only once the disk's save is done, else an error. It
-/// takes the disk already locked, so a flush served while the device holds the lock never waits
-/// on itself.
-pub(crate) fn flush_status(disk: &mut KappaDisk) -> u8 {
-    match disk.flush() {
-        Ok(_) => S_OK,
-        Err(_) => S_IOERR,
+/// The answer to a flush (HCI-120): done only once the disk's save is done, else an error.
+/// The save runs on the storage thread, and the guest waits until that save finishes.
+fn flush_status(saver: &Saver) -> u8 {
+    if saver.save() {
+        S_OK
+    } else {
+        S_IOERR
+    }
+}
+
+/// Saves the disk off the thread that serves the guest. Dropping it ends the thread.
+struct Saver {
+    tx: Option<std::sync::mpsc::Sender<std::sync::mpsc::Sender<Result<(), String>>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Saver {
+    fn start(disk: Arc<Mutex<KappaDisk>>) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<std::sync::mpsc::Sender<Result<(), String>>>();
+        let thread = std::thread::Builder::new()
+            .name("hv-storage".into())
+            .spawn(move || {
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                crate::kvm::seccomp::confine(crate::kvm::seccomp::Role::Storage);
+                while let Ok(reply) = rx.recv() {
+                    let result = match disk.lock() {
+                        Ok(mut d) => d.flush().map(|_| ()).map_err(|e| format!("{e:?}")),
+                        Err(_) => Err("disk lock poisoned".into()),
+                    };
+                    if let Err(ref e) = result {
+                        eprintln!("hologram-hv: disk save failed: {e}");
+                    }
+                    let _ = reply.send(result);
+                }
+            })
+            .expect("storage thread");
+        Self {
+            tx: Some(tx),
+            thread: Some(thread),
+        }
+    }
+
+    fn save(&self) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let Some(sender) = self.tx.as_ref() else {
+            eprintln!("hologram-hv: disk save failed: storage thread stopped");
+            return false;
+        };
+        if sender.send(tx).is_err() {
+            eprintln!("hologram-hv: disk save failed: storage thread stopped");
+            return false;
+        }
+        match rx.recv() {
+            Ok(Ok(())) => true,
+            Ok(Err(_)) => false,
+            Err(_) => {
+                eprintln!("hologram-hv: disk save failed: storage thread stopped");
+                false
+            }
+        }
+    }
+}
+
+impl Drop for Saver {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -42,6 +104,7 @@ fn byte_place(sector: u64) -> Option<u64> {
 /// The block device.
 pub struct Blk {
     disk: Arc<Mutex<KappaDisk>>,
+    saver: Saver,
     capacity: u64,
     /// The block size told to Linux, as the disk's mark records it (`hvBlock`).
     block: u32,
@@ -56,8 +119,10 @@ impl Blk {
             .lock()
             .map(|d| (d.len() / 512, d.block()))
             .unwrap_or_default();
+        let saver = Saver::start(disk.clone());
         Self {
             disk,
+            saver,
             capacity,
             block,
             buf: vec![0u8; CHUNK],
@@ -99,6 +164,9 @@ impl Blk {
         }
         let ty = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
         let sector = u64::from_le_bytes(hdr[8..16].try_into().unwrap_or_default());
+        if ty == T_FLUSH {
+            return (flush_status(&self.saver), 0);
+        }
         let Ok(mut disk) = self.disk.lock() else {
             return (S_IOERR, 0);
         };
@@ -131,7 +199,6 @@ impl Blk {
                 }
                 (S_OK, moved)
             }
-            T_FLUSH => (flush_status(&mut disk), 0),
             T_GET_ID => {
                 let mut id = [0u8; 20];
                 id[..11].copy_from_slice(b"hologram-hv");

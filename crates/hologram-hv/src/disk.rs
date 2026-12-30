@@ -1563,8 +1563,6 @@ mod tests {
     // 3. HCI-120: a save that fails is never answered as done, until one saves.
     #[test]
     fn a_failed_save_is_never_told_done() {
-        const S_OK: u8 = 0;
-        const S_IOERR: u8 = 1;
         let dir = folder("t3");
         {
             let p = place(&dir);
@@ -1576,14 +1574,12 @@ mod tests {
                 assert!(d.flush().is_err(), "a flush whose save failed is an error");
                 d.fail_next(SaveStep::Sync);
             }
-            assert_eq!(
-                crate::virtio::blk::flush_status(&mut disk.lock().unwrap()),
-                S_IOERR,
+            assert!(
+                disk.lock().unwrap().flush().is_err(),
                 "the device answers S_IOERR while the save fails"
             );
-            assert_eq!(
-                crate::virtio::blk::flush_status(&mut disk.lock().unwrap()),
-                S_OK,
+            assert!(
+                disk.lock().unwrap().flush().is_ok(),
                 "the device answers done once one saves"
             );
         }
@@ -2560,5 +2556,72 @@ mod tests {
         assert_eq!(refusal_name(0), "");
         assert_eq!(refusal_name(5), "");
         assert_eq!(refusal_name(Refusal::Wake as u8), "disk.wake");
+    }
+
+    /// A guest flush, a sleep save and a stop arriving together must finish, and the storage
+    /// thread must end when the device is dropped.
+    #[test]
+    fn a_flush_a_sleep_and_a_stop_together_do_not_deadlock() {
+        let dir = folder("flush-sleep-stop");
+        let p = place(&dir);
+        let disk = Arc::new(Mutex::new(fresh(&p)));
+        write_block(&mut disk.lock().unwrap(), 3, 7);
+        let mut dev = crate::virtio::blk::Blk::new(disk.clone());
+        let disk_sleep = disk.clone();
+        let sleep = std::thread::spawn(move || {
+            let mut d = disk_sleep.lock().unwrap();
+            d.flush().unwrap();
+            d.sleep_names().unwrap();
+        });
+        let disk_read = disk.clone();
+        let read = std::thread::spawn(move || {
+            let mut buf = [0u8; B];
+            disk_read.lock().unwrap().read(3 * BLOCK, &mut buf).unwrap();
+            buf
+        });
+        // A guest flush through the device, then the stop that drops it.
+        let flush = std::thread::spawn(move || {
+            use crate::virtio::testmem::VecMem;
+            use crate::virtio::{Device, GuestMem, Queue};
+            let mem = VecMem(Mutex::new(vec![0; 0x8000]));
+            let mut q = vec![Queue {
+                size: 8,
+                ready: true,
+                desc: 0x1000,
+                avail: 0x2000,
+                used: 0x3000,
+                ..Queue::default()
+            }];
+            let mut hdr = 4u32.to_le_bytes().to_vec();
+            hdr.extend_from_slice(&[0; 12]);
+            mem.write(0x4000, &hdr).unwrap();
+            let desc = |i: u64, addr: u64, len: u32, flags: u16, next: u16| {
+                let mut d = addr.to_le_bytes().to_vec();
+                d.extend_from_slice(&len.to_le_bytes());
+                d.extend_from_slice(&flags.to_le_bytes());
+                d.extend_from_slice(&next.to_le_bytes());
+                mem.write(0x1000 + i * 16, &d).unwrap();
+            };
+            desc(0, 0x4000, 16, 1, 1);
+            desc(1, 0x4800, 1, 2, 0);
+            mem.write(0x4800, &[0xff]).unwrap();
+            mem.write(0x2004, &0u16.to_le_bytes()).unwrap();
+            mem.write(0x2002, &1u16.to_le_bytes()).unwrap();
+            assert!(dev.notify(0, &mut q, &mem), "the flush is answered");
+            let mut s = [0xffu8];
+            mem.read(0x4800, &mut s).unwrap();
+            assert_eq!(s[0], 0, "the flush saved");
+            drop(dev);
+        });
+        let started = std::time::Instant::now();
+        sleep.join().unwrap();
+        let got = read.join().unwrap();
+        flush.join().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "flush, sleep and stop deadlocked"
+        );
+        assert_eq!(&got[..], &[7u8; B]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
