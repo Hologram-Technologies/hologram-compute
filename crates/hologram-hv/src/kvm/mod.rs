@@ -1277,24 +1277,30 @@ impl KvmMachine {
         r
     }
 
-    /// The screen device: the 3D one where `hvGpu` says the guest draws with the GPU (the
-    /// caller's two facts, and the renderer having started), the software one otherwise.
+    /// The screen device: the 3D one where `hvGpuWhy` says the card is used, the software
+    /// one otherwise. Always says which drawing path is in use.
     #[cfg(feature = "gpu3d")]
     fn screen_device(cfg: &Config, display: &Display) -> Box<dyn Device> {
-        use crate::policy::{self, Window};
+        use crate::policy::{self, GpuWhy, Window};
         use crate::virtio::gpu::gpu3d::{Gpu3d, CAPSET_VIRGL2};
-        // `Config::gpu` is the caller's word for both of its facts.
         let window = Window::Own;
-        // The renderer is started only where the caller's facts could let it be used.
-        let device = (cfg.gpu && policy::gpu(window, cfg.gpu, true))
-            .then(|| Gpu3d::start(display.clone(), &[CAPSET_VIRGL2]));
+        let (card, software) = host_draw_facts();
+        let check = card && !software;
+        let try_gpu = policy::gpu_why(window, cfg.gpu, card, software, check, true) == GpuWhy::Card;
+        let device = try_gpu.then(|| Gpu3d::start(display.clone(), &[CAPSET_VIRGL2]));
         let started = matches!(device, Some(Ok(_)));
+        let why = policy::gpu_why(window, cfg.gpu, card, software, check, started);
         match device {
-            Some(Ok(d)) if policy::gpu(window, cfg.gpu, started) => Box::new(d),
+            Some(Ok(d)) if why == GpuWhy::Card => {
+                eprintln!("hv: drawing gpu");
+                Box::new(d)
+            }
             other => {
                 if let Some(Err(e)) = other {
-                    eprintln!("hv: {e}; the guest draws in software");
+                    eprintln!("hv: {e}");
                 }
+                eprintln!("hv: drawing software");
+                eprintln!("hv: reason {}", why.name());
                 Box::new(Gpu::new(display.clone()))
             }
         }
@@ -1303,6 +1309,8 @@ impl KvmMachine {
     /// The screen device: the software one.
     #[cfg(not(feature = "gpu3d"))]
     fn screen_device(_cfg: &Config, display: &Display) -> Box<dyn Device> {
+        eprintln!("hv: drawing software");
+        eprintln!("hv: reason not-asked");
         Box::new(Gpu::new(display.clone()))
     }
 
@@ -1320,6 +1328,22 @@ impl KvmMachine {
     pub fn power_off(&mut self) {
         self.halt_threads();
     }
+}
+
+/// What the host has for drawing: a DRM render node, and whether the only driver is software.
+/// A missing node is no card. `LIBGL_ALWAYS_SOFTWARE` is a software driver. The renderer name
+/// itself is checked by `scripts/hv-gpu-card.sh`.
+#[cfg(feature = "gpu3d")]
+fn host_draw_facts() -> (bool, bool) {
+    let card = std::fs::read_dir("/dev/dri").ok().is_some_and(|d| {
+        d.flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("renderD"))
+    });
+    let software = !card
+        || std::env::var("LIBGL_ALWAYS_SOFTWARE")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    (card, software)
 }
 
 impl KvmMachine {

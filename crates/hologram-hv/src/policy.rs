@@ -251,6 +251,71 @@ pub fn gpu(window: Window, gpu: bool, renderer: bool) -> bool {
     hologram_hv_policy::hv_gpu::run(window.word(), u64::from(gpu), u64::from(renderer)) == 1
 }
 
+/// Why `hvGpuWhy` kept software drawing, or that the card is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuWhy {
+    /// The card is used.
+    Card,
+    /// The window is not Hologram's own.
+    Window,
+    /// The caller did not ask.
+    NotAsked,
+    /// No graphics card was detected.
+    NoCard,
+    /// The host driver is software.
+    SoftwareDriver,
+    /// The real check did not pass.
+    CheckFailed,
+    /// The renderer did not start.
+    NoRenderer,
+}
+
+impl GpuWhy {
+    /// The name printed with the drawing path.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Card => "card",
+            Self::Window => "window",
+            Self::NotAsked => "not-asked",
+            Self::NoCard => "no-card",
+            Self::SoftwareDriver => "software-driver",
+            Self::CheckFailed => "check-failed",
+            Self::NoRenderer => "no-renderer",
+        }
+    }
+}
+
+/// `hvGpuWhy`: use the card, or fall back to software drawing with a named reason.
+/// Facts: own window, caller asked, card detected, software driver, real check passed,
+/// renderer started. The card is used only when all of those hold.
+#[must_use]
+pub fn gpu_why(
+    window: Window,
+    asked: bool,
+    card: bool,
+    software: bool,
+    check: bool,
+    renderer: bool,
+) -> GpuWhy {
+    match hologram_hv_policy::hv_gpu_why::run(
+        window.word(),
+        u64::from(asked),
+        u64::from(card),
+        u64::from(software),
+        u64::from(check),
+        u64::from(renderer),
+    ) {
+        0 => GpuWhy::Card,
+        1 => GpuWhy::Window,
+        2 => GpuWhy::NotAsked,
+        3 => GpuWhy::NoCard,
+        4 => GpuWhy::SoftwareDriver,
+        5 => GpuWhy::CheckFailed,
+        _ => GpuWhy::NoRenderer,
+    }
+}
+
 /// What a guest asks of the 3D screen device, as `hvGpuAdmit` sorts it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GpuCommand {
@@ -685,6 +750,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The card is used only when every fact holds; otherwise the first failing fact is named.
+    #[test]
+    fn the_card_is_used_only_when_the_check_passes_and_every_fallback_is_named() {
+        assert_eq!(
+            gpu_why(Window::Own, true, true, false, true, true),
+            GpuWhy::Card
+        );
+        assert_eq!(
+            gpu_why(Window::Other, true, true, false, true, true),
+            GpuWhy::Window
+        );
+        assert_eq!(
+            gpu_why(Window::Own, false, true, false, true, true),
+            GpuWhy::NotAsked
+        );
+        assert_eq!(
+            gpu_why(Window::Own, true, false, false, true, true),
+            GpuWhy::NoCard
+        );
+        assert_eq!(
+            gpu_why(Window::Own, true, true, true, true, true),
+            GpuWhy::SoftwareDriver
+        );
+        assert_eq!(
+            gpu_why(Window::Own, true, true, false, false, true),
+            GpuWhy::CheckFailed
+        );
+        assert_eq!(
+            gpu_why(Window::Own, true, true, false, true, false),
+            GpuWhy::NoRenderer
+        );
     }
 
     /// The new words answer as their theorems say, on every case the host can ask.

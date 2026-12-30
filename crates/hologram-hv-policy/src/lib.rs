@@ -96,6 +96,11 @@ pub mod hv_gpu_admit;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_gpu_why.rs"]
+pub mod hv_gpu_why;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_grant.rs"]
 pub mod hv_grant;
 
@@ -279,6 +284,7 @@ mod tests {
             "hv_forward",
             "hv_gpu",
             "hv_gpu_admit",
+            "hv_gpu_why",
             "hv_grant",
             "hv_image",
             "hv_input",

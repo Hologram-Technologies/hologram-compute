@@ -302,6 +302,29 @@ definition{
   production: {effects: [], targets: [rust-core]}
 }
 
+definition{name: gpuUseCard, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: gpuWhyWindow, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: gpuWhyNotAsked, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: gpuWhyNoCard, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: gpuWhySoftwareDriver, parameters: [], result: Nat, body: 4, executable: true}
+
+definition{name: gpuWhyCheckFailed, parameters: [], result: Nat, body: 5, executable: true}
+
+definition{name: gpuWhyNoRenderer, parameters: [], result: Nat, body: 6, executable: true}
+
+definition{
+  name: hvGpuWhy,
+  parameters: [window : Nat, asked : Nat, card : Nat, software : Nat, check : Nat, renderer : Nat],
+  result: Nat,
+  body: (if (not (window =? (windowOwn))) then (gpuWhyWindow) else (if (not (asked =? 1)) then (gpuWhyNotAsked) else (if (not (card =? 1)) then (gpuWhyNoCard) else (if (not (software =? 0)) then (gpuWhySoftwareDriver) else (if (not (check =? 1)) then (gpuWhyCheckFailed) else (if (not (renderer =? 1)) then (gpuWhyNoRenderer) else (gpuUseCard))))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
 definition{name: gpuAdmit, parameters: [], result: Nat, body: 0, executable: true}
 
 definition{name: gpuNoContext, parameters: [], result: Nat, body: 1, executable: true}

@@ -494,7 +494,11 @@ impl WhpMachine {
                 forwards.clone(),
             )))),
             Mutex::new(Transport::new(Box::new(Vsock::new(vsock.clone())))),
-            Mutex::new(Transport::new(Box::new(Gpu::new(display.clone())))),
+            Mutex::new(Transport::new(Box::new({
+                eprintln!("hv: drawing software");
+                eprintln!("hv: reason not-asked");
+                Gpu::new(display.clone())
+            }))),
             Mutex::new(Transport::new(Box::new(InputDevice::new(
                 Kind::Keyboard,
                 keys.clone(),

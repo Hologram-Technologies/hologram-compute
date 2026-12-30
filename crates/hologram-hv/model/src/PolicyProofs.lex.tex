@@ -601,6 +601,118 @@ theorem{
 }
 
 definition{
+  name: breaksGpuWhyCardOnlyWhenAll,
+  parameters: [window : Nat, asked : Nat, card : Nat, software : Nat, check : Nat, renderer : Nat],
+  result: Bool,
+  body: (((Policy::hvGpuWhy window asked card software check renderer) =? (Policy::gpuUseCard)) && (not ((window =? (Policy::windowOwn)) && ((asked =? 1) && ((card =? 1) && ((software =? 0) && ((check =? 1) && (renderer =? 1))))))))
+}
+
+theorem{
+  name: gpuWhyCardOnlyWhenAll,
+  parameters: [window : Nat, asked : Nat, card : Nat, software : Nat, check : Nat, renderer : Nat],
+  statement: ((breaksGpuWhyCardOnlyWhenAll window asked card software check renderer) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::gpuUseCard,
+      Policy::gpuWhyCheckFailed,
+      Policy::gpuWhyNoCard,
+      Policy::gpuWhyNoRenderer,
+      Policy::gpuWhyNotAsked,
+      Policy::gpuWhySoftwareDriver,
+      Policy::gpuWhyWindow,
+      Policy::hvGpuWhy,
+      Policy::windowOwn,
+      breaksGpuWhyCardOnlyWhenAll
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksGpuWhySoftwareDriverNeverCard,
+  parameters: [window : Nat, asked : Nat, card : Nat, software : Nat, check : Nat, renderer : Nat],
+  result: Bool,
+  body: (((not (software =? 0)) && (not ((Policy::hvGpuWhy window asked card software check renderer) =? (Policy::gpuWhySoftwareDriver)))) && ((not (software =? 0)) && ((Policy::hvGpuWhy window asked card software check renderer) =? (Policy::gpuUseCard))))
+}
+
+theorem{
+  name: gpuWhySoftwareDriverNeverCard,
+  parameters: [window : Nat, asked : Nat, card : Nat, software : Nat, check : Nat, renderer : Nat],
+  statement: ((breaksGpuWhySoftwareDriverNeverCard window asked card software check renderer) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::gpuUseCard,
+      Policy::gpuWhyCheckFailed,
+      Policy::gpuWhyNoCard,
+      Policy::gpuWhyNoRenderer,
+      Policy::gpuWhyNotAsked,
+      Policy::gpuWhySoftwareDriver,
+      Policy::gpuWhyWindow,
+      Policy::hvGpuWhy,
+      Policy::windowOwn,
+      breaksGpuWhySoftwareDriverNeverCard
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksGpuWhyAlwaysNamed,
+  parameters: [window : Nat, asked : Nat, card : Nat, software : Nat, check : Nat, renderer : Nat],
+  result: Bool,
+  body: (not ((Policy::hvGpuWhy window asked card software check renderer) <? 7))
+}
+
+theorem{
+  name: gpuWhyAlwaysNamed,
+  parameters: [window : Nat, asked : Nat, card : Nat, software : Nat, check : Nat, renderer : Nat],
+  statement: ((breaksGpuWhyAlwaysNamed window asked card software check renderer) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::gpuUseCard,
+      Policy::gpuWhyCheckFailed,
+      Policy::gpuWhyNoCard,
+      Policy::gpuWhyNoRenderer,
+      Policy::gpuWhyNotAsked,
+      Policy::gpuWhySoftwareDriver,
+      Policy::gpuWhyWindow,
+      Policy::hvGpuWhy,
+      Policy::windowOwn,
+      breaksGpuWhyAlwaysNamed
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksGpuWhyNoCardNamed,
+  parameters: [window : Nat, asked : Nat, card : Nat, software : Nat, check : Nat, renderer : Nat],
+  result: Bool,
+  body: ((((window =? (Policy::windowOwn)) && (asked =? 1)) && (not (card =? 1))) && (not ((Policy::hvGpuWhy window asked card software check renderer) =? (Policy::gpuWhyNoCard))))
+}
+
+theorem{
+  name: gpuWhyNoCardNamed,
+  parameters: [window : Nat, asked : Nat, card : Nat, software : Nat, check : Nat, renderer : Nat],
+  statement: ((breaksGpuWhyNoCardNamed window asked card software check renderer) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::gpuUseCard,
+      Policy::gpuWhyCheckFailed,
+      Policy::gpuWhyNoCard,
+      Policy::gpuWhyNoRenderer,
+      Policy::gpuWhyNotAsked,
+      Policy::gpuWhySoftwareDriver,
+      Policy::gpuWhyWindow,
+      Policy::hvGpuWhy,
+      Policy::windowOwn,
+      breaksGpuWhyNoCardNamed
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
   name: breaksGpuNothingRunsWithoutItsContext,
   parameters: [kind : Nat, context : Nat, contextKnown : Nat, resourceKnown : Nat, contexts : Nat, resources : Nat],
   result: Bool,

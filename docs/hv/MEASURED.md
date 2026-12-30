@@ -245,6 +245,12 @@ hv api --store S --base <base κ>
 HV_STORE=S HV_BASE=<base κ> HV_DISK=disk.img cargo test --release -p hologram-hv --test whp_machine
 ```
 
+## The graphics card
+
+The command is `scripts/hv-gpu-card.sh`. A real-card run needs Linux x86-64, `/dev/kvm`, a DRM render node, a host and guest renderer that is not a software driver, virglrenderer, and a guest (`HV_STORE`, `HV_BASE`, `HV_DISK`). `--require-card` fails if the host or the guest reports `llvmpipe`, `lavapipe` or another software driver.
+
+2026-12-30, this cloud computer (Intel Xeon, 4 processors, Linux 6.12.120): no `/dev/kvm`, no DRM render node, host renderer `llvmpipe (LLVM 20.1.2, 256 bits)`. `scripts/hv-gpu-card.sh` labelled the run **software**. The software renderer test drew a 64×64 red pixel `[0, 0, 255, 255]` and, after the storm, green `[0, 255, 0, 255]`; both gpu3d tests passed in 15.91 s. `scripts/hv-gpu-card.sh --require-card` failed: `real-card run needs /dev/kvm; this host has none`. No guest was booted, so there is no guest renderer name, no image comparison, and no frame time at 1920×1080 or 3840×2160. These are not GPU figures.
+
 ## Reproduce
 
 ```sh
