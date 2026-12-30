@@ -13,17 +13,17 @@ use windows::Win32::System::Hypervisor::{
     WHvCancelRunVirtualProcessor, WHvCapabilityCodeHypervisorPresent,
     WHvCapabilityCodeSyntheticProcessorFeaturesBanks, WHvCreatePartition,
     WHvCreateVirtualProcessor, WHvDeletePartition, WHvGetCapability, WHvGetPartitionProperty,
-    WHvGetVirtualProcessorCpuidOutput, WHvGetVirtualProcessorInterruptControllerState2,
-    WHvGetVirtualProcessorRegisters, WHvGetVirtualProcessorXsaveState, WHvMapGpaRange,
-    WHvMapGpaRangeFlagExecute, WHvMapGpaRangeFlagRead, WHvMapGpaRangeFlagTrackDirtyPages,
-    WHvMapGpaRangeFlagWrite, WHvPartitionPropertyCodeLocalApicEmulationMode,
-    WHvPartitionPropertyCodeProcessorCount, WHvPartitionPropertyCodeReferenceTime,
-    WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks, WHvQueryGpaRangeDirtyBitmap,
-    WHvRequestInterrupt, WHvRunVirtualProcessor, WHvSetPartitionProperty,
-    WHvSetVirtualProcessorInterruptControllerState2, WHvSetVirtualProcessorRegisters,
-    WHvSetVirtualProcessorXsaveState, WHvSetupPartition, WHvSuspendPartitionTime,
-    WHvX64LocalApicEmulationModeXApic, WHV_INTERRUPT_CONTROL, WHV_PARTITION_HANDLE,
-    WHV_PARTITION_PROPERTY_CODE, WHV_REGISTER_NAME, WHV_REGISTER_VALUE, WHV_RUN_VP_EXIT_CONTEXT,
+    WHvGetVirtualProcessorInterruptControllerState2, WHvGetVirtualProcessorRegisters,
+    WHvGetVirtualProcessorXsaveState, WHvMapGpaRange, WHvMapGpaRangeFlagExecute,
+    WHvMapGpaRangeFlagRead, WHvMapGpaRangeFlagTrackDirtyPages, WHvMapGpaRangeFlagWrite,
+    WHvPartitionPropertyCodeLocalApicEmulationMode, WHvPartitionPropertyCodeProcessorCount,
+    WHvPartitionPropertyCodeReferenceTime, WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks,
+    WHvQueryGpaRangeDirtyBitmap, WHvRequestInterrupt, WHvRunVirtualProcessor,
+    WHvSetPartitionProperty, WHvSetVirtualProcessorInterruptControllerState2,
+    WHvSetVirtualProcessorRegisters, WHvSetVirtualProcessorXsaveState, WHvSetupPartition,
+    WHvSuspendPartitionTime, WHvX64LocalApicEmulationModeXApic, WHV_INTERRUPT_CONTROL,
+    WHV_PARTITION_HANDLE, WHV_PARTITION_PROPERTY_CODE, WHV_REGISTER_NAME, WHV_REGISTER_VALUE,
+    WHV_RUN_VP_EXIT_CONTEXT,
 };
 
 /// A register's name (the platform's number for it).
@@ -186,6 +186,35 @@ const AREA: usize = 16 << 10;
 
 #[repr(C, align(64))]
 struct Area([u8; AREA]);
+
+/// Mark `file` sparse: a part never written takes no space and reads as zeros. Unmarked, Windows
+/// writes zeros up to the first place written, gigabytes before that one write is answered.
+///
+/// # Errors
+///
+/// The system's: a file system without sparse files refuses.
+pub fn set_sparse(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    /// `FSCTL_SET_SPARSE`.
+    const SET_SPARSE: u32 = 0x0009_00c4;
+    let mut n = 0u32;
+    let h = windows::Win32::Foundation::HANDLE(file.as_raw_handle());
+    // SAFETY: the handle is the open file's and outlives the call; no buffer is passed, and the
+    // count is a live local.
+    unsafe {
+        windows::Win32::System::IO::DeviceIoControl(
+            h,
+            SET_SPARSE,
+            None,
+            0,
+            None,
+            0,
+            Some(&mut n),
+            None,
+        )
+    }
+    .map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xffff))
+}
 
 /// The host's time-stamp counter, now.
 #[must_use]
@@ -393,18 +422,6 @@ impl Partition {
         }
         .map_err(err("get registers"))?;
         Ok(values)
-    }
-
-    /// What `cpuid` leaf `eax`, subleaf `ecx` returns in the guest: `[eax, ebx, ecx, edx]`.
-    ///
-    /// # Errors
-    ///
-    /// The platform's.
-    pub fn cpuid(&self, vp: u32, eax: u32, ecx: u32) -> Result<[u32; 4], String> {
-        // SAFETY: plain values in, a plain struct out.
-        let o = unsafe { WHvGetVirtualProcessorCpuidOutput(self.0, vp, eax, ecx) }
-            .map_err(err("cpuid"))?;
-        Ok([o.Eax, o.Ebx, o.Ecx, o.Edx])
     }
 
     /// Ask the local APICs to take an interrupt.

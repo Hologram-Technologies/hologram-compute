@@ -1,0 +1,69 @@
+\begin{lexlean}{Stream}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\title{Native machine policy}
+\begin{semanticmodule}
+definition{name: streamRoom, parameters: [], result: Nat, body: 262144, executable: true}
+
+definition{name: streamMostSaid, parameters: [], result: Nat, body: 64240, executable: true}
+
+definition{name: streamWorthSaying, parameters: [], result: Nat, body: 2920, executable: true}
+
+definition{name: streamGoOn, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: streamTellOutside, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: streamTellLinux, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: streamLetGo, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: streamBreakOff, parameters: [], result: Nat, body: 4, executable: true}
+
+definition{name: streamQuietMs, parameters: [], result: Nat, body: 240000, executable: true}
+
+definition{
+  name: streamFree,
+  parameters: [waiting : Nat],
+  result: Nat,
+  body: (prim subtract (streamRoom) waiting : Nat),
+  executable: true
+}
+
+definition{
+  name: hvStreamWindow,
+  parameters: [waiting : Nat],
+  result: Nat,
+  body: (if ((streamFree waiting) <? (streamMostSaid)) then (streamFree waiting) else (streamMostSaid)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvStreamTakes,
+  parameters: [waiting : Nat, more : Nat],
+  result: Bool,
+  body: ((not ((streamRoom) <? waiting)) && (not ((streamFree waiting) <? more))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvStreamSayAgain,
+  parameters: [said : Nat, now : Nat],
+  result: Bool,
+  body: ((said <? (streamWorthSaying)) && (not (now <? (streamWorthSaying)))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvStreamNext,
+  parameters: [linuxBroke : Nat, outsideBroke : Nat, linuxDone : Nat, outsideTold : Nat, waiting : Nat, outsideDone : Nat, linuxTold : Nat, left : Nat, quietMs : Nat],
+  result: Nat,
+  body: (if (0 <? linuxBroke) then (streamLetGo) else (if (0 <? outsideBroke) then (streamBreakOff) else (if ((0 <? linuxDone) && ((0 <? outsideTold) && ((waiting =? 0) && ((0 <? linuxTold) && (left =? 0))))) then (streamLetGo) else (if (((0 <? linuxDone) || (0 <? outsideDone)) && (not (quietMs <? (streamQuietMs)))) then (streamBreakOff) else (if ((0 <? linuxDone) && ((outsideTold =? 0) && (waiting =? 0))) then (streamTellOutside) else (if ((0 <? outsideDone) && ((linuxTold =? 0) && (left =? 0))) then (streamTellLinux) else (streamGoOn))))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+\end{semanticmodule}
+\end{lexlean}

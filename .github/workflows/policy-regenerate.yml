@@ -1,0 +1,75 @@
+# Every rule in crates/hologram-hv-policy is rebuilt from the model beside the engine, put in place of the shipped
+# file, and git must see no difference. No expected digest is stored here.
+name: policy regenerate
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [crates/hologram-hv/model/**, crates/hologram-hv-policy/**, .github/workflows/policy-regenerate.yml]
+  pull_request:
+    paths: [crates/hologram-hv/model/**, crates/hologram-hv-policy/**, .github/workflows/policy-regenerate.yml]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+
+jobs:
+  regenerate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Lean (elan 4.5.0) and LexLean 0.4.6, each archive held to its SHA-256
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo "797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4  elan-x86_64-unknown-linux-gnu.tar.gz" | sha256sum -c -
+          tar xzf elan-x86_64-unknown-linux-gnu.tar.gz
+          ./elan-init -y --default-toolchain none
+          "$HOME/.elan/bin/elan" toolchain install leanprover/lean4:v4.32.2
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          mkdir lexlean && cd lexlean
+          curl -fsSLO https://github.com/UOR-Foundation/LexLean/releases/download/v0.4.6/lexlean-0.4.6-binaries.tar.gz
+          echo "1d95d6c135ff3a992e036cb4fa9919bd556113c52f3c9e2fb1014fa6f1d18c16  lexlean-0.4.6-binaries.tar.gz" | sha256sum -c -
+          tar xzf lexlean-0.4.6-binaries.tar.gz
+          bin=$(find . -type f -name lexlean -path '*x86_64-unknown-linux*' | head -1)
+          chmod +x "$bin" && echo "$PWD/$(dirname "$bin")" >> "$GITHUB_PATH"
+      - name: Check every theorem and build every rule
+        working-directory: crates/hologram-hv/model
+        run: |
+          lexlean lock --check
+          lexlean production build --request production-request.json
+          lexlean production verify-artifact .lexlean/production/*
+      - name: The shipped files are the built files, none changed, missing or extra
+        run: |
+          bundle=$(echo "$PWD"/crates/hologram-hv/model/.lexlean/production/*)
+          cd crates/hologram-hv-policy
+          cp provenance/result.json "$RUNNER_TEMP/shipped-result.json"
+          rm -r src/gen provenance
+          mkdir src/gen provenance
+          for p in "$bundle"/packages/*/*/; do
+            cp "$p/src/lib.rs" "src/gen/$(basename "$p").rs"
+            cp "$p/provenance.json" "provenance/$(basename "$p").json"
+          done
+          cp "$RUNNER_TEMP/shipped-result.json" provenance/result.json
+          git status --porcelain --untracked-files=all -- . | tee "$RUNNER_TEMP/differs"
+          test ! -s "$RUNNER_TEMP/differs"
+      - name: The shipped result names the same packages and files
+        run: |
+          bundle=$(echo "$PWD"/crates/hologram-hv/model/.lexlean/production/*)
+          jq -eS '[.roots[].outputs[].package]' crates/hologram-hv-policy/provenance/result.json > "$RUNNER_TEMP/shipped.json"
+          jq -eS '[.roots[].outputs[].package]' "$bundle/result.json" > "$RUNNER_TEMP/built.json"
+          diff "$RUNNER_TEMP/shipped.json" "$RUNNER_TEMP/built.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: policy-evidence
+          path: |
+            crates/hologram-hv/model/.lexlean/production/*/result.json
+            crates/hologram-hv/model/.lexlean/production/*/evidence/
+          include-hidden-files: true
+          if-no-files-found: ignore

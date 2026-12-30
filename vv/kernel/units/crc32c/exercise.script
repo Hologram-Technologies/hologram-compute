@@ -1,0 +1,20 @@
+# Load the crc32c unit, have its caller ask it for digests, boot the distribution, power off.
+# The unit must have given the check value (the digest of the nine digits) for the run to go on;
+# every digest printed is judged afterwards against the unit's model (vectors.rs).
+expect UNIT-LOADING
+hold
+send go
+expect UNIT-DESCRIBED
+probe
+send go
+expect CRC32C-DIGEST digest ffffffff 313233343536373839 e3069283
+expect CRC32C-CALLER asked
+expect CALLER-LOADED
+expect login:
+send root
+expect :~#
+# Does anything hold the unit? The third word of its line in /proc/modules is how many do.
+send grep crc32c /proc/modules; echo HELD-""done
+expect HELD-done
+send poweroff
+halt

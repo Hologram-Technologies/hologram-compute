@@ -1,0 +1,66 @@
+{
+ "add": [],
+ "looks_up": [
+  "const-table"
+ ],
+ "calls_pure": [
+  "call"
+ ],
+ "calls_closure": [
+  "call"
+ ],
+ "reads": [],
+ "writes": [],
+ "loops": [
+  "loop-one"
+ ],
+ "global_read": [
+  "!global"
+ ],
+ "global_write": [
+  "!global"
+ ],
+ "indirect": [
+  "!indirect"
+ ],
+ "atomic": [
+  "!atomic"
+ ],
+ "assembly": [
+  "!asm"
+ ],
+ "stack": [
+  "stack"
+ ],
+ "calls_outside": [
+  "call"
+ ],
+ "calls_stopped": [
+  "call"
+ ],
+ "field_sum": [],
+ "swap_add": [],
+ "store_then_load": [
+  "!store-then-load"
+ ],
+ "over_buffer": [
+  "const-table",
+  "loop-one",
+  "walk"
+ ],
+ "deref_twice": [
+  "deref2"
+ ],
+ "reads_constant": [
+  "const-data"
+ ],
+ "traps": [
+  "trap"
+ ],
+ "fixed_loop": [
+  "loop-fixed"
+ ],
+ "at_index": [
+  "walk"
+ ]
+}
