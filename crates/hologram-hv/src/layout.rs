@@ -28,6 +28,9 @@ pub const RSDP_ADDR: u64 = 0xF_0000;
 pub const PM1A_EVT_PORT: u16 = 0x600;
 /// The PM1a control block (reads `SCI_EN`: always in ACPI mode).
 pub const PM1A_CNT_PORT: u16 = 0x604;
+/// The sleep type the DSDT's `\_S5` names for switch off, written with `SLP_EN` to the control block.
+/// No other sleep type is named, so any other one is not switch off.
+pub const S5_TYPE: u16 = 5;
 /// The end of conventional memory below 1 MiB that the kernel may use.
 pub const EBDA_START: u64 = 0x9_FC00;
 /// The start of high memory.

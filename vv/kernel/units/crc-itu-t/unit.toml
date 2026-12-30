@@ -1,0 +1,39 @@
+# The crc-itu-t unit, as the unit kit reads it. Everything else this unit needs is written from
+# here by vv/kernel/kit/unit.py when the workflow runs.
+name = "crc-itu-t"
+# The file of torvalds/linux that gives way to the unit, the option that builds it, the header
+# that declares what it exports, and what the unit says of itself.
+upstream = "lib/crc/crc-itu-t.c"
+config = "CONFIG_CRC_ITU_T"
+header = "linux/crc-itu-t.h"
+says = "CRC ITU-T V.41 calculations"
+
+[model]
+repository = "holo-linux"
+ref = "9e41d3a7b8d47f9d8e25c1b9a618ec3de3fb33bf"  # unit/crc-itu-t as last measured (run 48034066379)
+project = "units/crc-itu-t"
+root = "KernelUnit.CrcItuT.byteStep"
+
+[[export]]
+symbol = "crc_itu_t"
+shape = "fold"
+c = "u16 crc_itu_t(u16 crc, const u8 *buffer, size_t len)"
+# The model's step takes the value and one byte, each as this type, and answers the value.
+value = "u16"
+byte = "u16"
+
+# The header's crc_itu_t_byte reads this table, so other units read it without calling the entry.
+[table]
+symbol = "crc_itu_t_table"
+c = "u16 const crc_itu_t_table[256]"
+reader = "crc_itu_t_byte"
+
+# The planted defect: this text, found once in the upstream file, becomes the other.
+[defect]
+find = "0x2042"
+replace = "0x2043"
+
+# Nothing in Hologram's machine calls this unit, so the kit's caller does.
+[workload]
+kind = "caller"
+refused = "UNIT-EXERCISE-FAILED"

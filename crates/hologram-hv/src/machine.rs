@@ -22,8 +22,27 @@ pub struct Config {
     pub vcpus: u32,
     /// The κ store directory (pieces, manifests).
     pub store: PathBuf,
-    /// A scratch directory for the disk overlay.
+    /// A scratch directory for the disk overlay of a machine with no disk folder.
     pub scratch: PathBuf,
+    /// The machine's own disk folder: its saved disk (the mark and its list), its overlay while
+    /// it runs, and its lock. `None` is a disk that keeps nothing once the machine stops.
+    pub disk_dir: Option<PathBuf>,
+    /// The machine's last sleep, for a cold start of a disk folder with no mark (one saved before
+    /// marks were kept, after a PC restart): its disk opens as that sleep left it. Never given without a disk folder:
+    /// the start is then refused when that sleep is not held.
+    pub last_sleep: Option<KappaLabel71>,
+    /// The machine's own disk image, as the caller's own list names it: a wake compares it with the sleep's, and a
+    /// start without the sleep needs it for a disk whose mark names none (`hvImage`). `None` where the caller has none
+    /// to name. An engine is given it for a cold start only when that start passes over the machine's sleep; the
+    /// disk's next mark then names it.
+    pub image: Option<KappaLabel71>,
+    /// Our helper is inside: the handle and a cold start take it from the machine's record ([`Base::helper`]). A
+    /// sleep wakes only as it slept, with the helper or without (`hvSleepHelper`).
+    pub helper: bool,
+    /// The caller's own list says that the machine started without its last sleep and has saved its disk since
+    /// ([`crate::native::NativeMachine::passed_over`]): it starts from the disk then, and that sleep only gives the
+    /// shared folder's files (`hvWayIn`).
+    pub passed_over: bool,
     /// Names the guest may reach (and their subdomains); empty means no network at all.
     pub allow: Vec<String>,
     /// Copy the guest's console to standard error as it is written.
@@ -47,6 +66,11 @@ impl Default for Config {
             vcpus: 4,
             store: PathBuf::from("hvstore"),
             scratch: std::env::temp_dir(),
+            disk_dir: None,
+            last_sleep: None,
+            image: None,
+            helper: true,
+            passed_over: false,
             allow: Vec::new(),
             echo_console: false,
             listeners: Listeners::default(),
@@ -63,20 +87,67 @@ impl Default for Config {
 pub struct Base {
     /// The kernel's ELF (unpacked once from the pinned `vmlinuz`).
     pub kernel: KappaLabel71,
-    /// The initrd (agent and modules).
+    /// The initrd: our agent and modules, or the system's own first files, byte for byte.
     pub initrd: KappaLabel71,
     /// The published disk.
     pub disk: KappaLabel71,
     /// Its 1 MiB piece table.
     pub disk_tree: KappaLabel71,
-    /// Where the disk's bytes are on this computer.
+    /// Where the disk's bytes are on this computer. The second form of the record does not hold it: it is empty there
+    /// until the caller names the place, so the same system has the same name on every computer.
     pub disk_path: PathBuf,
+    /// The system's own kernel command line, for a machine that starts from the system's own files, with no helper of
+    /// ours inside; `None` for one that starts with ours.
+    pub own_line: Option<String>,
 }
 
+/// The longest command line the kernel takes whole on x86-64 (its limit is 2,048 bytes, the closing zero included).
+const LINE_LIMIT: u64 = 2047;
+/// The word of a second-form record for a kernel entered directly, with no firmware (`hvStart`).
+const START_DIRECT: &str = "direct";
+
 impl Base {
+    /// Whether our helper is inside: a system that starts from its own files has none.
+    #[must_use]
+    pub fn helper(&self) -> bool {
+        self.own_line.is_none()
+    }
+
+    /// The record's form (`hvForm`).
+    #[must_use]
+    pub fn form(&self) -> u64 {
+        let own_line = u64::from(self.own_line.is_some());
+        hologram_hv_policy::hv_form::run(own_line, u64::from(self.helper()))
+    }
+
+    /// The kernel command line it starts with.
+    #[must_use]
+    pub fn line(&self) -> &str {
+        self.own_line.as_deref().unwrap_or(crate::layout::CMDLINE)
+    }
+
+    /// Whether `line` may be a system's own command line (`hvByte`, `hvLine`).
+    #[must_use]
+    pub fn line_allowed(line: &str) -> bool {
+        let not_plain = |b: &u8| !hologram_hv_policy::hv_byte::run(u64::from(*b));
+        let odd = line.as_bytes().iter().filter(|b| not_plain(b)).count();
+        hologram_hv_policy::hv_line::run(line.len() as u64, LINE_LIMIT, odd as u64)
+    }
+
     /// The base as a small text record (itself stored as a κ).
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
+        if self.form() == 2 {
+            return format!(
+                "hologram-hv base 2\nkernel {}\ninitrd {}\ndisk {}\ndisk_tree {}\nstart {START_DIRECT}\nline {}\n",
+                self.kernel.as_str(),
+                self.initrd.as_str(),
+                self.disk.as_str(),
+                self.disk_tree.as_str(),
+                self.line()
+            )
+            .into_bytes();
+        }
         format!(
             "hologram-hv base 1\nkernel {}\ninitrd {}\ndisk {}\ndisk_tree {}\ndisk_path {}\n",
             self.kernel.as_str(),
@@ -88,26 +159,41 @@ impl Base {
         .into_bytes()
     }
 
-    /// The dual of [`Base::encode`].
+    /// The dual of [`Base::encode`]. A second-form record has one spelling only: anything but the bytes `encode` gives
+    /// is refused, and so is a start word (`hvStart`) or a command line the rules do not allow.
     #[must_use]
     pub fn decode(b: &[u8]) -> Option<Self> {
         let t = std::str::from_utf8(b).ok()?;
         let mut lines = t.lines();
-        if lines.next()? != "hologram-hv base 1" {
-            return None;
-        }
+        let form = match lines.next()? {
+            "hologram-hv base 1" => 1,
+            "hologram-hv base 2" => 2,
+            _ => return None,
+        };
         let mut get = |k: &str| -> Option<String> {
             let l = lines.next()?;
             l.strip_prefix(k)?.strip_prefix(' ').map(str::to_string)
         };
         let label = |s: String| KappaLabel71::from_bytes(s.as_bytes()).ok();
-        Some(Self {
+        let mut base = Self {
             kernel: label(get("kernel")?)?,
             initrd: label(get("initrd")?)?,
             disk: label(get("disk")?)?,
             disk_tree: label(get("disk_tree")?)?,
-            disk_path: PathBuf::from(get("disk_path")?),
-        })
+            disk_path: PathBuf::new(),
+            own_line: None,
+        };
+        // The start word's number: 0 for a record that has none, 1 for `direct`, 2 for one this engine does not know.
+        let word = if form == 1 {
+            base.disk_path = PathBuf::from(get("disk_path")?);
+            0
+        } else {
+            let word = if get("start")? == START_DIRECT { 1 } else { 2 };
+            base.own_line = Some(get("line").filter(|l| Self::line_allowed(l))?);
+            word
+        };
+        let known = hologram_hv_policy::hv_start::run(form, word) == 1;
+        (known && (form == 1 || base.encode() == b)).then_some(base)
     }
 }
 
@@ -227,17 +313,56 @@ pub enum MachineError {
     /// The model refuses what the call carries: a screen size, an input event or a port
     /// outside what the machine offers.
     Outside(&'static str),
+    /// The disk refuses by name (HCI-117 to HCI-123).
+    Disk(crate::disk::Refusal),
+    /// The same, after Linux had run in this start.
+    Stopped(crate::disk::Refusal),
+}
+
+impl From<crate::disk::DiskError> for MachineError {
+    fn from(e: crate::disk::DiskError) -> Self {
+        match e {
+            crate::disk::DiskError::Refused(r) => Self::Disk(r),
+            // Its own name: `disk.wake` would read as a disk changed since, which starts cold.
+            crate::disk::DiskError::OtherImage => Self::Disk(crate::disk::Refusal::SleepImage),
+            crate::disk::DiskError::Missing(_) => Self::Disk(crate::disk::Refusal::Missing),
+            e => Self::Store(format!("disk: {e:?}")),
+        }
+    }
 }
 
 impl MachineError {
     /// The error's name on the page: `machine.grant`, `machine.busy`, `machine.call` for the
-    /// model's refusals, `machine.failed` for anything else.
+    /// model's refusals, the disk's own name (`disk.mark`, …) for its refusals, `machine.failed`
+    /// for anything else.
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
             Self::Refused(a) => a.code().unwrap_or("machine.failed"),
             Self::Outside(_) => "machine.call",
+            Self::Disk(r) | Self::Stopped(r) => crate::disk::refusal_name(*r as u8),
             _ => "machine.failed",
+        }
+    }
+
+    /// The number of [`MachineError::code`] in the table of `hvSay` and `hvStartWithout`; 0 for a name the table does
+    /// not hold.
+    #[must_use]
+    pub fn number(&self) -> u64 {
+        match self.code() {
+            "machine.grant" => 1,
+            "machine.busy" => 2,
+            "machine.helper" => 7,
+            "disk.missing" => 8,
+            "disk.mark" => 9,
+            "disk.unsaved" => 10,
+            "sleep.image" => 11,
+            "sleep.lost" => 12,
+            "sleep.part" => 13,
+            "sleep.read" => 15,
+            "disk.block" => 17,
+            "disk.newer" => 19,
+            _ => 0,
         }
     }
 }
@@ -252,19 +377,24 @@ impl std::error::Error for MachineError {}
 
 /// The lifecycle, held to the model.
 #[derive(Debug, Clone, Copy)]
-pub struct Lifecycle(State);
-
-impl Default for Lifecycle {
-    fn default() -> Self {
-        Self(State::Asleep)
-    }
+pub struct Lifecycle {
+    state: State,
+    helper: bool,
 }
 
 impl Lifecycle {
+    /// An asleep machine; `helper`: our helper is inside.
+    #[must_use]
+    pub fn new(helper: bool) -> Self {
+        Self {
+            state: State::Asleep,
+            helper,
+        }
+    }
     /// The current state.
     #[must_use]
     pub fn state(self) -> State {
-        self.0
+        self.state
     }
     /// The model's answer to `call` from `window` now; a refusal is an error.
     ///
@@ -272,7 +402,7 @@ impl Lifecycle {
     ///
     /// [`MachineError::Refused`].
     pub fn check(self, window: Window, call: Call) -> Result<Answer, MachineError> {
-        let a = policy::answer(window, self.0, call);
+        let a = policy::answer(window, self.state, call, self.helper);
         match a.code() {
             None => Ok(a),
             Some(_) => Err(MachineError::Refused(a)),
@@ -280,7 +410,7 @@ impl Lifecycle {
     }
     /// Move by `event`, as the model says.
     pub fn on(&mut self, event: Event) {
-        self.0 = policy::next(self.0, event);
+        self.state = policy::next(self.state, event);
     }
 }
 
@@ -500,6 +630,17 @@ pub trait Engine: Sized {
     fn sleep_now(&mut self) -> Result<(Snapshot, Stats), MachineError>;
     /// Power off now, keeping nothing.
     fn power_off(&mut self);
+    /// Why the guest has stopped by itself (powered off, reset, or a fault it cannot go on
+    /// from), or `None` while it runs. Its machine answers as `hvNext` says after `Halted`.
+    fn halted(&self) -> Option<String>;
+    /// The refusal that stopped the running guest: a page of its sleep that could not be had. `None` for any other
+    /// stop, and for an engine that checks every page before the guest runs.
+    fn refused(&self) -> Option<crate::disk::Refusal> {
+        None
+    }
+    /// Whether this machine's devices were ended for a sleep, so that it cannot run on although
+    /// its guest did not stop by itself.
+    fn ended(&self) -> bool;
     /// The screen's host side.
     fn display(&self) -> crate::virtio::gpu::Display;
     /// The rectangles of the screen that changed since the last look (`whole`: all of it).
@@ -512,4 +653,203 @@ pub trait Engine: Sized {
     fn send_input(&self, input: Input) -> bool;
     /// The ports forwarded to the guest.
     fn forwards(&self) -> crate::virtio::net::Forwards;
+}
+
+/// One named page of RAM: its number, its digest, and where its bytes are in the pack.
+pub(crate) type Named = (u64, [u8; 32], u64);
+
+/// Name the pages `pages` of a machine being slept, by both engines: each is read (`read`, `false`
+/// when it can't be), hashed, and kept (`put`, `None` when it can't be) unless its name is
+/// unchanged; an all-zero page has no name. `names` then holds these beside the old names of the
+/// pages not looked at. Both lists ascend by page.
+///
+/// Every page is named or none is: a page not read, not kept, or whose thread died refuses the
+/// whole, and `names` stays as it was. An old name kept for a changed page would wake as old
+/// memory.
+///
+/// # Errors
+///
+/// [`MachineError::Store`].
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) fn name_pages(
+    names: &mut std::sync::Arc<Vec<Named>>,
+    pages: &[u64],
+    read: impl Fn(u64, &mut [u8; crate::layout::PAGE as usize]) -> bool + Sync,
+    put: impl Fn(&[u8; 32], &[u8]) -> Option<u64> + Sync,
+) -> Result<(), MachineError> {
+    use crate::kappa;
+    use crate::layout::PAGE;
+    type Looked = (u64, Option<([u8; 32], u64)>);
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8);
+    let chunk = pages.len().div_ceil(threads).max(1);
+    let old: &[Named] = names;
+    let (read, put) = (&read, &put);
+    let refused = |why: &str| MachineError::Store(why.into());
+    let results: Vec<Result<Vec<Looked>, MachineError>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = pages
+            .chunks(chunk)
+            .map(|part| {
+                sc.spawn(move || {
+                    let mut buf = Box::new([0u8; PAGE as usize]);
+                    part.iter()
+                        .map(|&i| {
+                            if !read(i, &mut buf) {
+                                return Err(refused("a page could not be read"));
+                            }
+                            if kappa::is_zero(&buf[..]) {
+                                return Ok((i, None));
+                            }
+                            let d = kappa::digest(&buf[..]);
+                            // Unchanged since it was named: nothing to store.
+                            if let Ok(k) = old.binary_search_by_key(&i, |n| n.0) {
+                                if old[k].1 == d {
+                                    return Ok((i, Some((d, old[k].2))));
+                                }
+                            }
+                            match put(&d, &buf[..]) {
+                                Some(off) => Ok((i, Some((d, off)))),
+                                None => Err(refused("a page could not be stored")),
+                            }
+                        })
+                        .collect()
+                })
+            })
+            .collect();
+        // Every thread is joined before any answer is read: one left unjoined would pass its
+        // panic on.
+        hs.into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err(refused("a page was not looked at")))
+            })
+            .collect()
+    });
+    let results: Vec<Vec<Looked>> = results.into_iter().collect::<Result<_, _>>()?;
+    // Merge: the old names of pages not looked at, and the new name (or none) of each page
+    // that was. Both lists ascend.
+    let new: Vec<Looked> = results.into_iter().flatten().collect();
+    let mut merged = Vec::with_capacity(old.len() + new.len() / 2);
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() || j < new.len() {
+        if j < new.len() && (i >= old.len() || new[j].0 <= old[i].0) {
+            if i < old.len() && old[i].0 == new[j].0 {
+                i += 1;
+            }
+            if let Some((d, o)) = new[j].1 {
+                merged.push((new[j].0, d, o));
+            }
+            j += 1;
+        } else {
+            merged.push(old[i]);
+            i += 1;
+        }
+    }
+    *names = std::sync::Arc::new(merged);
+    Ok(())
+}
+
+#[cfg(all(test, any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
+mod tests {
+    use super::*;
+    use crate::kappa;
+    use crate::layout::PAGE;
+    use std::sync::Arc;
+
+    /// Page `i` full of `byte`.
+    fn page(byte: u8) -> [u8; PAGE as usize] {
+        [byte; PAGE as usize]
+    }
+
+    /// A machine slept once: pages 0 to 3 and 9 named, each full of its number plus one.
+    fn slept() -> Arc<Vec<Named>> {
+        Arc::new(
+            [0u64, 1, 2, 3, 9]
+                .iter()
+                .map(|&i| (i, kappa::digest(&page(i as u8 + 1)), 100 + i))
+                .collect(),
+        )
+    }
+
+    /// Where a test's store keeps a page: told from its bytes, past every old place.
+    fn kept(_: &[u8; 32], bytes: &[u8]) -> Option<u64> {
+        Some(1000 + u64::from(bytes[0]))
+    }
+
+    /// What `names` says of each page: its number, its digest's first four bytes, its place.
+    fn said(names: &[Named]) -> Vec<(u64, String, u64)> {
+        names
+            .iter()
+            .map(|(i, d, o)| (*i, d[..4].iter().map(|b| format!("{b:02x}")).collect(), *o))
+            .collect()
+    }
+
+    /// (1) A hashing thread that dies refuses the sleep: its page's old name is not kept.
+    #[test]
+    fn a_page_whose_thread_died_refuses_the_sleep() {
+        let mut names = slept();
+        let read = |i: u64, b: &mut [u8; PAGE as usize]| {
+            assert!(i != 1, "planted: the thread dies at page 1");
+            *b = page(50);
+            true
+        };
+        let r = name_pages(&mut names, &[0, 1, 2], read, kept);
+        assert!(r.is_err(), "slept with {:?}", said(&names));
+        assert_eq!(names, slept(), "the old names stand");
+    }
+
+    /// (2) A page that can't be read refuses the sleep: it is not taken for a blank one.
+    #[test]
+    fn a_page_that_cannot_be_read_refuses_the_sleep() {
+        let mut names = slept();
+        let read = |i: u64, b: &mut [u8; PAGE as usize]| {
+            *b = page(50);
+            i != 1
+        };
+        let r = name_pages(&mut names, &[0, 1, 2], read, kept);
+        assert!(r.is_err(), "slept with {:?}", said(&names));
+        assert_eq!(names, slept(), "the old names stand");
+    }
+
+    /// (3) A page the store refuses leaves every name as it was.
+    #[test]
+    fn a_page_that_cannot_be_kept_leaves_the_names_as_they_were() {
+        let mut names = slept();
+        let read = |i: u64, b: &mut [u8; PAGE as usize]| {
+            *b = page(50 + i as u8);
+            true
+        };
+        let put = |d: &[u8; 32], b: &[u8]| if b[0] == 51 { None } else { kept(d, b) };
+        assert!(name_pages(&mut names, &[0, 1, 2], read, put).is_err());
+        assert_eq!(names, slept(), "the old names stand");
+    }
+
+    /// (4) Page 0 unchanged, 1 changed, 2 now blank, 3 and 9 not looked at, 5 new, 6 new and
+    /// blank, 12 new: the names are those the code gave before it was one function.
+    #[test]
+    fn the_names_are_those_given_before() {
+        let mut names = slept();
+        let read = |i: u64, b: &mut [u8; PAGE as usize]| {
+            *b = page([1, 50, 0, 0, 0, 55, 0, 0, 0, 0, 0, 0, 62][i as usize]);
+            true
+        };
+        let put = |d: &[u8; 32], b: &[u8]| {
+            assert!(b[0] != 1, "an unchanged page is not stored again");
+            kept(d, b)
+        };
+        name_pages(&mut names, &[0, 1, 2, 5, 6, 12], read, put).unwrap();
+        let want = [
+            (0, "ed6fa966", 100),
+            (1, "1efb5d91", 1050),
+            (3, "c1bf71b6", 103),
+            (5, "0bd6b64b", 1055),
+            (9, "a347c950", 109),
+            (12, "c66481a7", 1062),
+        ];
+        assert_eq!(
+            said(&names),
+            want.map(|(i, d, o): (u64, &str, u64)| (i, d.to_string(), o))
+        );
+    }
 }

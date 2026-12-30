@@ -244,6 +244,17 @@ pub(super) fn blk_mmio_write(dev: &mut VirtioBlk, off: u64, value: u32) -> bool 
 /// the κ-disk (VirtIO v1.2 §5.2). Returns `true` if the device IRQ must be
 /// raised (a used-ring update the driver should be notified of).
 pub(super) fn blk_service_queue(mem: &mut GuestRam, dev: &mut VirtioBlk) -> bool {
+    blk_service_queue_traced(mem, dev, None)
+}
+
+/// [`blk_service_queue`], and each request it answers appended to `trace`: what
+/// was asked, where, how much, the BLAKE3 name of the bytes that crossed, and the
+/// status. A lockstep run compares two machines by these records.
+pub(super) fn blk_service_queue_traced(
+    mem: &mut GuestRam,
+    dev: &mut VirtioBlk,
+    mut trace: Option<&mut Vec<super::BlkRecord>>,
+) -> bool {
     let qsz = dev.queue_num as u16;
     if dev.queue_ready == 0 || qsz == 0 {
         return false;
@@ -253,7 +264,7 @@ pub(super) fn blk_service_queue(mem: &mut GuestRam, dev: &mut VirtioBlk) -> bool
     while dev.last_avail != avail_idx {
         let slot = dev.last_avail % qsz;
         let head = mem.rd16(dev.avail_addr + 4 + 2 * u64::from(slot));
-        let written = blk_service_chain(mem, dev, head);
+        let written = blk_service_chain(mem, dev, head, trace.as_deref_mut());
         let used_idx = mem.rd16(dev.used_addr + 2);
         let ring = dev.used_addr + 4 + 8 * u64::from(used_idx % qsz);
         mem.wr32(ring, u32::from(head));
@@ -268,7 +279,12 @@ pub(super) fn blk_service_queue(mem: &mut GuestRam, dev: &mut VirtioBlk) -> bool
 
 /// Service one block request descriptor chain (header → data → status) against
 /// the κ-disk; returns the used-ring length (bytes written + the status byte).
-fn blk_service_chain(mem: &mut GuestRam, dev: &mut VirtioBlk, head: u16) -> u32 {
+fn blk_service_chain(
+    mem: &mut GuestRam,
+    dev: &mut VirtioBlk,
+    head: u16,
+    trace: Option<&mut Vec<super::BlkRecord>>,
+) -> u32 {
     let chain = mem.collect_chain(dev.desc_addr, head, dev.queue_num as usize);
     if chain.is_empty() {
         return 0;
@@ -301,6 +317,8 @@ fn blk_service_chain(mem: &mut GuestRam, dev: &mut VirtioBlk, head: u16) -> u32 
         return 1; // just the status byte
     };
     let mut status = VIRTIO_BLK_S_OK;
+    let mut crossed = trace.is_some().then(blake3::Hasher::new);
+    let mut bytes = 0u64;
     match req_type {
         VIRTIO_BLK_T_IN => {
             for (addr, len, _flags) in data {
@@ -315,6 +333,10 @@ fn blk_service_chain(mem: &mut GuestRam, dev: &mut VirtioBlk, head: u16) -> u32 
                 }
                 let mut buf = vec![0u8; n];
                 dev.disk.read_into(disk_off, &mut buf);
+                if let Some(h) = crossed.as_mut() {
+                    h.update(&buf);
+                    bytes += n as u64;
+                }
                 mem.write_bytes(*addr, &buf);
                 disk_off = end;
                 written += *len;
@@ -333,6 +355,10 @@ fn blk_service_chain(mem: &mut GuestRam, dev: &mut VirtioBlk, head: u16) -> u32 
                 }
                 let mut buf = vec![0u8; n];
                 mem.read_bytes(*addr, &mut buf);
+                if let Some(h) = crossed.as_mut() {
+                    h.update(&buf);
+                    bytes += n as u64;
+                }
                 dev.disk.write_from(disk_off, &buf);
                 disk_off = end;
             }
@@ -350,6 +376,15 @@ fn blk_service_chain(mem: &mut GuestRam, dev: &mut VirtioBlk, head: u16) -> u32 
     }
     let _ = VIRTQ_DESC_F_WRITE;
     mem.wr8(status_desc.0, status);
+    if let (Some(trace), Some(h)) = (trace, crossed) {
+        trace.push(super::BlkRecord {
+            kind: req_type,
+            sector,
+            bytes,
+            data: *h.finalize().as_bytes(),
+            status,
+        });
+    }
     written + 1
 }
 

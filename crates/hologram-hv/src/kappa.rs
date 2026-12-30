@@ -15,8 +15,10 @@ use hologram_space::KappaLabel71;
 
 /// The first bytes of a native machine's manifest.
 pub const MAGIC: &[u8; 4] = b"HVK1";
-/// The manifest's version.
+/// The manifest's version for a machine with our helper inside and 4,096-byte blocks (`hvSleepForm`).
 pub const VERSION: u32 = 1;
+/// The version of any other machine's: it says whether the helper is inside and what block size Linux was told.
+pub const VERSION_2: u32 = 2;
 
 /// Names by index: `(index, BLAKE3 digest of the 4 KiB at that index)`, ascending.
 pub type Names = Vec<(u64, [u8; 32])>;
@@ -24,6 +26,10 @@ pub type Names = Vec<(u64, [u8; 32])>;
 /// A sleeping machine (see the module).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
+    /// Our helper was inside.
+    pub helper: bool,
+    /// The disk's block size told to Linux, in bytes.
+    pub block: u64,
     /// Guest RAM in bytes.
     pub mem_bytes: u64,
     /// Virtual processors.
@@ -185,6 +191,15 @@ impl<'a> Reader<'a> {
 }
 
 impl Manifest {
+    /// The record's version (`hvSleepForm`).
+    #[must_use]
+    pub fn form(&self) -> u32 {
+        match hologram_hv_policy::hv_sleep_form::run(u64::from(self.helper), self.block) {
+            1 => VERSION,
+            _ => VERSION_2,
+        }
+    }
+
     /// The manifest as bytes. The same machine always gives the same bytes.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
@@ -192,7 +207,11 @@ impl Manifest {
             64 + self.machine.len() + 40 * (self.ram.len() + self.disk_blocks.len()),
         );
         o.extend_from_slice(MAGIC);
-        o.extend_from_slice(&VERSION.to_le_bytes());
+        o.extend_from_slice(&self.form().to_le_bytes());
+        if self.form() == VERSION_2 {
+            o.extend_from_slice(&u32::from(self.helper).to_le_bytes());
+            o.extend_from_slice(&self.block.to_le_bytes());
+        }
         o.extend_from_slice(&self.mem_bytes.to_le_bytes());
         o.extend_from_slice(&self.vcpus.to_le_bytes());
         put_bytes(&mut o, &self.backend);
@@ -214,9 +233,18 @@ impl Manifest {
     /// count the bytes merely claim.
     pub fn decode(b: &[u8]) -> Result<Self, ManifestError> {
         let mut r = Reader::new(b);
-        if r.take(4)? != MAGIC || r.u32()? != VERSION {
+        if r.take(4)? != MAGIC {
             return Err(ManifestError::NotManifest);
         }
+        let form = r.u32()?;
+        let (helper, block) = match form {
+            VERSION => (true, 4096),
+            VERSION_2 => match r.u32()? {
+                h @ (0 | 1) => (h == 1, r.u64()?),
+                _ => return Err(ManifestError::Malformed),
+            },
+            _ => return Err(ManifestError::NotManifest),
+        };
         let mem_bytes = r.u64()?;
         let vcpus = r.u32()?;
         let backend = r.bytes()?.to_vec();
@@ -230,7 +258,9 @@ impl Manifest {
         if !r.b.is_empty() {
             return Err(ManifestError::Malformed);
         }
-        Ok(Self {
+        let man = Self {
+            helper,
+            block,
             mem_bytes,
             vcpus,
             backend,
@@ -241,7 +271,12 @@ impl Manifest {
             disk_bytes,
             disk_blocks,
             ram,
-        })
+        };
+        // One spelling: what the first version says is never written in the second.
+        if man.form() != form {
+            return Err(ManifestError::Malformed);
+        }
+        Ok(man)
     }
 }
 
@@ -266,6 +301,8 @@ mod tests {
     fn round_trip_and_refusals() {
         let k = hologram_space::kappa::address_bytes(b"disk");
         let m = Manifest {
+            helper: true,
+            block: 4096,
             mem_bytes: 1 << 30,
             vcpus: 4,
             backend: b"kvm-x86_64".to_vec(),
@@ -286,6 +323,29 @@ mod tests {
         let mut bad = b.clone();
         bad[0] = b'X';
         assert_eq!(Manifest::decode(&bad), Err(ManifestError::NotManifest));
+        // Today's machine keeps its bytes; any other says its helper and its block size, in one spelling.
+        assert_eq!(
+            b[4..16],
+            [&1u32.to_le_bytes()[..], &(1u64 << 30).to_le_bytes()].concat()
+        );
+        for (helper, block) in [(false, 512), (false, 4096), (true, 512)] {
+            let own = Manifest {
+                helper,
+                block,
+                ..m.clone()
+            };
+            let mut b = own.encode();
+            assert_eq!(b[4..8], 2u32.to_le_bytes());
+            assert_eq!(Manifest::decode(&b).unwrap(), own);
+            b[8] = 2;
+            assert_eq!(Manifest::decode(&b), Err(ManifestError::Malformed));
+        }
+        let mut twice = b[..4].to_vec();
+        twice.extend_from_slice(&2u32.to_le_bytes());
+        twice.extend_from_slice(&1u32.to_le_bytes());
+        twice.extend_from_slice(&4096u64.to_le_bytes());
+        twice.extend_from_slice(&b[8..]);
+        assert_eq!(Manifest::decode(&twice), Err(ManifestError::Malformed));
         assert!(is_zero(&[0u8; 4096]));
         let mut p = [0u8; 4096];
         p[4095] = 1;

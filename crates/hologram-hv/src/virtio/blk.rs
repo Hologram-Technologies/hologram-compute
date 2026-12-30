@@ -23,10 +23,28 @@ const F_SEG_MAX: u64 = 1 << 2;
 /// The bounce buffer: requests are streamed through it, so a large request costs no allocation.
 const CHUNK: usize = 128 * 1024;
 
+/// The answer to a flush (HCI-120): done only once the disk's save is done, else an error. It
+/// takes the disk already locked, so a flush served while the device holds the lock never waits
+/// on itself.
+pub(crate) fn flush_status(disk: &mut KappaDisk) -> u8 {
+    match disk.flush() {
+        Ok(_) => S_OK,
+        Err(_) => S_IOERR,
+    }
+}
+
+/// The byte where a request at `sector` (512-byte units) starts; none when it doesn't fit in 64
+/// bits, so such a request is an error, never a request at the start of the disk.
+fn byte_place(sector: u64) -> Option<u64> {
+    sector.checked_mul(512)
+}
+
 /// The block device.
 pub struct Blk {
     disk: Arc<Mutex<KappaDisk>>,
     capacity: u64,
+    /// The block size told to Linux, as the disk's mark records it (`hvBlock`).
+    block: u32,
     buf: Vec<u8>,
 }
 
@@ -34,10 +52,14 @@ impl Blk {
     /// A device over `disk`.
     #[must_use]
     pub fn new(disk: Arc<Mutex<KappaDisk>>) -> Self {
-        let capacity = disk.lock().map(|d| d.len() / 512).unwrap_or(0);
+        let (capacity, block) = disk
+            .lock()
+            .map(|d| (d.len() / 512, d.block()))
+            .unwrap_or_default();
         Self {
             disk,
             capacity,
+            block,
             buf: vec![0u8; CHUNK],
         }
     }
@@ -83,7 +105,9 @@ impl Blk {
         match ty {
             T_IN | T_OUT => {
                 let write = ty == T_OUT;
-                let mut pos = sector * 512;
+                let Some(mut pos) = byte_place(sector) else {
+                    return (S_IOERR, 0);
+                };
                 let mut moved = 0u32;
                 for (addr, len) in Self::segments(c, write) {
                     let mut k = 0usize;
@@ -107,8 +131,7 @@ impl Blk {
                 }
                 (S_OK, moved)
             }
-            // Nothing is promised past a sleep but the names, so a flush has nothing to wait for.
-            T_FLUSH => (S_OK, 0),
+            T_FLUSH => (flush_status(&mut disk), 0),
             T_GET_ID => {
                 let mut id = [0u8; 20];
                 id[..11].copy_from_slice(b"hologram-hv");
@@ -136,7 +159,7 @@ impl Device for Blk {
         let mut c = vec![0u8; 24];
         c[0..8].copy_from_slice(&self.capacity.to_le_bytes());
         c[12..16].copy_from_slice(&126u32.to_le_bytes()); // seg_max
-        c[20..24].copy_from_slice(&4096u32.to_le_bytes()); // blk_size
+        c[20..24].copy_from_slice(&self.block.to_le_bytes()); // blk_size
         c
     }
     fn notify(&mut self, _q: usize, queues: &mut [Queue], mem: &dyn GuestMem) -> bool {
@@ -151,5 +174,22 @@ impl Device for Blk {
             used = true;
         }
         used
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::byte_place;
+
+    /// A sector whose byte place doesn't fit in 64 bits is no place at all.
+    #[test]
+    fn a_sector_past_the_byte_range_is_no_place() {
+        assert_eq!(byte_place(2), Some(1024));
+        assert_eq!(
+            byte_place((u64::MAX >> 9) - 1),
+            Some(((u64::MAX >> 9) - 1) * 512)
+        );
+        assert_eq!(byte_place(1 << 55), None);
+        assert_eq!(byte_place(u64::MAX), None);
     }
 }

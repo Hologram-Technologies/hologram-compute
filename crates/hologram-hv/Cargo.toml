@@ -38,7 +38,7 @@ objc2-foundation = "0.3"
 objc2-virtualization = "0.3"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.58", features = ["Win32_System_Hypervisor", "Win32_Foundation", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows = { version = "0.58", features = ["Win32_System_Hypervisor", "Win32_System_IO", "Win32_Foundation", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [features]
 # A 3D screen device, so the guest draws with the host's GPU. Linux hosts only for now; off by
@@ -46,6 +46,10 @@ windows = { version = "0.58", features = ["Win32_System_Hypervisor", "Win32_Foun
 # For its own test only: the renderer reads a guest's commands inside the engine's process,
 # unconfined. `scripts/gpu3d-off.py` fails CI if any other build turns it on.
 gpu3d = ["dep:rutabaga_gfx"]
+# For the silent-wake test only: a sleep waits 50 ms inside its pause, so that a fault in the
+# order of stopping and saving the processors shows nearly every time instead of once in a dozen.
+# Never in a release build.
+wide-pause-gap = []
 
 [[bin]]
 name = "hv"
