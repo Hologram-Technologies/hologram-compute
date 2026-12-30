@@ -115,7 +115,17 @@ impl Blk {
                         let n = (len - k).min(CHUNK);
                         let b = &mut self.buf[..n];
                         let ok = if write {
-                            mem.read(addr + k as u64, b).is_ok() && disk.write(pos, b).is_ok()
+                            mem.read(addr + k as u64, b).is_ok()
+                                && match disk.write(pos, b) {
+                                    Ok(()) => true,
+                                    Err(e) => {
+                                        eprintln!(
+                                            "hv-blk write pos={pos} len={} err={e:?}",
+                                            b.len()
+                                        );
+                                        false
+                                    }
+                                }
                         } else {
                             disk.read(pos, b).is_ok() && mem.write(addr + k as u64, b).is_ok()
                         };

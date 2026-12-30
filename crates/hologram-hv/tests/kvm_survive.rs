@@ -109,13 +109,11 @@ fn kill_after(root: &Path, n: usize, sync: bool) {
     let out = child.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        for line in std::io::BufRead::lines(std::io::BufReader::new(out)) {
-            if let Ok(l) = line {
-                println!("{l}");
-                if l.contains("hv-child-ready") {
-                    let _ = tx.send(());
-                    return;
-                }
+        for l in std::io::BufRead::lines(std::io::BufReader::new(out)).map_while(Result::ok) {
+            println!("{l}");
+            if l.contains("hv-child-ready") {
+                let _ = tx.send(());
+                return;
             }
         }
     });

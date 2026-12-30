@@ -3302,4 +3302,25 @@ mod tests {
         assert!(refused, "a capped journal should refuse a later write");
         drop(d);
     }
+
+    /// A guest virtio-blk write is often 512 bytes, not a whole 4 KiB block.
+    #[test]
+    fn a_512_byte_write_on_a_folder_disk_survives_reopen() {
+        let dir = folder("w512");
+        let p = place(&dir);
+        {
+            let mut d = fresh(&p);
+            let mut sector = image_block(0);
+            sector[..512].fill(0x5a);
+            d.write(0, &sector[..512]).unwrap();
+            let mut got = vec![0u8; 512];
+            d.read(0, &mut got).unwrap();
+            assert_eq!(got, vec![0x5a; 512]);
+        }
+        let mut e = reopened(&p, None).unwrap();
+        let mut got = vec![0u8; 512];
+        e.read(0, &mut got).unwrap();
+        assert_eq!(got, vec![0x5a; 512]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
