@@ -144,7 +144,9 @@ jobs:
             while [ "$i" -le "$n" ]; do
               echo "record-$i" > "/mnt/f$i"
               if [ "$sync" = 1 ]; then
+                echo HV-FLUSH-START
                 sync
+                echo HV-FLUSH-DONE
               fi
               echo "HV-WROTE $i"
               i=$((i+1))
@@ -155,7 +157,7 @@ jobs:
           i=1
           while [ "$i" -le "$n" ]; do
             if [ -f "/mnt/f$i" ]; then
-              echo "HV-HAVE $i"
+              echo "HV-HAVE $i $(cat /mnt/f$i)"
             fi
             i=$((i+1))
           done
@@ -166,10 +168,123 @@ jobs:
           ( cd "$guest/initrd" && find . | cpio -o -H newc > "$guest/initrd.img" )
           dd if=/dev/zero of="$guest/disk.img" bs=1M count=64 status=none
           mkfs.ext4 -F "$guest/disk.img" >/dev/null
-          # Flush opens and renames files on the vCPU thread. The default seccomp filter
-          # refuses those calls, so the guest mount's first flush fails. This job turns the
-          # filter off so the survival check can run.
-          HV_SECCOMP=off cargo test -p hologram-hv --test kvm_survive --release -- --nocapture --test-threads=1
+          cargo test -p hologram-hv --test kvm_survive --release -- --nocapture --test-threads=1
+        env:
+          HV_KVM_SURVIVE: "1"
+          HV_GUEST_VMLINUZ: ${{ runner.temp }}/hv-guest/vmlinuz
+          HV_GUEST_INITRD: ${{ runner.temp }}/hv-guest/initrd.img
+          HV_GUEST_DISK: ${{ runner.temp }}/hv-guest/disk.img
+
+  main-flush:
+    name: guest flush on main
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - name: Keep the guest test from this branch
+        run: cp crates/hologram-hv/tests/kvm_survive.rs "$RUNNER_TEMP/kvm_survive.rs"
+      - name: Check out main
+        run: |
+          git fetch origin main
+          git checkout --detach origin/main
+      - name: Put the guest test on main
+        run: cp "$RUNNER_TEMP/kvm_survive.rs" crates/hologram-hv/tests/kvm_survive.rs
+      - name: Whether /dev/kvm can be opened
+        run: |
+          set -eu
+          if [ -e /dev/kvm ]; then ls -l /dev/kvm; sudo chmod 666 /dev/kvm; fi
+          test -r /dev/kvm && test -w /dev/kvm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Boot main and try the guest flush that mount performs
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends busybox-static cpio e2fsprogs
+          guest="$RUNNER_TEMP/hv-guest"
+          mkdir -p "$guest/initrd/bin" "$guest/initrd/lib" "$guest/initrd/proc" \
+            "$guest/initrd/sys" "$guest/initrd/dev" "$guest/initrd/mnt"
+          kver=$(uname -r)
+          sudo cp "/boot/vmlinuz-$kver" "$guest/vmlinuz"
+          sudo chmod 644 "$guest/vmlinuz"
+          cp /bin/busybox "$guest/initrd/bin/busybox" 2>/dev/null || cp /usr/bin/busybox "$guest/initrd/bin/busybox"
+          ln -sf busybox "$guest/initrd/bin/sh"
+          moddir="/lib/modules/$kver"
+          python3 - "$moddir" "$guest/initrd" <<'PY'
+          import os, subprocess, sys, pathlib
+          moddir, dest = sys.argv[1], pathlib.Path(sys.argv[2])
+          want = ["virtio_mmio", "virtio_blk", "ext4"]
+          dep = pathlib.Path(moddir, "modules.dep").read_text().splitlines()
+          table = {}
+          for line in dep:
+              if ":" not in line:
+                  continue
+              left, right = line.split(":", 1)
+              table[os.path.basename(left).split(".")[0]] = (left, right.split())
+          seen = []
+          def add(name):
+              if name in seen or name not in table:
+                  return
+              path, deps = table[name]
+              for d in deps:
+                  add(os.path.basename(d).split(".")[0])
+              seen.append(name)
+          for w in want:
+              add(w)
+          out = dest / "lib" / "modules"
+          out.mkdir(parents=True, exist_ok=True)
+          for name in seen:
+              path, _ = table[name]
+              src = pathlib.Path(moddir, path)
+              raw = out / (name + ".ko")
+              if str(src).endswith(".zst"):
+                  data = subprocess.check_output(["zstd", "-d", "-c", str(src)])
+              elif str(src).endswith(".xz"):
+                  data = subprocess.check_output(["xz", "-d", "-c", str(src)])
+              else:
+                  data = src.read_bytes()
+              raw.write_bytes(data)
+          (dest / "modules.order").write_text("\n".join(seen) + "\n")
+          PY
+          cat > "$guest/initrd/init" <<'EOF'
+          #!/bin/sh
+          export PATH=/bin
+          /bin/busybox --install -s /bin
+          mount -t proc proc /proc
+          mount -t sysfs sysfs /sys
+          mount -t devtmpfs dev /dev || true
+          while read -r m; do
+            [ -n "$m" ] || continue
+            insmod "/lib/modules/$m.ko" || echo "HV-INSMOD-FAIL $m"
+          done < /modules.order
+          i=0
+          while [ ! -b /dev/vda ] && [ $i -lt 50 ]; do
+            i=$((i+1))
+            sleep 0.1
+          done
+          if ! mount -t ext4 /dev/vda /mnt; then
+            echo HV-MOUNT-FAIL
+            sleep 3600
+          fi
+          echo HV-MOUNTED
+          echo HV-CHECK-DONE
+          while true; do sleep 1; done
+          EOF
+          chmod +x "$guest/initrd/init"
+          ( cd "$guest/initrd" && find . | cpio -o -H newc > "$guest/initrd.img" )
+          dd if=/dev/zero of="$guest/disk.img" bs=1M count=64 status=none
+          mkfs.ext4 -F "$guest/disk.img" >/dev/null
+          set +e
+          cargo test -p hologram-hv --test kvm_survive --release -- --exact guest_flush_mounts --nocapture --test-threads=1
+          code=$?
+          set -e
+          echo "main_guest_flush_exit=$code"
+          if [ "$code" -eq 0 ]; then
+            echo "main_guest_flush=ok"
+          else
+            echo "main_guest_flush=fail"
+          fi
+          # Diagnostic: record the result. The required guest job is the one on this branch.
+          exit 0
         env:
           HV_KVM_SURVIVE: "1"
           HV_GUEST_VMLINUZ: ${{ runner.temp }}/hv-guest/vmlinuz

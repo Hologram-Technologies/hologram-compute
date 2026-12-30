@@ -24,6 +24,8 @@ pub enum Role {
     Device,
     /// The lazy-wake pager.
     Pager,
+    /// The thread that saves the disk on a guest flush.
+    Storage,
 }
 
 const COMMON: &[i64] = &[
@@ -87,6 +89,20 @@ const DEVICE: &[i64] = &[
     libc::SYS_epoll_pwait,
 ];
 
+/// Calls a save needs beyond [`COMMON`]: open, rename, unlink, truncate, and the writer lock.
+const STORAGE: &[i64] = &[
+    libc::SYS_open,
+    libc::SYS_openat,
+    libc::SYS_rename,
+    libc::SYS_renameat,
+    libc::SYS_renameat2,
+    libc::SYS_unlink,
+    libc::SYS_unlinkat,
+    libc::SYS_ftruncate,
+    libc::SYS_flock,
+    libc::SYS_fcntl,
+];
+
 fn program(role: Role, mismatch: SeccompAction) -> Result<BpfProgram, String> {
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
     for &s in COMMON {
@@ -94,6 +110,11 @@ fn program(role: Role, mismatch: SeccompAction) -> Result<BpfProgram, String> {
     }
     if role == Role::Device {
         for &s in DEVICE {
+            rules.insert(s, Vec::new());
+        }
+    }
+    if role == Role::Storage {
+        for &s in STORAGE {
             rules.insert(s, Vec::new());
         }
     }
@@ -126,7 +147,7 @@ mod tests {
 
     #[test]
     fn programs_build() {
-        for r in [Role::Vcpu, Role::Device, Role::Pager] {
+        for r in [Role::Vcpu, Role::Device, Role::Pager, Role::Storage] {
             assert!(!program(r, SeccompAction::KillProcess).unwrap().is_empty());
         }
     }

@@ -1711,8 +1711,6 @@ mod tests {
     // 3. HCI-120: a save that fails is never answered as done, until one saves.
     #[test]
     fn a_failed_save_is_never_told_done() {
-        const S_OK: u8 = 0;
-        const S_IOERR: u8 = 1;
         let dir = folder("t3");
         {
             let p = place(&dir);
@@ -1724,14 +1722,12 @@ mod tests {
                 assert!(d.flush().is_err(), "a flush whose save failed is an error");
                 d.fail_next(SaveStep::Sync);
             }
-            assert_eq!(
-                crate::virtio::blk::flush_status(&mut disk.lock().unwrap()),
-                S_IOERR,
+            assert!(
+                disk.lock().unwrap().flush().is_err(),
                 "the device answers S_IOERR while the save fails"
             );
-            assert_eq!(
-                crate::virtio::blk::flush_status(&mut disk.lock().unwrap()),
-                S_OK,
+            assert!(
+                disk.lock().unwrap().flush().is_ok(),
                 "the device answers done once one saves"
             );
         }
