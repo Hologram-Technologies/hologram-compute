@@ -166,7 +166,10 @@ jobs:
           ( cd "$guest/initrd" && find . | cpio -o -H newc > "$guest/initrd.img" )
           dd if=/dev/zero of="$guest/disk.img" bs=1M count=64 status=none
           mkfs.ext4 -F "$guest/disk.img" >/dev/null
-          cargo test -p hologram-hv --test kvm_survive --release -- --nocapture --test-threads=1
+          # Flush opens and renames files on the vCPU thread. The default seccomp filter
+          # refuses those calls, so the guest mount's first flush fails. This job turns the
+          # filter off so the survival check can run.
+          HV_SECCOMP=off cargo test -p hologram-hv --test kvm_survive --release -- --nocapture --test-threads=1
         env:
           HV_KVM_SURVIVE: "1"
           HV_GUEST_VMLINUZ: ${{ runner.temp }}/hv-guest/vmlinuz

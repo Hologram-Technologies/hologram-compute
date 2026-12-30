@@ -95,25 +95,17 @@ impl Blk {
         if c.descs.first().is_none_or(|d| d.write || d.len < 16)
             || mem.read(c.descs[0].addr, &mut hdr).is_err()
         {
-            eprintln!(
-                "hv-blk bad header descs={} first_write={:?} first_len={:?}",
-                c.descs.len(),
-                c.descs.first().map(|d| d.write),
-                c.descs.first().map(|d| d.len)
-            );
             return (S_IOERR, 0);
         }
         let ty = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
         let sector = u64::from_le_bytes(hdr[8..16].try_into().unwrap_or_default());
         let Ok(mut disk) = self.disk.lock() else {
-            eprintln!("hv-blk disk lock poisoned");
             return (S_IOERR, 0);
         };
         match ty {
             T_IN | T_OUT => {
                 let write = ty == T_OUT;
                 let Some(mut pos) = byte_place(sector) else {
-                    eprintln!("hv-blk bad sector {sector}");
                     return (S_IOERR, 0);
                 };
                 let mut moved = 0u32;
@@ -123,21 +115,7 @@ impl Blk {
                         let n = (len - k).min(CHUNK);
                         let b = &mut self.buf[..n];
                         let ok = if write {
-                            let mem_ok = mem.read(addr + k as u64, b).is_ok();
-                            if !mem_ok {
-                                eprintln!("hv-blk mem read addr={addr} len={n}");
-                            }
-                            mem_ok
-                                && match disk.write(pos, b) {
-                                    Ok(()) => true,
-                                    Err(e) => {
-                                        eprintln!(
-                                            "hv-blk write pos={pos} len={} err={e:?}",
-                                            b.len()
-                                        );
-                                        false
-                                    }
-                                }
+                            mem.read(addr + k as u64, b).is_ok() && disk.write(pos, b).is_ok()
                         } else {
                             disk.read(pos, b).is_ok() && mem.write(addr + k as u64, b).is_ok()
                         };
@@ -153,13 +131,7 @@ impl Blk {
                 }
                 (S_OK, moved)
             }
-            T_FLUSH => {
-                let s = flush_status(&mut disk);
-                if s != S_OK {
-                    eprintln!("hv-blk flush failed");
-                }
-                (s, 0)
-            }
+            T_FLUSH => (flush_status(&mut disk), 0),
             T_GET_ID => {
                 let mut id = [0u8; 20];
                 id[..11].copy_from_slice(b"hologram-hv");
@@ -197,9 +169,7 @@ impl Device for Blk {
             let (status, written) = self.serve(mem, &c);
             // The status byte is the last writable byte of the chain.
             let at = c.writable_len().saturating_sub(1);
-            if c.write_at(mem, at, &[status]).is_err() {
-                eprintln!("hv-blk status write failed status={status}");
-            }
+            let _ = c.write_at(mem, at, &[status]);
             let _ = queues[0].put(mem, c.head, written + 1);
             used = true;
         }
