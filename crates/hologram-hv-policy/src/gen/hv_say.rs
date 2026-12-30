@@ -682,7 +682,7 @@ pub fn f2() -> u64 {
 }
 
 pub fn f3() -> u64 {
-    22u64
+    24u64
 }
 
 pub fn f4() -> u64 {

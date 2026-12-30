@@ -1,0 +1,75 @@
+\begin{lexlean}{KeysProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\importmodule{Keys}
+\title{Native machine policy proofs}
+\begin{semanticmodule}
+definition{
+  name: breaksNeverMoreAheadThanTheRoomByOurCount,
+  parameters: [pointer : Nat, ahead : Nat, elapsedMs : Nat, events : Nat],
+  result: Bool,
+  body: ((Keys::keysRoom) <? (Keys::hvKeys pointer ahead elapsedMs events))
+}
+
+theorem{
+  name: neverMoreAheadThanTheRoomByOurCount,
+  parameters: [pointer : Nat, ahead : Nat, elapsedMs : Nat, events : Nat],
+  statement: ((breaksNeverMoreAheadThanTheRoomByOurCount pointer ahead elapsedMs events) = false),
+  proof: linear_arithmetic{definitions: [Keys::hvKeys, Keys::keysAhead, Keys::keysFree, Keys::keysLess, Keys::keysRoom, breaksNeverMoreAheadThanTheRoomByOurCount]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: timeFrees,
+  parameters: [pointer : Nat, elapsedMs : Nat],
+  result: Nat,
+  body: (if (0 <? pointer) then (elapsedMs + (elapsedMs + elapsedMs)) else elapsedMs)
+}
+
+definition{
+  name: breaksOnlyTimeFrees,
+  parameters: [pointer : Nat, ahead : Nat, elapsedMs : Nat, events : Nat],
+  result: Bool,
+  body: ((0 <? events) && ((0 <? (Keys::hvKeys pointer ahead elapsedMs events)) && (((Keys::hvKeys pointer ahead elapsedMs events) + (timeFrees pointer elapsedMs)) <? (ahead + events))))
+}
+
+theorem{
+  name: onlyTimeFrees,
+  parameters: [pointer : Nat, ahead : Nat, elapsedMs : Nat, events : Nat],
+  statement: ((breaksOnlyTimeFrees pointer ahead elapsedMs events) = false),
+  proof: linear_arithmetic{definitions: [Keys::hvKeys, Keys::keysAhead, Keys::keysFree, Keys::keysLess, Keys::keysRoom, breaksOnlyTimeFrees, timeFrees]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksWhatFitsGoesAtOnce,
+  parameters: [pointer : Nat, ahead : Nat, elapsedMs : Nat, events : Nat],
+  result: Bool,
+  body: ((0 <? events) && ((not ((Keys::keysRoom) <? (ahead + events))) && ((Keys::hvKeys pointer ahead elapsedMs events) =? 0)))
+}
+
+theorem{
+  name: whatFitsGoesAtOnce,
+  parameters: [pointer : Nat, ahead : Nat, elapsedMs : Nat, events : Nat],
+  statement: ((breaksWhatFitsGoesAtOnce pointer ahead elapsedMs events) = false),
+  proof: linear_arithmetic{definitions: [Keys::hvKeys, Keys::keysAhead, Keys::keysFree, Keys::keysLess, Keys::keysRoom, breaksWhatFitsGoesAtOnce]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksNothingWaitsForEver,
+  parameters: [pointer : Nat, ahead : Nat, elapsedMs : Nat, events : Nat],
+  result: Bool,
+  body: ((0 <? events) && ((not ((Keys::keysRoom) <? events)) && ((not (elapsedMs <? ahead)) && ((Keys::hvKeys pointer ahead elapsedMs events) =? 0))))
+}
+
+theorem{
+  name: nothingWaitsForEver,
+  parameters: [pointer : Nat, ahead : Nat, elapsedMs : Nat, events : Nat],
+  statement: ((breaksNothingWaitsForEver pointer ahead elapsedMs events) = false),
+  proof: linear_arithmetic{definitions: [Keys::hvKeys, Keys::keysAhead, Keys::keysFree, Keys::keysLess, Keys::keysRoom, breaksNothingWaitsForEver]},
+  axioms: [Quot.sound, propext]
+}
+\end{semanticmodule}
+\end{lexlean}

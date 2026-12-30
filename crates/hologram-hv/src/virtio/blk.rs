@@ -5,6 +5,7 @@
 //! worker and no second copy.
 
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use super::{Device, GuestMem, Queue, F_VERSION_1};
 use crate::disk::KappaDisk;
@@ -101,14 +102,56 @@ fn byte_place(sector: u64) -> Option<u64> {
     sector.checked_mul(512)
 }
 
+/// What the guest last did with its disk, for a sleep that waits until it has written everything.
+#[derive(Clone, Default)]
+pub struct Seen(Arc<Mutex<Last>>);
+
+#[derive(Default)]
+struct Last {
+    /// Requests to make what was written permanent, each done on this computer.
+    kept: u64,
+    /// A request is being served.
+    busy: bool,
+    /// When the last one was done.
+    at: Option<Instant>,
+}
+
+impl Seen {
+    /// How many requests to make everything permanent were done, and for how many milliseconds
+    /// the disk has not been used: 0 only while it is, `u64::MAX` when it never was.
+    #[must_use]
+    pub fn look(&self) -> (u64, u64) {
+        let ms = |t: Instant| (t.elapsed().as_millis() as u64).max(1);
+        self.0.lock().map_or((0, 0), |l| {
+            (l.kept, if l.busy { 0 } else { l.at.map_or(u64::MAX, ms) })
+        })
+    }
+
+    fn begin(&self) {
+        if let Ok(mut l) = self.0.lock() {
+            l.busy = true;
+        }
+    }
+
+    fn end(&self, kept: bool) {
+        if let Ok(mut l) = self.0.lock() {
+            l.kept += u64::from(kept);
+            (l.busy, l.at) = (false, Some(Instant::now()));
+        }
+    }
+}
+
 /// The block device.
 pub struct Blk {
+    seen: Seen,
     disk: Arc<Mutex<KappaDisk>>,
     saver: Saver,
     capacity: u64,
     /// The block size told to Linux, as the disk's mark records it (`hvBlock`).
     block: u32,
     buf: Vec<u8>,
+    /// The request just served made everything permanent.
+    kept: bool,
 }
 
 impl Blk {
@@ -121,12 +164,20 @@ impl Blk {
             .unwrap_or_default();
         let saver = Saver::start(disk.clone());
         Self {
+            seen: Seen::default(),
             disk,
             saver,
             capacity,
             block,
             buf: vec![0u8; CHUNK],
+            kept: false,
         }
+    }
+
+    /// What the guest did with the disk, as it goes on.
+    #[must_use]
+    pub fn seen(&self) -> Seen {
+        self.seen.clone()
     }
 
     /// The data segments of a request: for a read, the writable descriptors less the final
@@ -165,7 +216,9 @@ impl Blk {
         let ty = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
         let sector = u64::from_le_bytes(hdr[8..16].try_into().unwrap_or_default());
         if ty == T_FLUSH {
-            return (flush_status(&self.saver), 0);
+            let status = flush_status(&self.saver);
+            self.kept = status == S_OK;
+            return (status, 0);
         }
         let Ok(mut disk) = self.disk.lock() else {
             return (S_IOERR, 0);
@@ -233,7 +286,9 @@ impl Device for Blk {
         let mut used = false;
         // A malformed chain was consumed; rings outside RAM end the pass.
         while let Ok(Some(c)) = queues[0].pop(mem) {
+            self.seen.begin();
             let (status, written) = self.serve(mem, &c);
+            self.seen.end(std::mem::take(&mut self.kept));
             // The status byte is the last writable byte of the chain.
             let at = c.writable_len().saturating_sub(1);
             let _ = c.write_at(mem, at, &[status]);
@@ -246,7 +301,24 @@ impl Device for Blk {
 
 #[cfg(test)]
 mod tests {
-    use super::byte_place;
+    use super::{byte_place, Seen};
+
+    /// Only a request that is done counts, and a disk in use is never at rest.
+    #[test]
+    fn what_was_seen_is_what_was_done() {
+        let seen = Seen::default();
+        assert_eq!(seen.look(), (0, u64::MAX));
+        seen.begin();
+        assert_eq!(seen.look(), (0, 0));
+        seen.end(false);
+        let (kept, rest) = seen.look();
+        assert!(kept == 0 && rest > 0, "over, and not in use");
+        seen.begin();
+        seen.end(true);
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let (kept, rest) = seen.clone().look();
+        assert!(kept == 1 && (3..1000).contains(&rest));
+    }
 
     /// A sector whose byte place doesn't fit in 64 bits is no place at all.
     #[test]

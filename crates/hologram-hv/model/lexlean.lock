@@ -1,7 +1,7 @@
 spec = "lexlean/lock/4"
 language = "1.2"
 compiler_semantics = "blake3:f16b3c6634a3e2dc8852a10dde7b5c3c65994eee1d59cfa4c2f06d53cd2936e0"
-project_config_kappa = "blake3:1d5e3886c6626ba2e71432c7d752d7abf4a7f498fcd28f1f0c4fece58c0b46a8"
+project_config_kappa = "blake3:b2002d4299c424e8d2e945eded303b36dd2137962789556e14e9711b5e9d3aec"
 lean_toolchain = "leanprover/lean4:v4.32.2"
 
 [[workspace_file]]

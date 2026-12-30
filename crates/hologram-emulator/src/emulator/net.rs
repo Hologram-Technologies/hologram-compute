@@ -17,7 +17,7 @@
 //! (`10.0.2.0/24`, gateway `10.0.2.2`) so the same guest software runs unchanged.
 //!
 //! Authorities: RFC 826 (ARP), RFC 791 (IPv4), RFC 768 (UDP), RFC 2131 (DHCP),
-//! RFC 9293 (TCP).
+//! RFC 9293 (TCP), RFC 5905 (NTP: the time, from the machine's own clock, where it gives one).
 
 use alloc::collections::BTreeMap;
 use alloc::collections::BTreeSet;
@@ -29,9 +29,15 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 #[cfg(not(target_has_atomic = "64"))]
-use closed::{hv_stream_next, hv_stream_say_again, hv_stream_takes, hv_stream_window};
+use closed::{
+    hv_stream_next, hv_stream_say_again, hv_stream_takes, hv_stream_window, hv_time_ask,
+    hv_time_says,
+};
 #[cfg(target_has_atomic = "64")]
-use hologram_hv_policy::{hv_stream_next, hv_stream_say_again, hv_stream_takes, hv_stream_window};
+use hologram_hv_policy::{
+    hv_stream_next, hv_stream_say_again, hv_stream_takes, hv_stream_window, hv_time_ask,
+    hv_time_says,
+};
 
 /// Where the model's printed rules cannot be built: nothing is taken from the guest and every
 /// connection is broken off at once.
@@ -50,6 +56,16 @@ mod closed {
     pub mod hv_stream_say_again {
         pub fn run(_: u64, _: u64) -> bool {
             false
+        }
+    }
+    pub mod hv_time_ask {
+        pub fn run(_: u64, _: u64, _: u64, _: u64) -> bool {
+            false
+        }
+    }
+    pub mod hv_time_says {
+        pub fn run(_: u64, _: u64, _: u64) -> Result<u64, ()> {
+            Err(())
         }
     }
     pub mod hv_stream_next {
@@ -295,6 +311,8 @@ pub struct Nat {
     /// The names the guest looked up, in the order it first asked: name `i` is
     /// answered with the stand-in address `first + i + 1` in [`NAME_NET`].
     names: Vec<String>,
+    /// The machine's wall clock since 1970, where it gives one.
+    wall: Option<core::time::Duration>,
     /// How many addresses are passed over before the first name's: none, [`UPPER_HALF`] after a
     /// sleep that kept no names, or all of them after one whose names cannot be read.
     first: usize,
@@ -352,6 +370,7 @@ impl Nat {
             guest_mac: GUEST_MAC,
             iss_gen: 0x1000,
             names: Vec::new(),
+            wall: None,
             first: 0,
             now: 0,
             clocked: false,
@@ -687,7 +706,50 @@ impl Nat {
         } else if dport == 53 && _dst == DNS_IP {
             let sport = u16::from_be_bytes([u[0], u[1]]);
             self.handle_dns(_src, sport, payload);
+        } else if let Some(answer) = self.time_answer(dport, payload) {
+            // From the address that was asked, whichever it is: no question leaves the machine.
+            let sport = u16::from_be_bytes([u[0], u[1]]);
+            let udp = build_udp(dport, sport, &answer);
+            let ip = build_ipv4(_dst, _src, IP_PROTO_UDP, &udp);
+            let frame = eth(self.guest_mac, GW_MAC, ET_IPV4, &ip);
+            self.rx.push_back(frame);
         }
+    }
+
+    /// The machine's wall clock, before each frame: the time since 1970. With it the guest's
+    /// time questions are answered and the DHCP reply names the gateway as the time server;
+    /// without it they go nowhere.
+    pub fn wall(&mut self, since_1970: core::time::Duration) {
+        self.wall = Some(since_1970);
+    }
+
+    /// The answer to a time question (RFC 5905), if `q` is one the model answers (`hvTimeAsk`):
+    /// the question's own mark, and the machine's time (`hvTimeSays`).
+    fn time_answer(&self, dport: u16, q: &[u8]) -> Option<[u8; 48]> {
+        let (now, first) = (self.wall?, *q.first()?);
+        let (often, mark) = (*q.get(2)?, q.get(40..48)?);
+        let (version, mode) = (first >> 3 & 7, first & 7);
+        if !hv_time_ask::run(dport.into(), q.len() as u64, version.into(), mode.into()) {
+            return None;
+        }
+        let says = |part| {
+            hv_time_says::run(part, now.as_secs(), now.subsec_millis().into())
+                .ok()
+                .map(|v| (v as u32).to_be_bytes())
+        };
+        let time = [says(0)?, says(1)?].concat();
+        let mut a = [0u8; 48];
+        a[0] = version << 3 | 4; // a server's answer
+        a[1] = 10; // a computer's own clock, whose distance from a true one is not known
+        a[2] = often; // how often it asks
+        a[3] = 0xf6; // exact to about a millisecond
+        a[10] = 2; // and so at most 8 ms off that clock
+        a[12..16].copy_from_slice(b"LOCL");
+        a[24..32].copy_from_slice(mark);
+        for at in [16, 32, 40] {
+            a[at..at + 8].copy_from_slice(&time);
+        }
+        Some(a)
     }
 
     /// The stand-in address for `name`, giving it one if it has none yet.
@@ -845,6 +907,10 @@ impl Nat {
         m.extend_from_slice(&GW_IP);
         m.extend_from_slice(&[6, 4]); // DNS
         m.extend_from_slice(&DNS_IP);
+        if self.wall.is_some() {
+            m.extend_from_slice(&[42, 4]); // time server
+            m.extend_from_slice(&GW_IP);
+        }
         m.push(255); // end
 
         let udp = build_udp(67, 68, &m);

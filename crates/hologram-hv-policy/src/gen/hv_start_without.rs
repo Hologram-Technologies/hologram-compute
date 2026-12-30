@@ -661,11 +661,23 @@ pub fn f1(v0: u64, v1: u64) -> bool {
                 let a10 = v0;
                 let a11 = f9();
                 if nat_eq(a10, a11) {
-                    let a12 = 1u64;
-                    let a13 = v1;
-                    nat_lt(a12, a13)
+                    true
                 } else {
-                    false
+                    let a12 = v0;
+                    let a13 = f10();
+                    if nat_eq(a12, a13) {
+                        true
+                    } else {
+                        let a14 = v0;
+                        let a15 = f11();
+                        if nat_eq(a14, a15) {
+                            let a16 = 1u64;
+                            let a17 = v1;
+                            nat_lt(a16, a17)
+                        } else {
+                            false
+                        }
+                    }
                 }
             }
         }
@@ -701,6 +713,14 @@ pub fn f8() -> u64 {
 }
 
 pub fn f9() -> u64 {
+    23u64
+}
+
+pub fn f10() -> u64 {
+    24u64
+}
+
+pub fn f11() -> u64 {
     15u64
 }
 

@@ -467,12 +467,49 @@ fn aml_device(name: &[u8; 4], uid: u8, base: u64, len: u32, irq: u32) -> Vec<u8>
     dev
 }
 
+fn aml_named(op: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut out = op.to_vec();
+    out.extend_from_slice(&pkg_length(body.len()));
+    out.extend_from_slice(body);
+    out
+}
+
+/// The fresh number's two devices: the one that says where its 16 bytes are (`ADDR`, low and high
+/// half), and the generic event device that tells the kernel, by its interrupt, that they changed.
+fn aml_fresh() -> Vec<u8> {
+    let mut number = layout::FRESH_NAME.to_vec();
+    number.extend_from_slice(b"\x08_HID\x0dVMGENCTR\x00");
+    let mut place = vec![2, 0x0c];
+    place.extend_from_slice(&(layout::FRESH_ADDR as u32).to_le_bytes());
+    place.push(0x00);
+    number.extend_from_slice(b"\x08ADDR");
+    number.extend_from_slice(&aml_named(&[0x12], &place));
+
+    let mut event = b"GEVT\x08_HID\x0dACPI0013\x00".to_vec();
+    let mut crs = vec![0x89, 0x06, 0x00, 0x03, 0x01];
+    crs.extend_from_slice(&layout::FRESH_GSI.to_le_bytes());
+    crs.extend_from_slice(&[0x79, 0x00]);
+    let mut buffer = vec![0x0a, crs.len() as u8];
+    buffer.extend_from_slice(&crs);
+    event.extend_from_slice(b"\x08_CRS");
+    event.extend_from_slice(&aml_named(&[0x11], &buffer));
+    // Method(_EVT, 1, Serialized) { Notify(VGEN, 0x80) }
+    let mut method = b"_EVT\x09\x86".to_vec();
+    method.extend_from_slice(&layout::FRESH_NAME);
+    method.extend_from_slice(&[0x0a, 0x80]);
+    event.extend_from_slice(&aml_named(&[0x14], &method));
+
+    let mut out = aml_named(&[0x5b, 0x82], &number);
+    out.extend_from_slice(&aml_named(&[0x5b, 0x82], &event));
+    out
+}
+
 /// The ACPI tables, laid out from [`layout::RSDP_ADDR`]: `(address, bytes)` pairs.
 ///
 /// The shape is the tab emulator's `build_acpi_tables` + `describe_devices_in_acpi`: an
 /// ACPI 1.0 RSDP, an RSDT listing the MADT and a full revision-6 FADT (PIT and 8259 kept,
 /// SCI on IRQ 9 never raised, PM1 blocks at `0x600`/`0x604`, no 8042), a FACS, and a DSDT with
-/// one `LNRO0005` device per virtio-mmio window. The MADT lists `vcpus` local APICs.
+/// one `LNRO0005` device per virtio-mmio window and the fresh number's two devices. The MADT lists `vcpus` local APICs.
 #[must_use]
 pub fn acpi_tables(vcpus: u32) -> Vec<(u64, Vec<u8>)> {
     let rsdp_at = layout::RSDP_ADDR;
@@ -508,6 +545,7 @@ pub fn acpi_tables(vcpus: u32) -> Vec<(u64, Vec<u8>)> {
             s.gsi(),
         ));
     }
+    scope.extend_from_slice(&aml_fresh());
     let mut dsdt = header(b"DSDT", 2);
     dsdt.push(0x10); // ScopeOp
     dsdt.extend_from_slice(&pkg_length(scope.len()));
@@ -657,7 +695,7 @@ mod tests {
                 "{:?}",
                 &b[..4]
             );
-            assert!(*at + b.len() as u64 <= layout::HIMEM_START);
+            assert!(*at + b.len() as u64 <= layout::FRESH_ADDR);
         }
         for w in t.windows(2) {
             assert!(w[0].0 + w[0].1.len() as u64 <= w[1].0, "tables overlap");
@@ -667,6 +705,17 @@ mod tests {
             dsdt.windows(8).filter(|w| w == b"LNRO0005").count(),
             Slot::ALL.len()
         );
+        // The fresh number: its device names its place, and its event names its line.
+        let place = [
+            &b"VGEN\x08_HID\x0dVMGENCTR\x00\x08ADDR\x12\x08\x02\x0c"[..],
+            &(layout::FRESH_ADDR as u32).to_le_bytes(),
+            &[0x00],
+        ]
+        .concat();
+        assert_eq!(dsdt.windows(place.len()).filter(|w| *w == place).count(), 1);
+        let event = b"\x14\x0d_EVT\x09\x86VGEN\x0a\x80";
+        assert_eq!(dsdt.windows(event.len()).filter(|w| w == event).count(), 1);
+        assert!(Slot::ALL.iter().all(|s| s.gsi() != layout::FRESH_GSI));
     }
 
     #[test]

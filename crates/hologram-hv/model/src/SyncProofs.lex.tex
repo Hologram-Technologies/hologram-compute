@@ -14,68 +14,68 @@ definition{
 
 definition{
   name: breaksWrittenOnlyWhenAnswered,
-  parameters: [helper : Nat, asked : Nat, answer : Nat, waitedMs : Nat],
+  parameters: [helper : Nat, asked : Nat, answer : Nat, quietMs : Nat, waitedMs : Nat],
   result: Bool,
-  body: (differ ((Sync::hvSync helper asked answer waitedMs) =? 2) ((helper =? 1) && ((asked =? 1) && (answer =? 1))))
+  body: (differ ((Sync::hvSync helper asked answer quietMs waitedMs) =? 2) ((asked =? 1) && ((answer =? 1) && ((helper =? 1) || (199 <? quietMs)))))
 }
 
 theorem{
   name: writtenOnlyWhenAnswered,
-  parameters: [helper : Nat, asked : Nat, answer : Nat, waitedMs : Nat],
-  statement: ((breaksWrittenOnlyWhenAnswered helper asked answer waitedMs) = false),
-  proof: linear_arithmetic{definitions: [Sync::hvSync, Sync::syncAsk, Sync::syncLimitMs, Sync::syncSleepUnsure, Sync::syncSleepWritten, Sync::syncWait, breaksWrittenOnlyWhenAnswered, differ]},
+  parameters: [helper : Nat, asked : Nat, answer : Nat, quietMs : Nat, waitedMs : Nat],
+  statement: ((breaksWrittenOnlyWhenAnswered helper asked answer quietMs waitedMs) = false),
+  proof: linear_arithmetic{definitions: [Sync::hvSync, Sync::syncAsk, Sync::syncByHelper, Sync::syncByKey, Sync::syncKeyLimitMs, Sync::syncLimitMs, Sync::syncNoSignMs, Sync::syncRestMs, Sync::syncSleepUnsure, Sync::syncSleepWritten, Sync::syncWait, breaksWrittenOnlyWhenAnswered, differ]},
   axioms: [Classical.choice, Quot.sound, propext]
 }
 
 definition{
   name: breaksASleepIsNeverHeldUp,
-  parameters: [helper : Nat, asked : Nat, answer : Nat, waitedMs : Nat],
+  parameters: [helper : Nat, asked : Nat, answer : Nat, quietMs : Nat, waitedMs : Nat],
   result: Bool,
-  body: (((asked =? 1) && (29999 <? waitedMs)) && ((Sync::hvSync helper asked answer waitedMs) <? 2))
+  body: ((asked =? 1) && ((not (waitedMs <? (Sync::hvSyncTime helper))) && ((Sync::hvSync helper asked answer quietMs waitedMs) <? 2)))
 }
 
 theorem{
   name: aSleepIsNeverHeldUp,
-  parameters: [helper : Nat, asked : Nat, answer : Nat, waitedMs : Nat],
-  statement: ((breaksASleepIsNeverHeldUp helper asked answer waitedMs) = false),
-  proof: linear_arithmetic{definitions: [Sync::hvSync, Sync::syncAsk, Sync::syncLimitMs, Sync::syncSleepUnsure, Sync::syncSleepWritten, Sync::syncWait, breaksASleepIsNeverHeldUp]},
+  parameters: [helper : Nat, asked : Nat, answer : Nat, quietMs : Nat, waitedMs : Nat],
+  statement: ((breaksASleepIsNeverHeldUp helper asked answer quietMs waitedMs) = false),
+  proof: linear_arithmetic{definitions: [Sync::hvSync, Sync::hvSyncTime, Sync::syncAsk, Sync::syncByHelper, Sync::syncByKey, Sync::syncKeyLimitMs, Sync::syncLimitMs, Sync::syncNoSignMs, Sync::syncRestMs, Sync::syncSleepUnsure, Sync::syncSleepWritten, Sync::syncWait, breaksASleepIsNeverHeldUp]},
   axioms: [Quot.sound, propext]
 }
 
 definition{
-  name: breaksAskedOnceAndOnlyAHelper,
-  parameters: [helper : Nat, asked : Nat, answer : Nat, waitedMs : Nat],
+  name: breaksEverySystemIsAskedOnce,
+  parameters: [helper : Nat, asked : Nat, answer : Nat, quietMs : Nat, waitedMs : Nat],
   result: Bool,
-  body: (differ ((Sync::hvSync helper asked answer waitedMs) =? 0) ((helper =? 1) && (not (asked =? 1))))
+  body: (differ ((Sync::hvSync helper asked answer quietMs waitedMs) =? 0) (not (asked =? 1)))
 }
 
 theorem{
-  name: askedOnceAndOnlyAHelper,
-  parameters: [helper : Nat, asked : Nat, answer : Nat, waitedMs : Nat],
-  statement: ((breaksAskedOnceAndOnlyAHelper helper asked answer waitedMs) = false),
-  proof: linear_arithmetic{definitions: [Sync::hvSync, Sync::syncAsk, Sync::syncLimitMs, Sync::syncSleepUnsure, Sync::syncSleepWritten, Sync::syncWait, breaksAskedOnceAndOnlyAHelper, differ]},
+  name: everySystemIsAskedOnce,
+  parameters: [helper : Nat, asked : Nat, answer : Nat, quietMs : Nat, waitedMs : Nat],
+  statement: ((breaksEverySystemIsAskedOnce helper asked answer quietMs waitedMs) = false),
+  proof: linear_arithmetic{definitions: [Sync::hvSync, Sync::syncAsk, Sync::syncByHelper, Sync::syncByKey, Sync::syncKeyLimitMs, Sync::syncLimitMs, Sync::syncNoSignMs, Sync::syncRestMs, Sync::syncSleepUnsure, Sync::syncSleepWritten, Sync::syncWait, breaksEverySystemIsAskedOnce, differ]},
   axioms: [Classical.choice, Quot.sound, propext]
 }
 
 definition{
   name: breaksTheTimeIsTheLimit,
-  parameters: [waitedMs : Nat],
+  parameters: [quietMs : Nat, waitedMs : Nat],
   result: Bool,
-  body: (differ ((Sync::hvSync 1 1 0 waitedMs) =? 1) (waitedMs <? (Sync::hvSyncTime 1)))
+  body: (differ ((Sync::hvSync 1 1 0 quietMs waitedMs) =? 1) (waitedMs <? (Sync::hvSyncTime 1)))
 }
 
 theorem{
   name: theTimeIsTheLimit,
-  parameters: [waitedMs : Nat],
-  statement: ((breaksTheTimeIsTheLimit waitedMs) = false),
-  proof: linear_arithmetic{definitions: [Sync::hvSync, Sync::hvSyncTime, Sync::syncAsk, Sync::syncLimitMs, Sync::syncSleepUnsure, Sync::syncSleepWritten, Sync::syncWait, breaksTheTimeIsTheLimit, differ]},
+  parameters: [quietMs : Nat, waitedMs : Nat],
+  statement: ((breaksTheTimeIsTheLimit quietMs waitedMs) = false),
+  proof: linear_arithmetic{definitions: [Sync::hvSync, Sync::hvSyncTime, Sync::syncAsk, Sync::syncByHelper, Sync::syncByKey, Sync::syncKeyLimitMs, Sync::syncLimitMs, Sync::syncNoSignMs, Sync::syncRestMs, Sync::syncSleepUnsure, Sync::syncSleepWritten, Sync::syncWait, breaksTheTimeIsTheLimit, differ]},
   axioms: [Classical.choice, Quot.sound, propext]
 }
 
 theorem{
   name: syncByExample,
   parameters: [],
-  statement: ((cons (Sync::hvSync 0 0 0 0) (cons (Sync::hvSync 1 0 0 0) (cons (Sync::hvSync 1 1 1 5) (cons (Sync::hvSync 1 1 2 5) (cons (Sync::hvSync 1 1 0 30000) (cons (Sync::hvSyncTime 0) (cons (Sync::hvSyncTime 1) (nil Nat)))))))) = (cons 3 (cons 0 (cons 2 (cons 3 (cons 3 (cons 0 (cons 30000 (nil Nat))))))))),
+  statement: ((cons (Sync::hvSync 0 0 0 0 0) (cons (Sync::hvSync 1 0 0 0 0) (cons (Sync::hvSync 1 1 1 0 5) (cons (Sync::hvSync 1 1 2 0 5) (cons (Sync::hvSync 1 1 0 0 30000) (cons (Sync::hvSync 0 1 1 200 300) (cons (Sync::hvSync 0 1 1 199 300) (cons (Sync::hvSync 0 1 0 1000 1000) (cons (Sync::hvSyncTime 0) (cons (Sync::hvSyncTime 1) (nil Nat))))))))))) = (cons 0 (cons 0 (cons 2 (cons 3 (cons 3 (cons 2 (cons 1 (cons 3 (cons 5000 (cons 30000 (nil Nat)))))))))))),
   proof: reflexivity{},
   axioms: []
 }

@@ -1,0 +1,42 @@
+\begin{lexlean}{Keys}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\title{Native machine policy}
+\begin{semanticmodule}
+definition{name: keysRoom, parameters: [], result: Nat, body: 32, executable: true}
+
+definition{
+  name: keysLess,
+  parameters: [ahead : Nat, elapsedMs : Nat],
+  result: Nat,
+  body: (prim subtract ahead elapsedMs : Nat),
+  executable: true
+}
+
+definition{
+  name: keysAhead,
+  parameters: [pointer : Nat, ahead : Nat, elapsedMs : Nat],
+  result: Nat,
+  body: (if (0 <? pointer) then (keysLess (keysLess (keysLess ahead elapsedMs) elapsedMs) elapsedMs) else (keysLess ahead elapsedMs)),
+  executable: true
+}
+
+definition{
+  name: keysFree,
+  parameters: [pointer : Nat, ahead : Nat, elapsedMs : Nat],
+  result: Nat,
+  body: (keysLess (keysRoom) (keysAhead pointer ahead elapsedMs)),
+  executable: true
+}
+
+definition{
+  name: hvKeys,
+  parameters: [pointer : Nat, ahead : Nat, elapsedMs : Nat, events : Nat],
+  result: Nat,
+  body: (if ((keysFree pointer ahead elapsedMs) <? events) then 0 else (keysLess (keysRoom) (keysLess (keysFree pointer ahead elapsedMs) events))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+\end{semanticmodule}
+\end{lexlean}

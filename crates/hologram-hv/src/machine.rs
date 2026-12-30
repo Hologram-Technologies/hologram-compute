@@ -362,6 +362,8 @@ impl MachineError {
             "sleep.read" => 15,
             "disk.block" => 17,
             "disk.newer" => 19,
+            "sleep.processor" => 23,
+            "sleep.newer" => 24,
             _ => 0,
         }
     }
@@ -651,6 +653,9 @@ pub trait Engine: Sized {
     fn resize(&self, width: u32, height: u32);
     /// Deliver `input` now; `false` when the guest is taking none.
     fn send_input(&self, input: Input) -> bool;
+    /// How many of the guest's requests to make its disk permanent were done, and for how many
+    /// milliseconds it has not used its disk ([`crate::virtio::blk::Seen::look`]).
+    fn disk_seen(&self) -> (u64, u64);
     /// The ports forwarded to the guest.
     fn forwards(&self) -> crate::virtio::net::Forwards;
 }

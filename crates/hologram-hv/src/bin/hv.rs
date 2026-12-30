@@ -87,7 +87,7 @@ fn main() {
         scratch: a
             .get("scratch")
             .map_or_else(std::env::temp_dir, PathBuf::from),
-        disk_dir: None,
+        disk_dir: a.get("disk-dir").map(PathBuf::from),
         last_sleep: None,
         image: None,
         helper: !a.contains_key("no-helper"),
@@ -517,9 +517,13 @@ fn main() {
             let t0 = Instant::now();
             let mut m = match a.get("snapshot") {
                 Some(k) => Vm::wake(cfg, &label(k.clone()), &PathBuf::from(get("disk"))),
-                None => {
-                    load_base(&cfg.store, &label(get("base"))).and_then(|base| Vm::boot(cfg, &base))
-                }
+                None => load_base(&cfg.store, &label(get("base"))).and_then(|mut base| {
+                    // A system's own files: the record doesn't say where its disk is on this computer.
+                    if let Some(disk) = a.get("disk") {
+                        base.disk_path = PathBuf::from(disk);
+                    }
+                    Vm::boot(cfg, &base)
+                }),
             }
             .unwrap_or_else(|e| fail(e));
             println!("agent_ready_s {:.3}", m.ready_after.as_secs_f64());
@@ -860,6 +864,22 @@ unsettled_box {x0},{y0} {}x{}",
         };
         if let Some(cmd) = a.get("setup") {
             agent(m, "setup", cmd);
+        }
+        if let Some(path) = a.get("typed") {
+            // With no helper of ours inside: each line of the file `wait<TAB>text` is typed at the
+            // serial console once the console has said `wait`.
+            for l in std::fs::read_to_string(path).expect("--typed").lines() {
+                let (wait, text) = l.split_once('\t').expect("--typed: wait<TAB>text");
+                let seen = m.wait_console(wait.as_bytes(), Duration::from_secs(180));
+                if !seen {
+                    println!("typed_not_seen {wait:?}");
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+                m.clear_console();
+                m.type_bytes(text.as_bytes());
+                m.type_bytes(b"\n");
+            }
         }
         let mut canvas = Canvas::default();
         // The first frame: the guest's driver has found the screen and drawn on it.

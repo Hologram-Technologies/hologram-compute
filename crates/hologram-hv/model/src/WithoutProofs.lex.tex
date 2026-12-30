@@ -16,7 +16,7 @@ definition{
   name: breaksStartsWithoutExactly,
   parameters: [code : Nat, tries : Nat, image : Nat],
   result: Bool,
-  body: (differ ((Without::hvStartWithout code tries image) =? 0) ((image =? 0) && ((code =? 12) || ((code =? 13) || ((code =? 17) || ((code =? 15) && (1 <? tries)))))))
+  body: (differ ((Without::hvStartWithout code tries image) =? 0) ((image =? 0) && ((code =? 12) || ((code =? 13) || ((code =? 17) || ((code =? 23) || ((code =? 24) || ((code =? 15) && (1 <? tries)))))))))
 }
 
 theorem{
@@ -27,7 +27,9 @@ theorem{
     definitions: [
       Without::codeDiskBlock,
       Without::codeSleepLost,
+      Without::codeSleepNewer,
       Without::codeSleepPart,
+      Without::codeSleepProcessor,
       Without::codeSleepRead,
       Without::hvStartWithout,
       Without::imageSame,
@@ -57,7 +59,9 @@ theorem{
     definitions: [
       Without::codeDiskBlock,
       Without::codeSleepLost,
+      Without::codeSleepNewer,
       Without::codeSleepPart,
+      Without::codeSleepProcessor,
       Without::codeSleepRead,
       Without::hvStartWithout,
       Without::imageSame,
@@ -86,7 +90,9 @@ theorem{
     definitions: [
       Without::codeDiskBlock,
       Without::codeSleepLost,
+      Without::codeSleepNewer,
       Without::codeSleepPart,
+      Without::codeSleepProcessor,
       Without::codeSleepRead,
       Without::hvStartWithout,
       Without::imageSame,
@@ -115,7 +121,9 @@ theorem{
     definitions: [
       Without::codeDiskBlock,
       Without::codeSleepLost,
+      Without::codeSleepNewer,
       Without::codeSleepPart,
+      Without::codeSleepProcessor,
       Without::codeSleepRead,
       Without::hvImage,
       Without::hvStartWithout,
@@ -136,7 +144,7 @@ definition{
   name: breaksNoDeadEnd,
   parameters: [code : Nat, tries : Nat],
   result: Bool,
-  body: ((((code =? 12) || (code =? 13)) || ((code =? 15) || (code =? 17))) && ((1 <? tries) && (not ((Without::hvStartWithout code tries 0) =? 0))))
+  body: ((((code =? 12) || (code =? 13)) || (((code =? 15) || (code =? 17)) || ((code =? 23) || (code =? 24)))) && ((1 <? tries) && (not ((Without::hvStartWithout code tries 0) =? 0))))
 }
 
 theorem{
@@ -147,7 +155,9 @@ theorem{
     definitions: [
       Without::codeDiskBlock,
       Without::codeSleepLost,
+      Without::codeSleepNewer,
       Without::codeSleepPart,
+      Without::codeSleepProcessor,
       Without::codeSleepRead,
       Without::hvStartWithout,
       Without::imageSame,
@@ -189,7 +199,7 @@ definition{
   name: breaksAnUnknownCodeSaysAnythingElse,
   parameters: [code : Nat, ran : Nat, tries : Nat],
   result: Bool,
-  body: (differ ((Without::hvSay code ran tries) =? 0) ((code =? 0) || ((code =? 14) || ((code =? 16) || (22 <? code)))))
+  body: (differ ((Without::hvSay code ran tries) =? 0) ((code =? 0) || ((code =? 14) || ((code =? 16) || (24 <? code)))))
 }
 
 theorem{
@@ -216,7 +226,7 @@ definition{
   name: breaksEverySentenceExists,
   parameters: [code : Nat, ran : Nat, tries : Nat],
   result: Bool,
-  body: (22 <? (Without::hvSay code ran tries))
+  body: (24 <? (Without::hvSay code ran tries))
 }
 
 theorem{
@@ -262,7 +272,9 @@ theorem{
       Without::codeLast,
       Without::codeLastWithStep,
       Without::codeSleepLost,
+      Without::codeSleepNewer,
       Without::codeSleepPart,
+      Without::codeSleepProcessor,
       Without::codeSleepRead,
       Without::hvSay,
       Without::hvSayStep,
@@ -329,7 +341,9 @@ theorem{
       Without::codeDiskBlock,
       Without::codeDiskMissing,
       Without::codeSleepLost,
+      Without::codeSleepNewer,
       Without::codeSleepPart,
+      Without::codeSleepProcessor,
       Without::codeSleepRead,
       Without::hvReadCode,
       Without::hvStartWithout,
@@ -360,6 +374,14 @@ theorem{
   name: aNewerMarkHasNoStep,
   parameters: [],
   statement: ((cons (Without::hvSay 19 0 1) (cons (Without::hvSayStep 19 0) (cons (Without::hvStartWithout 19 2 0) (cons (Without::hvSayStep 20 0) (cons (Without::hvSayStep 21 0) (cons (Without::hvSayStep 22 0) (nil Nat))))))) = (cons 19 (cons 0 (cons 1 (cons 0 (cons 0 (cons 0 (nil Nat)))))))),
+  proof: reflexivity{},
+  axioms: []
+}
+
+theorem{
+  name: aSleepOfAnotherProcessorOrANewerOneLeavesAWayIn,
+  parameters: [],
+  statement: ((cons (Without::hvSay 23 0 1) (cons (Without::hvSay 24 0 1) (cons (Without::hvSayStep 23 0) (cons (Without::hvSayStep 24 0) (cons (Without::hvSayStep 23 1) (cons (Without::hvStartWithout 23 0 0) (cons (Without::hvStartWithout 24 0 1) (nil Nat)))))))) = (cons 23 (cons 24 (cons 4 (cons 4 (cons 3 (cons 0 (cons 2 (nil Nat))))))))),
   proof: reflexivity{},
   axioms: []
 }

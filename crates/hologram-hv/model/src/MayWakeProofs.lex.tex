@@ -1,0 +1,47 @@
+\begin{lexlean}{MayWakeProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\importmodule{MayWake}
+\title{Natural number addition}
+\begin{semanticmodule}
+theorem{
+  name: anAwakeLinuxIsNeverRefused,
+  parameters: [onlyOne : Nat, sleeps : Nat, others : Nat],
+  statement: ((if (sleeps =? 0) then (MayWake::hvMayWake onlyOne sleeps others) else 1) = 1),
+  proof: linear_arithmetic{definitions: [MayWake::hvMayWake]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: whereSeveralMayRunNothingIsRefused,
+  parameters: [onlyOne : Nat, sleeps : Nat, others : Nat],
+  statement: ((if (onlyOne =? 0) then (MayWake::hvMayWake onlyOne sleeps others) else 1) = 1),
+  proof: linear_arithmetic{definitions: [MayWake::hvMayWake]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aSleepingLinuxIsNotWokenBesideAnother,
+  parameters: [onlyOne : Nat, sleeps : Nat, others : Nat],
+  statement: ((if ((0 <? onlyOne) && ((0 <? sleeps) && (0 <? others))) then (MayWake::hvMayWake onlyOne sleeps others) else 2) = 2),
+  proof: linear_arithmetic{definitions: [MayWake::hvMayWake]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aSleepingLinuxIsWokenWhenNoOtherIsAwake,
+  parameters: [onlyOne : Nat, sleeps : Nat, others : Nat],
+  statement: ((if (others =? 0) then (MayWake::hvMayWake onlyOne sleeps others) else 1) = 1),
+  proof: linear_arithmetic{definitions: [MayWake::hvMayWake]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: thereIsNoThirdAnswer,
+  parameters: [onlyOne : Nat, sleeps : Nat, others : Nat],
+  statement: ((((MayWake::hvMayWake onlyOne sleeps others) =? 1) || ((MayWake::hvMayWake onlyOne sleeps others) =? 2)) = true),
+  proof: linear_arithmetic{definitions: [MayWake::hvMayWake]},
+  axioms: [Quot.sound, propext]
+}
+\end{semanticmodule}
+\end{lexlean}

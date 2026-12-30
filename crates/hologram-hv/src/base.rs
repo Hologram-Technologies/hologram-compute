@@ -11,12 +11,12 @@ use hologram_space::{KappaLabel71, KappaStore, PieceTree, StoreError};
 
 use crate::boot;
 use crate::disk::{self, DiskError, KappaDisk, Piece};
-use crate::kappa::{self, Manifest, Reader};
-use crate::layout::PAGE;
+use crate::kappa::{self, Made, Manifest, ManifestError, Reader};
+use crate::layout::{self, Slot, PAGE};
 use crate::machine::{Base, Config, MachineError, Snapshot};
 use crate::pack::{Found, PackStore};
 use crate::virtio::serial::Serial;
-use crate::virtio::Transport;
+use crate::virtio::{GuestMem, Transport};
 
 pub(crate) fn host<E: std::fmt::Display>(what: &'static str) -> impl Fn(E) -> MachineError {
     move |e| MachineError::Host(format!("{what}: {e}"))
@@ -320,9 +320,15 @@ pub(crate) fn read_record(
         }
     }
     if let Some((bytes, places)) = record {
-        if let Ok(man) = Manifest::decode(&bytes) {
-            let named = man.ram.len() + man.disk_blocks.len();
-            return Ok((man, places.filter(|(o, _)| o.len() == named)));
+        match Manifest::decode(&bytes) {
+            Ok(man) => {
+                let named = man.ram.len() + man.disk_blocks.len();
+                return Ok((man, places.filter(|(o, _)| o.len() == named)));
+            }
+            Err(ManifestError::Newer) => {
+                return Err(DiskError::Refused(disk::Refusal::SleepNewer));
+            }
+            Err(_) => {}
         }
         found = Found::Gone;
     }
@@ -341,6 +347,148 @@ pub(crate) fn same_helper(cfg: &Config, man: &Manifest) -> Result<(), MachineErr
         return Ok(());
     }
     Err(MachineError::Disk(disk::Refusal::SleepImage))
+}
+
+/// This computer's processor: its maker and model, and its features, as it lists them itself. The
+/// words that differ from one of its cores to another are left out.
+#[cfg(target_arch = "x86_64")]
+fn processor() -> (Vec<u8>, Vec<u8>) {
+    let ask = |leaf: u32, sub: u32| {
+        // SAFETY: every x86-64 processor has the instruction; it changes nothing.
+        #[allow(unsafe_code, unused_unsafe)]
+        unsafe {
+            std::arch::x86_64::__cpuid_count(leaf, sub)
+        }
+    };
+    let bytes = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let (first, one) = (ask(0, 0), ask(1, 0));
+    let mut features = vec![one.ecx, one.edx];
+    if first.eax >= 7 {
+        let (seven, more) = (ask(7, 0), ask(7, 1));
+        features.extend([seven.ebx, seven.ecx, seven.edx, more.eax]);
+    }
+    if first.eax >= 0xd {
+        let (state, how) = (ask(0xd, 0), ask(0xd, 1));
+        features.extend([state.eax, state.edx, how.eax]);
+    }
+    let far = ask(0x8000_0000, 0).eax;
+    if far >= 0x8000_0001 {
+        let more = ask(0x8000_0001, 0);
+        features.extend([more.ecx, more.edx]);
+    }
+    if far >= 0x8000_0008 {
+        features.push(ask(0x8000_0008, 0).ebx);
+    }
+    (
+        bytes(&[first.ebx, first.edx, first.ecx, one.eax]),
+        bytes(&features),
+    )
+}
+
+/// No backend runs on another architecture's processor yet: nothing is known of it.
+#[cfg(not(target_arch = "x86_64"))]
+fn processor() -> (Vec<u8>, Vec<u8>) {
+    (Vec::new(), Vec::new())
+}
+
+/// What a machine with the devices `parts` is made of, for its sleep's record.
+pub(crate) fn made(parts: &[[u8; 4]]) -> Made {
+    let (kind, features) = processor();
+    Made {
+        parts: parts.to_vec(),
+        kind,
+        features,
+    }
+}
+
+/// The devices of a machine that starts now.
+pub(crate) fn parts_now() -> Vec<[u8; 4]> {
+    Slot::ALL
+        .iter()
+        .map(|s| s.name())
+        .chain([layout::FRESH_NAME])
+        .collect()
+}
+
+/// Whether this engine and this computer can wake `man`, asked before anything of it is put back: every device it
+/// lists is one of ours, in our order, and its processor is this one (`hvSameProcessor`). Returns its devices.
+///
+/// # Errors
+///
+/// [`MachineError::Disk`] with `sleep.newer` or `sleep.processor`; the sleep stays as it is.
+pub(crate) fn same_made(man: &Manifest) -> Result<Vec<[u8; 4]>, MachineError> {
+    let Some(slept) = &man.made else {
+        // From before the list: the devices every machine then had, and no fresh number.
+        return Ok(Slot::ALL.iter().map(|s| s.name()).collect());
+    };
+    // The transports' states are put back in this order: any other list is not one this engine wrote.
+    let ours = parts_now();
+    if slept.parts != ours && slept.parts != ours[..Slot::ALL.len()] {
+        return Err(MachineError::Disk(disk::Refusal::SleepNewer));
+    }
+    let (kind, features) = processor();
+    match hologram_hv_policy::hv_same_processor::run(
+        1,
+        u64::from(kind == slept.kind),
+        u64::from(features == slept.features),
+    ) {
+        0 => Ok(slept.parts.clone()),
+        _ => Err(MachineError::Disk(disk::Refusal::SleepProcessor)),
+    }
+}
+
+/// Sixteen bytes of this computer's own random source; `false` when it gives none.
+pub(crate) fn drawn(number: &mut [u8; layout::FRESH_BYTES]) -> bool {
+    #[cfg(windows)]
+    {
+        crate::whp::sys::random(number)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Read;
+        File::open("/dev/urandom").is_ok_and(|mut f| f.read_exact(number).is_ok())
+    }
+}
+
+/// Give a machine with the devices `parts` its fresh number, before any processor runs (`hvWakeFresh`). `draw` is
+/// the computer's random source. Returns whether the machine has a place for one.
+///
+/// # Errors
+///
+/// [`MachineError::Host`]: no fresh number was to be had, or it could not be written. The machine must not run.
+pub(crate) fn fresh_number(
+    ram: &dyn GuestMem,
+    parts: &[[u8; 4]],
+    draw: impl FnOnce(&mut [u8; layout::FRESH_BYTES]) -> bool,
+) -> Result<bool, MachineError> {
+    let has = parts.contains(&layout::FRESH_NAME);
+    let none = || MachineError::Host("no fresh random number for this wake".into());
+    let (mut before, mut number) = ([0; layout::FRESH_BYTES], [0; layout::FRESH_BYTES]);
+    if has {
+        ram.read(layout::FRESH_ADDR, &mut before)
+            .map_err(|_| none())?;
+    }
+    let got = has && draw(&mut number);
+    let ask = |written: bool| {
+        hologram_hv_policy::hv_wake_fresh::run(
+            u64::from(has),
+            u64::from(got),
+            u64::from(number == before),
+            u64::from(written),
+        )
+    };
+    if ask(false) == 1 {
+        ram.write(layout::FRESH_ADDR, &number).map_err(|_| none())?;
+    }
+    let mut there = [0; layout::FRESH_BYTES];
+    if has {
+        ram.read(layout::FRESH_ADDR, &mut there)
+            .map_err(|_| none())?;
+    }
+    match ask(there == number) {
+        0 => Ok(has),
+        _ => Err(none()),
+    }
 }
 
 /// Where each piece `man` names sits in the pack, pages first: as its locator says (`known`), else by the index. A
@@ -422,7 +570,9 @@ pub fn load_base(store_dir: &Path, k: &KappaLabel71) -> Result<Base, MachineErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::virtio::OutOfRange;
     use std::io::Write;
+    use std::sync::Mutex;
 
     /// A system's own files are stored as they are, and its record says how it starts and nothing of this computer:
     /// the same files from another folder give the same name. Any other spelling is refused.
@@ -500,6 +650,7 @@ mod tests {
                 vcpus: 1,
                 backend: Vec::new(),
                 machine: Vec::new(),
+                made: None,
                 devices: Vec::new(),
                 disk_base: k(b"disk"),
                 disk_tree: k(b"tree"),
@@ -513,6 +664,90 @@ mod tests {
             };
             assert_eq!(same_helper(&cfg, &man).is_ok(), same);
         }
+    }
+
+    /// HK-1087: a machine with a place for it gets a number other than the one it slept with, or does not run; one
+    /// from before the place is left as it is.
+    #[test]
+    fn a_wake_gets_a_fresh_number_or_is_refused() {
+        struct Ram(Mutex<Vec<u8>>);
+        impl GuestMem for Ram {
+            fn read(&self, at: u64, buf: &mut [u8]) -> Result<(), OutOfRange> {
+                let at = at as usize;
+                buf.copy_from_slice(&self.0.lock().unwrap()[at..at + buf.len()]);
+                Ok(())
+            }
+            fn write(&self, at: u64, data: &[u8]) -> Result<(), OutOfRange> {
+                let at = at as usize;
+                self.0.lock().unwrap()[at..at + data.len()].copy_from_slice(data);
+                Ok(())
+            }
+        }
+        let ram = Ram(Mutex::new(vec![0; layout::HIMEM_START as usize]));
+        let there = || {
+            let mut b = [0; layout::FRESH_BYTES];
+            ram.read(layout::FRESH_ADDR, &mut b).unwrap();
+            b
+        };
+        let give = |with: [u8; layout::FRESH_BYTES], got: bool| {
+            move |n: &mut [u8; layout::FRESH_BYTES]| {
+                *n = with;
+                got
+            }
+        };
+        let parts = parts_now();
+        assert!(fresh_number(&ram, &parts, give([7; 16], true)).unwrap());
+        assert_eq!(there(), [7; 16]);
+        // The number it slept with, and no number: refused, and nothing is written.
+        assert!(fresh_number(&ram, &parts, give([7; 16], true)).is_err());
+        assert!(fresh_number(&ram, &parts, give([8; 16], false)).is_err());
+        assert_eq!(there(), [7; 16]);
+        // From before the place: nothing is drawn or written, and it wakes.
+        let old = &parts[..Slot::ALL.len()];
+        assert!(!fresh_number(&ram, old, |_| panic!("drawn")).unwrap());
+        assert_eq!(there(), [7; 16]);
+        // This computer's own source gives two different numbers.
+        let (mut a, mut b) = ([0; 16], [0; 16]);
+        assert!(drawn(&mut a) && drawn(&mut b));
+        assert_ne!(a, b);
+    }
+
+    /// A sleep wakes only on the processor it was made on, with devices this engine has; one from before the list
+    /// wakes as before.
+    #[test]
+    fn a_sleep_wakes_only_on_its_processor_with_devices_we_have() {
+        let k = hologram_space::kappa::address_bytes;
+        let here = made(&parts_now());
+        assert_eq!(here, made(&parts_now()), "the same at every asking");
+        let answer = |made: Option<Made>| {
+            let man = Manifest {
+                helper: true,
+                block: 4096,
+                mem_bytes: 0,
+                vcpus: 1,
+                backend: Vec::new(),
+                machine: Vec::new(),
+                made,
+                devices: Vec::new(),
+                disk_base: k(b"disk"),
+                disk_tree: k(b"tree"),
+                disk_bytes: 0,
+                disk_blocks: Vec::new(),
+                ram: Vec::new(),
+            };
+            same_made(&man).map_err(|e| e.code())
+        };
+        assert_eq!(answer(Some(here.clone())), Ok(parts_now()));
+        assert_eq!(answer(None).unwrap(), parts_now()[..Slot::ALL.len()]);
+        let with = |change: fn(&mut Made)| {
+            let mut m = here.clone();
+            change(&mut m);
+            answer(Some(m))
+        };
+        assert_eq!(with(|m| m.kind.push(1)), Err("sleep.processor"));
+        assert_eq!(with(|m| m.features.push(1)), Err("sleep.processor"));
+        assert_eq!(with(|m| m.parts.push(*b"VSND")), Err("sleep.newer"));
+        assert_eq!(with(|m| m.parts.swap(0, 1)), Err("sleep.newer"));
     }
 
     /// A base record whose stored bytes no longer match its name is refused, never decoded:
@@ -768,6 +1003,7 @@ mod tests {
             vcpus: 1,
             backend: b"test".to_vec(),
             machine: Vec::new(),
+            made: None,
             devices: Vec::new(),
             disk_base: k(b"image"),
             disk_tree: k(b"tree"),

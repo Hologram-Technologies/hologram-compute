@@ -14,7 +14,11 @@ definition{name: codeDiskBlock, parameters: [], result: Nat, body: 17, executabl
 
 definition{name: codeLastWithStep, parameters: [], result: Nat, body: 18, executable: true}
 
-definition{name: codeLast, parameters: [], result: Nat, body: 22, executable: true}
+definition{name: codeSleepProcessor, parameters: [], result: Nat, body: 23, executable: true}
+
+definition{name: codeSleepNewer, parameters: [], result: Nat, body: 24, executable: true}
+
+definition{name: codeLast, parameters: [], result: Nat, body: 24, executable: true}
 
 definition{name: codeDiskMissing, parameters: [], result: Nat, body: 8, executable: true}
 
@@ -47,7 +51,7 @@ definition{
   name: withoutOffered,
   parameters: [code : Nat, tries : Nat],
   result: Bool,
-  body: ((code =? (codeSleepLost)) || ((code =? (codeSleepPart)) || ((code =? (codeDiskBlock)) || ((code =? (codeSleepRead)) && (1 <? tries))))),
+  body: ((code =? (codeSleepLost)) || ((code =? (codeSleepPart)) || ((code =? (codeDiskBlock)) || ((code =? (codeSleepProcessor)) || ((code =? (codeSleepNewer)) || ((code =? (codeSleepRead)) && (1 <? tries))))))),
   executable: true
 }
 
@@ -102,7 +106,7 @@ definition{
   name: hvSayStep,
   parameters: [sentence : Nat, image : Nat],
   result: Nat,
-  body: (if ((sentence =? 1) || ((sentence =? 7) || ((codeLastWithStep) <? sentence))) then (stepNone) else (if ((sentence =? 8) || ((sentence =? 9) || (sentence =? 11))) then (stepAnother) else (if ((sentence =? 12) || ((sentence =? 13) || ((sentence =? 14) || (sentence =? 16)))) then (if (image =? (imageSame)) then (stepAgainOrWithout) else (if (image =? (imageAnother)) then (stepAnother) else (stepAgain))) else (if (sentence =? 17) then (if (image =? (imageSame)) then (stepWithout) else (stepAnother)) else (stepAgain))))),
+  body: (if ((sentence =? (codeSleepProcessor)) || (sentence =? (codeSleepNewer))) then (if (image =? (imageSame)) then (stepWithout) else (stepAnother)) else (if ((sentence =? 1) || ((sentence =? 7) || ((codeLastWithStep) <? sentence))) then (stepNone) else (if ((sentence =? 8) || ((sentence =? 9) || (sentence =? 11))) then (stepAnother) else (if ((sentence =? 12) || ((sentence =? 13) || ((sentence =? 14) || (sentence =? 16)))) then (if (image =? (imageSame)) then (stepAgainOrWithout) else (if (image =? (imageAnother)) then (stepAnother) else (stepAgain))) else (if (sentence =? 17) then (if (image =? (imageSame)) then (stepWithout) else (stepAnother)) else (stepAgain)))))),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }

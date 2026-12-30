@@ -1,0 +1,40 @@
+\begin{lexlean}{OffProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\importmodule{Policy}
+\importmodule{Off}
+\title{Natural number addition}
+\begin{semanticmodule}
+theorem{
+  name: aCallNeverStartsASwitchedOffLinux,
+  parameters: [off : Nat, answer : Nat],
+  statement: (((0 <? off) && ((Off::hvOff off answer) =? 4)) = false),
+  proof: linear_arithmetic{definitions: [Off::answerSwitchedOff, Off::hvOff, Policy::answerWakeFirst]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aCallThatWouldStartItIsToldItIsOff,
+  parameters: [off : Nat],
+  statement: ((if (0 <? off) then (Off::hvOff off 4) else 6) = 6),
+  proof: linear_arithmetic{definitions: [Off::answerSwitchedOff, Off::hvOff, Policy::answerWakeFirst]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: everyOtherAnswerStands,
+  parameters: [off : Nat, answer : Nat],
+  statement: ((if (answer =? 4) then answer else (Off::hvOff off answer)) = answer),
+  proof: linear_arithmetic{definitions: [Off::answerSwitchedOff, Off::hvOff, Policy::answerWakeFirst]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: aLinuxNotSwitchedOffIsAnsweredAsBefore,
+  parameters: [answer : Nat],
+  statement: ((Off::hvOff 0 answer) = answer),
+  proof: linear_arithmetic{definitions: [Off::answerSwitchedOff, Off::hvOff, Policy::answerWakeFirst]},
+  axioms: [Quot.sound, propext]
+}
+\end{semanticmodule}
+\end{lexlean}

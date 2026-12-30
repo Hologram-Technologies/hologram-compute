@@ -1,0 +1,18 @@
+\begin{lexlean}{Off}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\importmodule{Policy}
+\title{Natural number addition}
+\begin{semanticmodule}
+definition{name: answerSwitchedOff, parameters: [], result: Nat, body: 6, executable: true}
+
+definition{
+  name: hvOff,
+  parameters: [off : Nat, answer : Nat],
+  result: Nat,
+  body: (if ((0 <? off) && (answer =? (Policy::answerWakeFirst))) then (answerSwitchedOff) else answer),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+\end{semanticmodule}
+\end{lexlean}

@@ -16,6 +16,84 @@
     },
     {
       "package": {
+        "name": "hv_device_memory",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Device.hvDeviceMemory",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_device_processors",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Device.hvDeviceProcessors",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_device_says",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Device.hvDeviceSays",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_device_screen",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Device.hvDeviceScreen",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_wake_missing",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Device.hvWakeMissing",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_wake_says",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Device.hvWakeSays",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
         "name": "hv_disk_fits",
         "version": "1.0.0"
       },
@@ -46,6 +124,19 @@
         "version": "1.0.0"
       },
       "root": "HvPolicy.Keeping.hvSleepKept",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_keys",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Keys.hvKeys",
       "targets": [
         {
           "id": "rust-core",
@@ -111,6 +202,32 @@
         "version": "1.0.0"
       },
       "root": "HvPolicy.Mark.hvMarkForm",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_may_wake",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.MayWake.hvMayWake",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_off",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Off.hvOff",
       "targets": [
         {
           "id": "rust-core",
@@ -549,6 +666,58 @@
     },
     {
       "package": {
+        "name": "hv_card_out",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Time.hvCardOut",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_time_ask",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Time.hvTimeAsk",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_time_says",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Time.hvTimeSays",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_same_processor",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Wake.hvSameProcessor",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
         "name": "hv_wake",
         "version": "1.0.0"
       },
@@ -566,6 +735,19 @@
         "version": "1.0.0"
       },
       "root": "HvPolicy.Wake.hvWakeDo",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_wake_fresh",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Wake.hvWakeFresh",
       "targets": [
         {
           "id": "rust-core",

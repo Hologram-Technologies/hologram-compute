@@ -35,5 +35,33 @@ definition{
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }
+
+definition{name: freshRun, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: freshWrite, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: freshRefuse, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: hvWakeFresh,
+  parameters: [device : Nat, drawn : Nat, asBefore : Nat, written : Nat],
+  result: Nat,
+  body: (if (device =? 0) then (freshRun) else (if (not ((drawn =? 1) && (asBefore =? 0))) then (freshRefuse) else (if (written =? 1) then (freshRun) else (freshWrite)))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: processorSame, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: processorOther, parameters: [], result: Nat, body: 23, executable: true}
+
+definition{
+  name: hvSameProcessor,
+  parameters: [recorded : Nat, sameKind : Nat, sameFeatures : Nat],
+  result: Nat,
+  body: (if (recorded =? 0) then (processorSame) else (if ((sameKind =? 1) && (sameFeatures =? 1)) then (processorSame) else (processorOther))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
 \end{semanticmodule}
 \end{lexlean}

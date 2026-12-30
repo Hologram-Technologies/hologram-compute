@@ -20,6 +20,9 @@
 //! - `subdomainListed`, `caseFolded`, `lookalikeRefused`, `emptyListRefuses`: how names match.
 //! - `screenBounded`: a screen is at least 320 by 200 and at most 7680 by 4320.
 //! - `inputBounded`: only the four kinds of event are delivered, each within its range.
+//! - `neverMoreAheadThanTheRoomByOurCount`, `onlyTimeFrees`, `whatFitsGoesAtOnce`,
+//!   `nothingWaitsForEver`: by our count, at most 32 events are ahead of the guest's reader, and
+//!   what waits goes on as time passes.
 //! - `forwardNeverPrivileged`: a forward is to a real guest port and never to a host port
 //!   below 1024.
 
@@ -161,24 +164,38 @@ impl Window {
     }
 }
 
-/// The model's answer to a call.
+/// The model's answer to a call, as the model numbers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     /// Go ahead.
-    Allow,
+    Allow = 0,
     /// The machine is waking or sleeping: ask again when it is done.
-    Busy,
+    Busy = 1,
     /// Not a call the machine has.
-    Unknown,
+    Unknown = 2,
     /// This window is not granted the machine.
-    NoGrant,
+    NoGrant = 3,
     /// The machine is asleep: wake it, then make the call.
-    WakeFirst,
+    WakeFirst = 4,
     /// The machine has no helper of ours inside to do it.
-    NoHelper,
+    NoHelper = 5,
+    /// Linux switched itself off: only a wake asked for by itself starts it.
+    SwitchedOff = 6,
 }
 
 impl Answer {
+    fn from_word(n: u64) -> Self {
+        match n {
+            0 => Self::Allow,
+            1 => Self::Busy,
+            3 => Self::NoGrant,
+            4 => Self::WakeFirst,
+            5 => Self::NoHelper,
+            6 => Self::SwitchedOff,
+            _ => Self::Unknown,
+        }
+    }
+
     /// The refusal's name on the page (`machine.*`), or `None` when the call proceeds.
     #[must_use]
     pub fn code(self) -> Option<&'static str> {
@@ -188,6 +205,7 @@ impl Answer {
             Self::Unknown => Some("machine.call"),
             Self::NoGrant => Some("machine.grant"),
             Self::NoHelper => Some("machine.helper"),
+            Self::SwitchedOff => Some("machine.off"),
         }
     }
 }
@@ -195,19 +213,21 @@ impl Answer {
 /// `hvCall`: the answer to `call` from `window` while the machine is in `state`; `helper`: our helper is inside.
 #[must_use]
 pub fn answer(window: Window, state: State, call: Call, helper: bool) -> Answer {
-    match hologram_hv_policy::hv_call::run(
+    Answer::from_word(hologram_hv_policy::hv_call::run(
         window.word(),
         state as u64,
         call as u64,
         u64::from(helper),
-    ) {
-        0 => Answer::Allow,
-        1 => Answer::Busy,
-        3 => Answer::NoGrant,
-        4 => Answer::WakeFirst,
-        5 => Answer::NoHelper,
-        _ => Answer::Unknown,
-    }
+    ))
+}
+
+/// `hvOff`: `answer` for a machine whose Linux has switched itself off (`off`): a call that would start it is refused.
+#[must_use]
+pub fn off(off: bool, answer: Answer) -> Answer {
+    Answer::from_word(hologram_hv_policy::hv_off::run(
+        u64::from(off),
+        answer as u64,
+    ))
 }
 
 /// `hvGrant`: whether `window` is granted `call` at all (what a Tauri capability file lists).
@@ -312,12 +332,27 @@ pub fn gpu_admit(
     }
 }
 
+/// `hvCardOut`: whether the network card says that it is unplugged: for a moment after a wake,
+/// `since_ms` ago, and only to a guest without our helper, which sets its clock itself.
+#[must_use]
+pub fn card_out(helper: bool, woken: bool, since_ms: u64) -> bool {
+    hologram_hv_policy::hv_card_out::run(u64::from(helper), u64::from(woken), since_ms)
+}
+
 /// `hvInput`: whether the machine delivers this event. `kind` is 0 for a key (`a` its evdev
 /// code, `b` up or down), 1 for a pointer position (`a`, `b` in 0..=32767), 2 for a pointer
 /// button, 3 for the wheel (`a`, `b` the sizes of the horizontal and vertical steps).
 #[must_use]
 pub fn input(kind: u8, a: u32, b: u32) -> bool {
     hologram_hv_policy::hv_input::run(u64::from(kind), u64::from(a), u64::from(b))
+}
+
+/// `hvKeys`: whether the guest may be given a report of `events` events now, when `ahead` events
+/// were given that it may not have read yet, `elapsed_ms` ago. The new count, or `None`: not yet.
+#[must_use]
+pub fn keys(pointer: bool, ahead: u64, elapsed_ms: u64, events: u64) -> Option<u64> {
+    let now = hologram_hv_policy::hv_keys::run(u64::from(pointer), ahead, elapsed_ms, events);
+    (now > 0).then_some(now)
 }
 
 /// `hvPage`'s answer for a page the guest touched or the prefetcher reached.
@@ -613,6 +648,12 @@ mod tests {
         assert!(input(0, 30, 1) && input(1, 32767, 0) && input(2, 272, 1) && input(3, 120, 0));
         assert!(!input(0, 0, 1) && !input(0, 300, 1) && !input(1, 32768, 0) && !input(2, 30, 1));
         assert!(!input(4, 1, 1) && !input(3, 12001, 0) && !input(0, 30, 2));
+        // Sixteen reports of a key at once, then one for every two milliseconds.
+        assert_eq!(keys(false, 0, 0, 2), Some(2));
+        assert_eq!(keys(false, 30, 0, 2), Some(32));
+        assert_eq!(keys(false, 32, 1, 2), None);
+        assert_eq!(keys(false, 32, 2, 2), Some(32));
+        assert_eq!(keys(true, 32, 1, 3), Some(32));
         assert_eq!(forward(22, 0), Ok(()));
         assert_eq!(forward(22, 2222), Ok(()));
         assert_eq!(forward(0, 2222), Err(NoForward::GuestPort));
@@ -688,6 +729,21 @@ mod tests {
     }
 
     /// The new words answer as their theorems say, on every case the host can ask.
+    /// The model's numbers go out and come back as the same answer; `hvOff` changes "wake first" alone.
+    #[test]
+    fn an_answer_is_its_number() {
+        for n in 0..7 {
+            let a = Answer::from_word(n);
+            assert_eq!(a as u64, n);
+            let off = if a == Answer::WakeFirst {
+                Answer::SwitchedOff
+            } else {
+                a
+            };
+            assert_eq!((super::off(false, a), super::off(true, a)), (a, off));
+        }
+    }
+
     #[test]
     fn pages_fills_phases_records_and_a_halted_guest() {
         for named in [false, true] {

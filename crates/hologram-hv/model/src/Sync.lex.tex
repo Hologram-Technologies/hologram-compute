@@ -14,11 +14,33 @@ definition{name: syncSleepUnsure, parameters: [], result: Nat, body: 3, executab
 
 definition{name: syncLimitMs, parameters: [], result: Nat, body: 30000, executable: true}
 
+definition{name: syncKeyLimitMs, parameters: [], result: Nat, body: 5000, executable: true}
+
+definition{name: syncRestMs, parameters: [], result: Nat, body: 200, executable: true}
+
+definition{name: syncNoSignMs, parameters: [], result: Nat, body: 1000, executable: true}
+
+definition{
+  name: syncByHelper,
+  parameters: [answer : Nat, waitedMs : Nat],
+  result: Nat,
+  body: (if (answer =? 1) then (syncSleepWritten) else (if ((answer =? 0) && (waitedMs <? (syncLimitMs))) then (syncWait) else (syncSleepUnsure))),
+  executable: true
+}
+
+definition{
+  name: syncByKey,
+  parameters: [answer : Nat, quietMs : Nat, waitedMs : Nat],
+  result: Nat,
+  body: (if ((answer =? 1) && (not (quietMs <? (syncRestMs)))) then (syncSleepWritten) else (if ((waitedMs <? (syncKeyLimitMs)) && (quietMs <? (syncNoSignMs))) then (syncWait) else (syncSleepUnsure))),
+  executable: true
+}
+
 definition{
   name: hvSync,
-  parameters: [helper : Nat, asked : Nat, answer : Nat, waitedMs : Nat],
+  parameters: [helper : Nat, asked : Nat, answer : Nat, quietMs : Nat, waitedMs : Nat],
   result: Nat,
-  body: (if (not (helper =? 1)) then (syncSleepUnsure) else (if (not (asked =? 1)) then (syncAsk) else (if (answer =? 1) then (syncSleepWritten) else (if ((answer =? 0) && (waitedMs <? (syncLimitMs))) then (syncWait) else (syncSleepUnsure))))),
+  body: (if (not (asked =? 1)) then (syncAsk) else (if (helper =? 1) then (syncByHelper answer waitedMs) else (syncByKey answer quietMs waitedMs))),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }
@@ -27,7 +49,7 @@ definition{
   name: hvSyncTime,
   parameters: [helper : Nat],
   result: Nat,
-  body: (if (helper =? 1) then (syncLimitMs) else 0),
+  body: (if (helper =? 1) then (syncLimitMs) else (syncKeyLimitMs)),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }

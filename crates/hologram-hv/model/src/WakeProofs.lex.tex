@@ -80,5 +80,65 @@ theorem{
   proof: reflexivity{},
   axioms: []
 }
+
+definition{
+  name: breaksNoRunBeforeAFreshNumber,
+  parameters: [device : Nat, drawn : Nat, asBefore : Nat, written : Nat],
+  result: Bool,
+  body: ((0 <? device) && (((Wake::hvWakeFresh device drawn asBefore written) =? (Wake::freshRun)) && (not ((drawn =? 1) && ((asBefore =? 0) && (written =? 1))))))
+}
+
+theorem{
+  name: noRunBeforeAFreshNumber,
+  parameters: [device : Nat, drawn : Nat, asBefore : Nat, written : Nat],
+  statement: ((breaksNoRunBeforeAFreshNumber device drawn asBefore written) = false),
+  proof: linear_arithmetic{definitions: [Wake::freshRefuse, Wake::freshRun, Wake::freshWrite, Wake::hvWakeFresh, breaksNoRunBeforeAFreshNumber]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksNoOldNumberIsWritten,
+  parameters: [device : Nat, drawn : Nat, asBefore : Nat, written : Nat],
+  result: Bool,
+  body: (((Wake::hvWakeFresh device drawn asBefore written) =? (Wake::freshWrite)) && ((0 <? asBefore) || (not (drawn =? 1))))
+}
+
+theorem{
+  name: noOldNumberIsWritten,
+  parameters: [device : Nat, drawn : Nat, asBefore : Nat, written : Nat],
+  statement: ((breaksNoOldNumberIsWritten device drawn asBefore written) = false),
+  proof: linear_arithmetic{definitions: [Wake::freshRefuse, Wake::freshRun, Wake::freshWrite, Wake::hvWakeFresh, breaksNoOldNumberIsWritten]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksAWrittenNumberIsEnough,
+  parameters: [device : Nat],
+  result: Bool,
+  body: (not ((Wake::hvWakeFresh device 1 0 1) =? (Wake::freshRun)))
+}
+
+theorem{
+  name: aWrittenNumberIsEnough,
+  parameters: [device : Nat],
+  statement: ((breaksAWrittenNumberIsEnough device) = false),
+  proof: linear_arithmetic{definitions: [Wake::freshRefuse, Wake::freshRun, Wake::freshWrite, Wake::hvWakeFresh, breaksAWrittenNumberIsEnough]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksARecordedSleepWakesOnlyOnItsProcessor,
+  parameters: [recorded : Nat, sameKind : Nat, sameFeatures : Nat],
+  result: Bool,
+  body: ((0 <? recorded) && (((Wake::hvSameProcessor recorded sameKind sameFeatures) =? (Wake::processorSame)) && (not ((sameKind =? 1) && (sameFeatures =? 1)))))
+}
+
+theorem{
+  name: aRecordedSleepWakesOnlyOnItsProcessor,
+  parameters: [recorded : Nat, sameKind : Nat, sameFeatures : Nat],
+  statement: ((breaksARecordedSleepWakesOnlyOnItsProcessor recorded sameKind sameFeatures) = false),
+  proof: linear_arithmetic{definitions: [Wake::hvSameProcessor, Wake::processorOther, Wake::processorSame, breaksARecordedSleepWakesOnlyOnItsProcessor]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
 \end{semanticmodule}
 \end{lexlean}

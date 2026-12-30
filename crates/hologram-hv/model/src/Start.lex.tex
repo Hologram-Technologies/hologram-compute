@@ -9,6 +9,8 @@ definition{name: formFirst, parameters: [], result: Nat, body: 1, executable: tr
 
 definition{name: formSecond, parameters: [], result: Nat, body: 2, executable: true}
 
+definition{name: formThird, parameters: [], result: Nat, body: 3, executable: true}
+
 definition{
   name: hvForm,
   parameters: [ownLine : Nat, helper : Nat],
@@ -64,9 +66,9 @@ definition{
 
 definition{
   name: hvSleepForm,
-  parameters: [helper : Nat, block : Nat],
+  parameters: [listed : Nat, helper : Nat, block : Nat],
   result: Nat,
-  body: (if ((helper =? 1) && (block =? 4096)) then (formFirst) else (formSecond)),
+  body: (if (listed =? 1) then (formThird) else (if ((helper =? 1) && (block =? 4096)) then (formFirst) else (formSecond))),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }
@@ -75,7 +77,7 @@ definition{
   name: hvSleepHelper,
   parameters: [helper : Nat, sleptForm : Nat, sleptHelper : Nat],
   result: Bool,
-  body: (((sleptForm =? (formFirst)) && (helper =? 1)) || ((sleptForm =? (formSecond)) && ((helper <? 2) && (sleptHelper =? helper)))),
+  body: (((sleptForm =? (formFirst)) && (helper =? 1)) || (((sleptForm =? (formSecond)) || (sleptForm =? (formThird))) && ((helper <? 2) && (sleptHelper =? helper)))),
   executable: true,
   production: {effects: [], targets: [rust-core]}
 }

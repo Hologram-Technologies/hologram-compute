@@ -1,0 +1,328 @@
+\begin{lexlean}{DeviceProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\importmodule{Device}
+\title{Natural number addition}
+\begin{semanticmodule}
+theorem{
+  name: theCardDrawsOnlyAfterItsCheck,
+  parameters: [card : Nat, shown : Nat],
+  statement: ((if (not (card =? 1)) then ((Device::hvDeviceScreen card shown) =? 0) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvDeviceScreen]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: theCardDrawsOnlyWithARecord,
+  parameters: [card : Nat, shown : Nat],
+  statement: ((if (not (shown =? 1)) then ((Device::hvDeviceScreen card shown) =? 0) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvDeviceScreen]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: theCardDrawsWhenBothAreThere,
+  parameters: [card : Nat, shown : Nat],
+  statement: ((if ((card =? 1) && (shown =? 1)) then ((Device::hvDeviceScreen card shown) =? 1) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvDeviceScreen]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: processorsAreNeverNone,
+  parameters: [threads : Nat, tested : Nat],
+  statement: ((0 <? (Device::processorsUpTo threads tested)) = true),
+  proof: linear_arithmetic{definitions: [Device::engineProcessors, Device::fewProcessors, Device::lower, Device::orSmall, Device::processorsUpTo]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: processorsStayWithinTheTestedLimit,
+  parameters: [threads : Nat, tested : Nat],
+  statement: ((if (0 <? tested) then ((Device::processorsUpTo threads tested) <=? tested) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::engineProcessors, Device::fewProcessors, Device::lower, Device::orSmall, Device::processorsUpTo]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: noMoreProcessorsThanThePcHas,
+  parameters: [threads : Nat, tested : Nat],
+  statement: ((if (0 <? threads) then ((Device::processorsUpTo threads tested) <=? threads) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::engineProcessors, Device::fewProcessors, Device::lower, Device::orSmall, Device::processorsUpTo]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: allProcessorsUpToTheLimit,
+  parameters: [threads : Nat, tested : Nat],
+  statement: ((if ((0 <? threads) && (0 <? tested)) then ((Device::processorsUpTo threads tested) =? (Device::lower threads (Device::lower tested 39))) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::engineProcessors, Device::fewProcessors, Device::lower, Device::orSmall, Device::processorsUpTo]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: anUnreadProcessorFactGivesTwoAtMost,
+  parameters: [threads : Nat, tested : Nat],
+  statement: ((if ((threads =? 0) || (tested =? 0)) then ((Device::processorsUpTo threads tested) <=? 2) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::engineProcessors, Device::fewProcessors, Device::lower, Device::orSmall, Device::processorsUpTo]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: memoryIsNeverLessThanTheLeast,
+  parameters: [room : Nat, limit : Nat, least : Nat],
+  statement: ((least <=? (Device::memoryUpTo room limit least)) = true),
+  proof: linear_arithmetic{definitions: [Device::even, Device::lower, Device::memoryUpTo, Device::orSmall]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: memoryStaysWithinTheLimit,
+  parameters: [room : Nat, limit : Nat, least : Nat],
+  statement: ((if (least <=? limit) then ((Device::memoryUpTo room limit least) <=? limit) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::even, Device::lower, Device::memoryUpTo, Device::orSmall]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: memoryStaysWithinTheRoom,
+  parameters: [room : Nat, limit : Nat, least : Nat],
+  statement: ((if (least <=? room) then ((Device::memoryUpTo room limit least) <=? room) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::even, Device::lower, Device::memoryUpTo, Device::orSmall]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: allMemoryUpToTheLimit,
+  parameters: [room : Nat, limit : Nat, least : Nat],
+  statement: (((Device::lower room limit) <=? ((Device::memoryUpTo room limit least) + 1)) = true),
+  proof: linear_arithmetic{definitions: [Device::even, Device::lower, Device::memoryUpTo, Device::orSmall]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: moreRoomNeverGivesLess,
+  parameters: [room : Nat, more : Nat, limit : Nat, least : Nat],
+  statement: (((Device::memoryUpTo room limit least) <=? (Device::memoryUpTo (room + more) limit least)) = true),
+  proof: linear_arithmetic{definitions: [Device::even, Device::lower, Device::memoryUpTo, Device::orSmall]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: theLimitIsNeverAboveTheTestedOne,
+  parameters: [least : Nat, tested : Nat, most : Nat],
+  statement: ((if (0 <? tested) then ((Device::memoryLimit least tested most) <=? tested) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::engineMemory, Device::lower, Device::memoryLimit, Device::orSmall]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: threeQuartersLeaveAQuarter,
+  parameters: [total : Nat],
+  statement: (((Device::threeQuarters total) + (Device::quarter total)) = total),
+  proof: linear_arithmetic{definitions: [Device::quarter, Device::threeQuarters]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: theLimitIsNeverAboveThreeQuarters,
+  parameters: [least : Nat, tested : Nat, most : Nat],
+  statement: ((if (0 <? most) then ((Device::memoryLimit least tested most) <=? most) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::engineMemory, Device::lower, Device::memoryLimit, Device::orSmall]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: theReserveStaysFree,
+  parameters: [free : Nat, promise : Nat, reserve : Nat, least : Nat, limit : Nat],
+  statement: ((if ((0 <? free) && ((reserve + least) <=? free)) then (((Device::memoryUpTo (Device::memoryRoom free promise reserve least) limit least) + reserve) <=? free) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::even, Device::lower, Device::memoryRoom, Device::memoryUpTo, Device::orSmall]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: aStartKnowsItsLeast,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, least : Nat, testedProcessors : Nat, testedMemory : Nat, disk : Nat, needs : Nat],
+  statement: ((if ((Device::hvDeviceSays threads free promise total least testedProcessors testedMemory disk needs) <? 2) then ((0 <? least) && (least <=? (Device::memoryLimit least testedMemory (Device::threeQuarters total)))) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvDeviceSays, Device::notRead]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: aStartFitsItsRoom,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, least : Nat, testedProcessors : Nat, testedMemory : Nat, disk : Nat, needs : Nat],
+  statement: ((if ((Device::hvDeviceSays threads free promise total least testedProcessors testedMemory disk needs) <? 2) then (least <=? (Device::memoryRoom free promise (Device::kept) least)) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvDeviceSays, Device::notRead]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: tooSmallARoomIsRefused,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, least : Nat, testedProcessors : Nat, testedMemory : Nat, disk : Nat, needs : Nat],
+  statement: ((if ((Device::memoryRoom free promise (Device::kept) least) <? least) then (1 <? (Device::hvDeviceSays threads free promise total least testedProcessors testedMemory disk needs)) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvDeviceSays, Device::notRead]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: tooLittleDiskIsRefused,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, least : Nat, testedProcessors : Nat, testedMemory : Nat, disk : Nat, needs : Nat],
+  statement: ((if ((0 <? disk) && (disk <? needs)) then (1 <? (Device::hvDeviceSays threads free promise total least testedProcessors testedMemory disk needs)) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvDeviceSays, Device::notRead]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: aFactNotReadIsSaid,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, least : Nat, testedProcessors : Nat, testedMemory : Nat, disk : Nat, needs : Nat],
+  statement: ((if (Device::notRead threads free promise total least testedProcessors testedMemory disk needs) then (0 <? (Device::hvDeviceSays threads free promise total least testedProcessors testedMemory disk needs)) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvDeviceSays, Device::notRead]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: tooLittleFreeIsTooSmallARoom,
+  parameters: [free : Nat, promise : Nat, reserve : Nat, least : Nat],
+  statement: ((if ((0 <? free) && ((0 <? least) && (free <? (reserve + least)))) then ((Device::memoryRoom free promise reserve least) <? least) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::lower, Device::memoryRoom, Device::orSmall]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: tooLittlePromisedIsTooSmallARoom,
+  parameters: [free : Nat, promise : Nat, reserve : Nat, least : Nat],
+  statement: ((if ((0 <? free) && ((0 <? promise) && ((0 <? least) && (promise <? (reserve + least))))) then ((Device::memoryRoom free promise reserve least) <? least) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::lower, Device::memoryRoom, Device::orSmall]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: aRoomThatFitsLeavesTheReserve,
+  parameters: [free : Nat, promise : Nat, reserve : Nat, least : Nat],
+  statement: ((if ((0 <? free) && ((0 <? least) && (least <=? (Device::memoryRoom free promise reserve least)))) then ((reserve + least) <=? free) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::lower, Device::memoryRoom, Device::orSmall]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: aRoomNotReadNeverRefuses,
+  parameters: [promise : Nat, reserve : Nat, least : Nat],
+  statement: ((Device::memoryRoom 0 promise reserve least) = least),
+  proof: linear_arithmetic{definitions: [Device::memoryRoom]},
+  axioms: [propext]
+}
+
+theorem{
+  name: aRefusalGivesNothing,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, least : Nat, testedProcessors : Nat, testedMemory : Nat, disk : Nat, needs : Nat],
+  statement: ((if (1 <? (Device::hvDeviceSays threads free promise total least testedProcessors testedMemory disk needs)) then (((Device::hvDeviceProcessors threads free promise total least testedProcessors testedMemory disk needs) + (Device::hvDeviceMemory threads free promise total least testedProcessors testedMemory disk needs)) =? 0) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvDeviceMemory, Device::hvDeviceProcessors]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: aStartHasAProcessorWithinTheTestedLimit,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, least : Nat, testedProcessors : Nat, testedMemory : Nat, disk : Nat, needs : Nat],
+  statement: ((if ((Device::hvDeviceSays threads free promise total least testedProcessors testedMemory disk needs) <? 2) then ((0 <? (Device::hvDeviceProcessors threads free promise total least testedProcessors testedMemory disk needs)) && ((testedProcessors =? 0) || ((Device::hvDeviceProcessors threads free promise total least testedProcessors testedMemory disk needs) <=? testedProcessors))) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::engineProcessors, Device::fewProcessors, Device::hvDeviceProcessors, Device::lower, Device::orSmall, Device::processorsUpTo]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: aStartHasItsLeastMemory,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, least : Nat, testedProcessors : Nat, testedMemory : Nat, disk : Nat, needs : Nat],
+  statement: ((if ((Device::hvDeviceSays threads free promise total least testedProcessors testedMemory disk needs) <? 2) then (least <=? (Device::hvDeviceMemory threads free promise total least testedProcessors testedMemory disk needs)) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvDeviceMemory, Device::memoryUpTo]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: aWakeWithoutRoomIsRefused,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, processors : Nat, memory : Nat],
+  statement: ((if ((Device::wakeRoom free promise memory) <? memory) then (1 <? (Device::hvWakeSays threads free promise total processors memory)) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvWakeSays]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: aWakeTooLargeForThisPcIsRefused,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, processors : Nat, memory : Nat],
+  statement: ((if (0 <? (Device::wakeTooLarge threads total processors memory)) then (1 <? (Device::hvWakeSays threads free promise total processors memory)) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvWakeSays]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: aWakeWithoutASizeIsRefused,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, processors : Nat, memory : Nat],
+  statement: ((if ((processors =? 0) || (memory =? 0)) then ((Device::hvWakeSays threads free promise total processors memory) =? 5) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvWakeSays]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: aWakeThatFitsIsNotRefused,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, processors : Nat, memory : Nat],
+  statement: ((if (((0 <? processors) && (0 <? memory)) && ((not (0 <? (Device::wakeTooLarge threads total processors memory))) && (memory <=? (Device::wakeRoom free promise memory)))) then ((Device::hvWakeSays threads free promise total processors memory) <? 2) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvWakeSays]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: aWakeThatGoesFits,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, processors : Nat, memory : Nat],
+  statement: ((if ((Device::hvWakeSays threads free promise total processors memory) <? 2) then (((0 <? processors) && (0 <? memory)) && ((not (0 <? (Device::wakeTooLarge threads total processors memory))) && (memory <=? (Device::wakeRoom free promise memory)))) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvWakeSays]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: moreProcessorsThanThePcHasIsTooLarge,
+  parameters: [threads : Nat, total : Nat, processors : Nat, memory : Nat],
+  statement: ((if ((0 <? threads) && (threads <? processors)) then (0 <? (Device::wakeTooLarge threads total processors memory)) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::engineMemory, Device::engineProcessors, Device::quarter, Device::threeQuarters, Device::wakeTooLarge]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: moreThanThreeQuartersIsTooLarge,
+  parameters: [threads : Nat, total : Nat, processors : Nat, memory : Nat],
+  statement: ((if ((0 <? total) && ((Device::threeQuarters total) <? memory)) then (0 <? (Device::wakeTooLarge threads total processors memory)) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::engineMemory, Device::engineProcessors, Device::quarter, Device::threeQuarters, Device::wakeTooLarge]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: aWakeThatFitsLeavesTheReserve,
+  parameters: [free : Nat, promise : Nat, memory : Nat],
+  statement: ((if ((0 <? free) && ((0 <? memory) && (memory <=? (Device::wakeRoom free promise memory)))) then (((Device::kept) + memory) <=? free) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::kept, Device::lower, Device::memoryRoom, Device::orSmall, Device::wakeRoom]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: withTheMissingItWouldFit,
+  parameters: [there : Nat, memory : Nat],
+  statement: ((if ((memory <=? (Device::engineMemory)) && (there <? ((Device::kept) + memory))) then ((there + (Device::missing there memory)) =? ((Device::kept) + memory)) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::engineMemory, Device::kept, Device::missing, Device::mostWithReserve]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: aRefusalForRoomSaysHowMuch,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, processors : Nat, memory : Nat],
+  statement: ((if ((Device::hvWakeSays threads free promise total processors memory) =? 3) then ((Device::hvWakeMissing threads free promise total processors memory) =? (Device::missing (Device::lower free (Device::orSmall promise free)) memory)) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvWakeMissing]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: nothingIsMissingOtherwise,
+  parameters: [threads : Nat, free : Nat, promise : Nat, total : Nat, processors : Nat, memory : Nat],
+  statement: ((if (not ((Device::hvWakeSays threads free promise total processors memory) =? 3)) then ((Device::hvWakeMissing threads free promise total processors memory) =? 0) else true) = true),
+  proof: linear_arithmetic{definitions: [Device::hvWakeMissing]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+\end{semanticmodule}
+\end{lexlean}

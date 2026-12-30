@@ -36,11 +36,11 @@ use crate::machine::{Base, Config, Lifecycle, MachineError, Output, Snapshot, St
 use crate::pack::{Found, PackStore};
 use crate::policy::Event;
 use crate::rtc;
-use crate::virtio::blk::Blk;
+use crate::virtio::blk::{Blk, Seen};
 use crate::virtio::fs::{Workspace, P9};
 use crate::virtio::gpu::{Display, Frame, Gpu};
 use crate::virtio::input::{Input, InputDevice, InputHost, Kind};
-use crate::virtio::net::{Forwards, Net, PolicyEgress};
+use crate::virtio::net::{Back, Forwards, Net, PolicyEgress};
 use crate::virtio::serial::Serial;
 use crate::virtio::vsock::{Stream, Vsock, VsockHost};
 use crate::virtio::{GuestMem, Transport};
@@ -361,7 +361,10 @@ struct Ctl {
 
 #[derive(Default)]
 struct CtlState {
+    /// For the machine's own sleep; it never ends.
     pause: bool,
+    /// While the computer sleeps.
+    held: bool,
     paused: bool,
 }
 
@@ -381,10 +384,10 @@ fn run_vcpu(vp: u32, bus: Arc<Bus>, ctl: Arc<Ctl>, ready: Arc<std::sync::Barrier
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if s.pause {
+            if s.pause || s.held {
                 s.paused = true;
                 ctl.cv.notify_all();
-                while s.pause && !bus.stop.load(Ordering::SeqCst) {
+                while (s.pause || s.held) && !bus.stop.load(Ordering::SeqCst) {
                     s = ctl
                         .cv
                         .wait(s)
@@ -397,6 +400,70 @@ fn run_vcpu(vp: u32, bus: Arc<Bus>, ctl: Arc<Ctl>, ready: Arc<std::sync::Barrier
         match bus.part.run(vp).and_then(|exit| bus.serve(vp, exit)) {
             Ok(()) => {}
             Err(e) => bus.halt(&e),
+        }
+    }
+}
+
+/// Stop every processor between two instructions, for the reason that `why` sets.
+fn park(
+    bus: &Bus,
+    all: &[Arc<Ctl>],
+    limit: Duration,
+    why: fn(&mut CtlState),
+) -> Result<(), MachineError> {
+    let poisoned = |_| MachineError::Host("poisoned".into());
+    for c in all {
+        why(&mut *c.state.lock().map_err(poisoned)?);
+    }
+    let deadline = Instant::now() + limit;
+    for (i, c) in all.iter().enumerate() {
+        loop {
+            bus.part.cancel(i as u32);
+            let s = c.state.lock().map_err(poisoned)?;
+            let (s, _) =
+                c.cv.wait_timeout(s, Duration::from_millis(1))
+                    .map_err(|_| MachineError::Host("poisoned".into()))?;
+            if s.paused {
+                break;
+            }
+            if Instant::now() > deadline {
+                return Err(MachineError::Host("a processor did not pause".into()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The computer's own sleep, under a guest that runs: its processors and its time stand still
+/// together, so that no program of the guest seems to hang; after it the guest is told to ask for
+/// the time, as after a wake.
+struct Lid {
+    bus: Arc<Bus>,
+    all: Vec<Arc<Ctl>>,
+    back: Back,
+}
+
+impl Lid {
+    fn tell(&self, sleeps: bool) {
+        // Windows waits about two seconds; without all processors time can't be stopped.
+        if sleeps
+            && park(&self.bus, &self.all, Duration::from_secs(1), |s| {
+                s.held = true
+            })
+            .is_ok()
+        {
+            let _ = self.bus.part.suspend_time();
+            return;
+        }
+        if !sleeps {
+            self.back.say();
+        }
+        // Time goes on with the first processor that runs.
+        for c in &self.all {
+            if let Ok(mut s) = c.state.lock() {
+                s.held = false;
+            }
+            c.cv.notify_all();
         }
     }
 }
@@ -414,6 +481,8 @@ fn device_loop(bus: &Bus) {
                 bus.raise(i);
             }
         }
+        bus.poll(Slot::Keys);
+        bus.poll(Slot::Pointer);
     }
 }
 
@@ -425,6 +494,9 @@ pub struct WhpMachine {
     bus: Arc<Bus>,
     vcpus: Vec<VcpuThread>,
     device: Option<JoinHandle<()>>,
+    back: Back,
+    /// Hears of the computer's own sleep while the processors' threads live.
+    power: Option<sys::PowerWatch>,
     store: Arc<PackStore>,
     disk: Arc<Mutex<KappaDisk>>,
     workspace: Workspace,
@@ -434,8 +506,12 @@ pub struct WhpMachine {
     keys: InputHost,
     pointer: InputHost,
     forwards: Forwards,
+    /// What the guest last did with its disk.
+    disk_seen: Seen,
     /// RAM names, ascending: the page, its digest, and where its piece sits in the pack.
     names: Arc<Vec<(u64, [u8; 32], u64)>>,
+    /// Its devices by name: a machine from before the fresh number has none until it starts anew.
+    parts: Vec<[u8; 4]>,
     /// Pages a wake read from the store before the guest ran.
     pages_fetched: u64,
     /// How long the last boot or wake took, to the agent's first answer.
@@ -485,14 +561,19 @@ impl WhpMachine {
         let display = Display::new(cfg.display);
         let (keys, pointer) = (InputHost::default(), InputHost::default());
         let forwards = Forwards::default();
+        let blk = Blk::new(disk.clone());
+        let disk_seen = blk.seen();
+        let net = Net::new(
+            PolicyEgress::new(cfg.allow.clone()),
+            forwards.clone(),
+            cfg.helper,
+        );
+        let back = net.back();
         // In `Slot` order.
         let transports = vec![
-            Mutex::new(Transport::new(Box::new(Blk::new(disk.clone())))),
+            Mutex::new(Transport::new(Box::new(blk))),
             Mutex::new(Transport::new(Box::new(P9::new(workspace.clone())))),
-            Mutex::new(Transport::new(Box::new(Net::new(
-                PolicyEgress::new(cfg.allow.clone()),
-                forwards.clone(),
-            )))),
+            Mutex::new(Transport::new(Box::new(net))),
             Mutex::new(Transport::new(Box::new(Vsock::new(vsock.clone())))),
             Mutex::new(Transport::new(Box::new(Gpu::new(display.clone())))),
             Mutex::new(Transport::new(Box::new(InputDevice::new(
@@ -538,6 +619,8 @@ impl WhpMachine {
             bus,
             vcpus: Vec::new(),
             device: None,
+            back,
+            power: None,
             store,
             disk,
             workspace,
@@ -547,7 +630,9 @@ impl WhpMachine {
             keys,
             pointer,
             forwards,
+            disk_seen,
             names: Arc::new(Vec::new()),
+            parts: crate::base::parts_now(),
             pages_fetched: 0,
             ready_after: Duration::ZERO,
         })
@@ -575,6 +660,13 @@ impl WhpMachine {
                 .map_err(host("spawn device thread"))?,
         );
         ready.wait();
+        let lid = Lid {
+            bus: self.bus.clone(),
+            all: self.vcpus.iter().map(|t| t.ctl.clone()).collect(),
+            back: self.back.clone(),
+        };
+        // Where Windows doesn't say it, the guest runs all the same.
+        self.power = sys::PowerWatch::new(Box::new(move |sleeps| lid.tell(sleeps))).ok();
         Ok(())
     }
 
@@ -685,6 +777,7 @@ impl WhpMachine {
         let vcpus = cfg.vcpus;
         let mut m = Self::assemble(cfg, store, ram, disk, workspace, vcpus)?;
         enter(&m.bus.part, kernel.pvh_entry).map_err(MachineError::Host)?;
+        m.fresh_number()?;
         m.life.on(Event::Wake);
         m.start()?;
         m.wait_started(t0, Duration::from_secs(60))?;
@@ -709,6 +802,7 @@ impl WhpMachine {
             )));
         }
         crate::base::same_helper(&cfg, &man)?;
+        let parts = crate::base::same_made(&man)?;
         let offsets = places(&store, &man, located.map(|(o, _)| o))?;
         let (ram_off, disk_off) = offsets.split_at(man.ram.len());
         let names: Arc<Vec<(u64, [u8; 32], u64)>> = Arc::new(
@@ -742,6 +836,8 @@ impl WhpMachine {
         m.names = names;
         m.restore_machine(&man.machine)?;
         m.restore_devices(&man.devices)?;
+        m.parts = parts;
+        m.fresh_number()?;
         m.life.on(Event::Wake);
         m.start()?;
         // A screen of another size than the one it slept with: the guest is told now.
@@ -776,6 +872,14 @@ impl WhpMachine {
         Ok(())
     }
 
+    /// The fresh number is written and its message made ready. To be called before any processor runs.
+    fn fresh_number(&self) -> Result<(), MachineError> {
+        if crate::base::fresh_number(&*self.bus.ram, &self.parts, crate::base::drawn)? {
+            self.bus.raise_gsi(layout::FRESH_GSI);
+        }
+        Ok(())
+    }
+
     fn restore_devices(&self, b: &[u8]) -> Result<(), MachineError> {
         let bad = || MachineError::Store("device state".into());
         let mut r = Reader::new(b);
@@ -796,32 +900,12 @@ impl WhpMachine {
 
     /// Stop every processor between two instructions; they wait until the machine ends.
     fn pause(&self) -> Result<(), MachineError> {
-        let poisoned = |_| MachineError::Host("poisoned".into());
-        for t in &self.vcpus {
-            t.ctl.state.lock().map_err(poisoned)?.pause = true;
-        }
-        for (i, t) in self.vcpus.iter().enumerate() {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                self.bus.part.cancel(i as u32);
-                let s = t.ctl.state.lock().map_err(poisoned)?;
-                let (s, _) = t
-                    .ctl
-                    .cv
-                    .wait_timeout(s, Duration::from_millis(1))
-                    .map_err(|_| MachineError::Host("poisoned".into()))?;
-                if s.paused {
-                    break;
-                }
-                if Instant::now() > deadline {
-                    return Err(MachineError::Host("a processor did not pause".into()));
-                }
-            }
-        }
-        Ok(())
+        let all: Vec<_> = self.vcpus.iter().map(|t| t.ctl.clone()).collect();
+        park(&self.bus, &all, Duration::from_secs(5), |s| s.pause = true)
     }
 
     fn halt_threads(&mut self) {
+        self.power = None;
         self.bus.stop.store(true, Ordering::SeqCst);
         self.bus.kick.notify();
         for (i, t) in self.vcpus.drain(..).enumerate() {
@@ -1123,6 +1207,7 @@ impl WhpMachine {
             vcpus: self.bus.vcpus,
             backend: BACKEND.to_vec(),
             machine,
+            made: Some(crate::base::made(&self.parts)),
             devices,
             disk_base: base,
             disk_tree: tree,
@@ -1356,6 +1441,9 @@ impl crate::machine::Engine for WhpMachine {
     }
     fn send_input(&self, input: Input) -> bool {
         WhpMachine::send_input(self, input)
+    }
+    fn disk_seen(&self) -> (u64, u64) {
+        self.disk_seen.look()
     }
     fn forwards(&self) -> Forwards {
         WhpMachine::forwards(self)

@@ -205,31 +205,46 @@ theorem{
 
 definition{
   name: breaksTodaysSleepKeepsItsForm,
-  parameters: [helper : Nat, block : Nat],
+  parameters: [listed : Nat, helper : Nat, block : Nat],
   result: Bool,
-  body: (differ ((Start::hvSleepForm helper block) =? 1) ((helper =? 1) && (block =? 4096)))
+  body: (differ ((Start::hvSleepForm listed helper block) =? 1) ((not (listed =? 1)) && ((helper =? 1) && (block =? 4096))))
 }
 
 theorem{
   name: todaysSleepKeepsItsForm,
-  parameters: [helper : Nat, block : Nat],
-  statement: ((breaksTodaysSleepKeepsItsForm helper block) = false),
-  proof: linear_arithmetic{definitions: [Start::formFirst, Start::formSecond, Start::hvSleepForm, breaksTodaysSleepKeepsItsForm, differ]},
+  parameters: [listed : Nat, helper : Nat, block : Nat],
+  statement: ((breaksTodaysSleepKeepsItsForm listed helper block) = false),
+  proof: linear_arithmetic{definitions: [Start::formFirst, Start::formSecond, Start::formThird, Start::hvSleepForm, breaksTodaysSleepKeepsItsForm, differ]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksAListedSleepHasTheThirdForm,
+  parameters: [listed : Nat, helper : Nat, block : Nat],
+  result: Bool,
+  body: (differ ((Start::hvSleepForm listed helper block) =? 3) (listed =? 1))
+}
+
+theorem{
+  name: aListedSleepHasTheThirdForm,
+  parameters: [listed : Nat, helper : Nat, block : Nat],
+  statement: ((breaksAListedSleepHasTheThirdForm listed helper block) = false),
+  proof: linear_arithmetic{definitions: [Start::formFirst, Start::formSecond, Start::formThird, Start::hvSleepForm, breaksAListedSleepHasTheThirdForm, differ]},
   axioms: [Classical.choice, Quot.sound, propext]
 }
 
 definition{
   name: breaksASleepWakesOnlyWithItsOwnHelper,
-  parameters: [helper : Nat, block : Nat, now : Nat],
+  parameters: [listed : Nat, helper : Nat, block : Nat, now : Nat],
   result: Bool,
-  body: ((helper <? 2) && (differ (Start::hvSleepHelper now (Start::hvSleepForm helper block) helper) (now =? helper)))
+  body: ((helper <? 2) && (differ (Start::hvSleepHelper now (Start::hvSleepForm listed helper block) helper) (now =? helper)))
 }
 
 theorem{
   name: aSleepWakesOnlyWithItsOwnHelper,
-  parameters: [helper : Nat, block : Nat, now : Nat],
-  statement: ((breaksASleepWakesOnlyWithItsOwnHelper helper block now) = false),
-  proof: linear_arithmetic{definitions: [Start::formFirst, Start::formSecond, Start::hvSleepForm, Start::hvSleepHelper, breaksASleepWakesOnlyWithItsOwnHelper, differ]},
+  parameters: [listed : Nat, helper : Nat, block : Nat, now : Nat],
+  statement: ((breaksASleepWakesOnlyWithItsOwnHelper listed helper block now) = false),
+  proof: linear_arithmetic{definitions: [Start::formFirst, Start::formSecond, Start::formThird, Start::hvSleepForm, Start::hvSleepHelper, breaksASleepWakesOnlyWithItsOwnHelper, differ]},
   axioms: [Classical.choice, Quot.sound, propext]
 }
 
@@ -237,14 +252,14 @@ definition{
   name: breaksAnUnknownSleepNeverWakes,
   parameters: [helper : Nat, sleptForm : Nat, sleptHelper : Nat],
   result: Bool,
-  body: (((sleptForm =? 0) || (2 <? sleptForm)) && (Start::hvSleepHelper helper sleptForm sleptHelper))
+  body: (((sleptForm =? 0) || (3 <? sleptForm)) && (Start::hvSleepHelper helper sleptForm sleptHelper))
 }
 
 theorem{
   name: anUnknownSleepNeverWakes,
   parameters: [helper : Nat, sleptForm : Nat, sleptHelper : Nat],
   statement: ((breaksAnUnknownSleepNeverWakes helper sleptForm sleptHelper) = false),
-  proof: linear_arithmetic{definitions: [Start::formFirst, Start::formSecond, Start::hvSleepHelper, breaksAnUnknownSleepNeverWakes]},
+  proof: linear_arithmetic{definitions: [Start::formFirst, Start::formSecond, Start::formThird, Start::hvSleepHelper, breaksAnUnknownSleepNeverWakes]},
   axioms: [Quot.sound, propext]
 }
 
@@ -281,7 +296,7 @@ theorem{
 theorem{
   name: sleepsByExample,
   parameters: [],
-  statement: ((cons (Start::hvSleepForm 1 4096) (cons (Start::hvSleepForm 1 512) (cons (Start::hvSleepForm 0 512) (cons (Start::hvWayIn 0 1 0) (cons (Start::hvWayIn 1 0 0) (cons (Start::hvWayIn 1 1 0) (cons (Start::hvWayIn 1 1 1) (nil Nat)))))))) = (cons 1 (cons 2 (cons 2 (cons 0 (cons 0 (cons 1 (cons 0 (nil Nat))))))))),
+  statement: ((cons (Start::hvSleepForm 0 1 4096) (cons (Start::hvSleepForm 0 1 512) (cons (Start::hvSleepForm 0 0 512) (cons (Start::hvWayIn 0 1 0) (cons (Start::hvWayIn 1 0 0) (cons (Start::hvWayIn 1 1 0) (cons (Start::hvWayIn 1 1 1) (nil Nat)))))))) = (cons 1 (cons 2 (cons 2 (cons 0 (cons 0 (cons 1 (cons 0 (nil Nat))))))))),
   proof: reflexivity{},
   axioms: []
 }

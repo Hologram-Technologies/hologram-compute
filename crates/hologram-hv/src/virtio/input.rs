@@ -7,13 +7,20 @@
 //! the configuration space, then waits for events on its first queue.
 //!
 //! An event is written into the guest's buffer in the host call that brought it, and the
-//! interrupt follows in the same call: nothing waits for a timer. If the guest has offered no
-//! buffer the event waits its turn, up to [`MAX_PENDING`]; past that, new events are dropped.
+//! interrupt follows in the same call: ordinary typing waits for no timer. Linux keeps 64 events
+//! for each reader of a device, or 256 when the device can move along nine axes or more, and
+//! throws them away when more arrive. So the keyboard names nine axes (`NEVER_MOVED`), and the
+//! model (`policy::keys`) lets at most 32 events go ahead of the reader; the rest follow in order
+//! as time passes. Time is not proof that Linux has read: a reader that stands still for more
+//! than about 220 ms while events wait can still lose some. If the guest has offered no buffer
+//! the event waits its turn too, up to [`MAX_PENDING`]; past that, new events are dropped.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use super::{Device, GuestMem, Queue, F_VERSION_1};
+use crate::policy;
 
 /// Events held while the guest offers no buffer.
 pub const MAX_PENDING: usize = 4096;
@@ -32,6 +39,9 @@ const REL_HWHEEL_HI_RES: u16 = 0x0c;
 const BTN_LEFT: u16 = 0x110;
 /// One past the last key the keyboard has (evdev codes 1..=247).
 const KEY_END: u16 = 248;
+/// Axes the keyboard names and never moves, so that Linux keeps 256 events for each reader. None
+/// is an axis or a wheel that would make it a mouse: RX, RY, RZ, dial, misc and four without use.
+const NEVER_MOVED: [u16; 9] = [3, 4, 5, 7, 9, 10, 13, 14, 15];
 /// One past the last pointer button (left, right, middle, side, extra).
 const BTN_END: u16 = BTN_LEFT + 5;
 
@@ -107,6 +117,38 @@ struct Shared {
     pending: VecDeque<[u8; 8]>,
     /// Wheel 120ths not yet a whole notch, sideways and up-down.
     wheel: (i32, i32),
+    /// Events given that the guest may not have read yet, and when the last report was allowed.
+    ahead: (u64, Option<Instant>),
+    /// The report at the front was allowed and is not given whole yet.
+    begun: bool,
+}
+
+impl Shared {
+    /// Whether the event at the front may go at `now`: a report is allowed as a whole.
+    fn may_go(&mut self, pointer: bool, now: Instant) -> bool {
+        if !self.begun {
+            let Some(last) = self.pending.iter().position(ends) else {
+                return false;
+            };
+            let since = self.ahead.1.unwrap_or(now);
+            let ms = now.saturating_duration_since(since).as_millis() as u64;
+            let Some(ahead) = policy::keys(pointer, self.ahead.0, ms, last as u64 + 1) else {
+                return false;
+            };
+            (self.ahead, self.begun) = ((ahead, Some(now)), true);
+        }
+        true
+    }
+
+    /// The event at the front was given.
+    fn gone(&mut self) {
+        self.begun = !self.pending.pop_front().is_some_and(|e| ends(&e));
+    }
+}
+
+/// Whether an event ends its report.
+fn ends(e: &[u8; 8]) -> bool {
+    e[0..2] == EV_SYN.to_le_bytes()
 }
 
 /// The host's side of one device.
@@ -216,6 +258,7 @@ impl InputDevice {
             (CFG_EV_BITS, s) => match (pointer, u16::from(s)) {
                 (false, EV_KEY) => bits(1..KEY_END),
                 (false, EV_REP) => bits(0..2),
+                (false, EV_REL) => bits(NEVER_MOVED.into_iter()),
                 (true, EV_KEY) => bits(BTN_LEFT..BTN_END),
                 (true, EV_REL) => {
                     bits([REL_HWHEEL, REL_WHEEL, REL_WHEEL_HI_RES, REL_HWHEEL_HI_RES].into_iter())
@@ -239,17 +282,20 @@ impl InputDevice {
             return false;
         };
         let mut used = false;
-        while let Some(e) = s.pending.front() {
+        while s.may_go(self.kind == Kind::Pointer, Instant::now()) {
+            let Some(e) = s.pending.front().copied() else {
+                break;
+            };
             let c = match queues[0].pop(mem) {
                 Ok(Some(c)) => c,
                 _ => break,
             };
-            let n = c.write_at(mem, 0, e).unwrap_or(0);
+            let n = c.write_at(mem, 0, &e).unwrap_or(0);
             let _ = queues[0].put(mem, c.head, n as u32);
             used = true;
             // A buffer too small for an event was the guest's mistake: the event is kept.
             if n == e.len() {
-                s.pending.pop_front();
+                s.gone();
             }
         }
         used
@@ -335,6 +381,8 @@ mod tests {
         assert_eq!(keys[30], 0xff, "up to 247");
         assert!(read(&mut d, CFG_EV_BITS, EV_ABS as u8).is_empty());
         assert!(read(&mut d, CFG_ABS_INFO, 0).is_empty());
+        let axes = read(&mut d, CFG_EV_BITS, EV_REL as u8);
+        assert_eq!(axes, [0xb8, 0xe6], "nine axes, no X, no Y, no wheel");
     }
 
     #[test]
@@ -389,6 +437,37 @@ mod tests {
                 (EV_SYN, 0, 0),
             ]
         );
+    }
+
+    /// A reader that keeps up with the pace the model takes from it, and no faster, never has
+    /// more waiting than it can hold, and gets every key in its order.
+    #[test]
+    fn many_keys_at_once_reach_a_slow_reader_whole() {
+        let h = InputHost::default();
+        for code in 1..=72 {
+            for down in [true, false] {
+                assert!(h.push(Input::Key { code, down }));
+            }
+        }
+        let mut s = h.0.lock().unwrap();
+        let (sent, start) = (s.pending.clone(), Instant::now());
+        let (mut got, mut unread, mut most, mut first) = (Vec::new(), 0u64, 0, 0);
+        for ms in 0..400 {
+            unread = u64::saturating_sub(unread, u64::from(ms > 0));
+            while s.may_go(false, start + std::time::Duration::from_millis(ms)) {
+                got.push(*s.pending.front().unwrap());
+                s.gone();
+                unread += 1;
+            }
+            most = most.max(unread);
+            if ms == 0 {
+                first = got.len();
+            }
+        }
+        assert_eq!(first, 32, "eight keys go at once");
+        assert!(most <= 32, "{most} unread");
+        assert_eq!(got, Vec::from(sent), "every event, in its order");
+        assert!(s.pending.is_empty() && !s.begun);
     }
 
     #[test]
