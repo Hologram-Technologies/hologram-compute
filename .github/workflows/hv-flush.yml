@@ -1,0 +1,105 @@
+# Guest flush: a save must complete, and synced files must survive a host SIGKILL.
+name: hv, guest flush
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/hologram-hv/**"
+      - ".github/workflows/hv-flush.yml"
+  workflow_dispatch: {}
+
+concurrency:
+  group: hv-flush-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guest:
+    name: synced files survive a host kill
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - name: Open /dev/kvm
+        run: |
+          set -eu
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build a small guest and run the flush test
+        run: bash .github/hv-guest.sh synced
+        env:
+          HV_KVM_FLUSH: "1"
+
+  unfixed:
+    name: guest flush on unfixed commits
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        commit:
+          - be8191fbcf90b55303e8ee15ac47aa657f65c0eb
+          - 3fcff6f9df6cba3933bd4bb08609324bd7cda7f1
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Keep the tests from this branch
+        run: |
+          cp crates/hologram-hv/tests/kvm_flush.rs "$RUNNER_TEMP/kvm_flush.rs"
+          cp crates/hologram-hv/tests/kvm_flush_pin.rs "$RUNNER_TEMP/kvm_flush_pin.rs"
+          cp .github/hv-guest.sh "$RUNNER_TEMP/hv-guest.sh"
+      - name: Check out the unfixed commit
+        run: git checkout --detach "${{ matrix.commit }}"
+      - name: Open /dev/kvm
+        run: |
+          set -eu
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Boot and try the guest flush that mount performs
+        run: |
+          set -eu
+          if [ "${{ matrix.commit }}" = "3fcff6f9df6cba3933bd4bb08609324bd7cda7f1" ]; then
+            cp "$RUNNER_TEMP/kvm_flush_pin.rs" crates/hologram-hv/tests/kvm_flush_pin.rs
+            bash "$RUNNER_TEMP/hv-guest.sh" pin
+          else
+            cp "$RUNNER_TEMP/kvm_flush.rs" crates/hologram-hv/tests/kvm_flush.rs
+            bash "$RUNNER_TEMP/hv-guest.sh" mount
+          fi
+          echo "unfixed_commit=${{ matrix.commit }}"
+        env:
+          HV_KVM_FLUSH: "1"
+
+  journal:
+    name: unsynced files with and without the journal
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Open /dev/kvm
+        run: |
+          set -eu
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Flush fix only
+        run: bash .github/hv-guest.sh wait
+        env:
+          HV_KVM_FLUSH: "1"
+          HV_KVM_WAIT: "1"
+      - name: Flush fix plus journal
+        run: |
+          set -eu
+          cp crates/hologram-hv/tests/kvm_flush.rs "$RUNNER_TEMP/kvm_flush.rs"
+          cp .github/hv-guest.sh "$RUNNER_TEMP/hv-guest.sh"
+          git checkout --detach origin/cursor/hv-disk-survives-app-kill-007b
+          cp "$RUNNER_TEMP/kvm_flush.rs" crates/hologram-hv/tests/kvm_flush.rs
+          bash "$RUNNER_TEMP/hv-guest.sh" wait
+        env:
+          HV_KVM_FLUSH: "1"
+          HV_KVM_WAIT: "1"
