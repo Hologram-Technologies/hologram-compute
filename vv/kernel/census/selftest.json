@@ -1,0 +1,120 @@
+{
+ "add": [
+  "pure",
+  "shape 1"
+ ],
+ "looks_up": [
+  "pure",
+  "shape 1c"
+ ],
+ "calls_pure": [
+  "closure",
+  "shape 1"
+ ],
+ "calls_closure": [
+  "closure",
+  "shape 1"
+ ],
+ "reads": [
+  "stopped",
+  "ptr-read",
+  "shape 1"
+ ],
+ "writes": [
+  "stopped",
+  "ptr-write",
+  "shape 1"
+ ],
+ "loops": [
+  "stopped",
+  "loop",
+  "shape -"
+ ],
+ "global_read": [
+  "stopped",
+  "global",
+  "shape -"
+ ],
+ "global_write": [
+  "stopped",
+  "global",
+  "shape -"
+ ],
+ "indirect": [
+  "stopped",
+  "indirect",
+  "shape -"
+ ],
+ "atomic": [
+  "stopped",
+  "atomic",
+  "shape -"
+ ],
+ "assembly": [
+  "stopped",
+  "asm",
+  "shape -"
+ ],
+ "stack": [
+  "stopped",
+  "stack",
+  "shape -"
+ ],
+ "calls_outside": [
+  "stopped",
+  "outside",
+  "shape -"
+ ],
+ "calls_stopped": [
+  "stopped",
+  "stopped-callee",
+  "shape 1"
+ ],
+ "field_sum": [
+  "stopped",
+  "ptr-read",
+  "shape 1"
+ ],
+ "swap_add": [
+  "stopped",
+  "ptr-read",
+  "ptr-write",
+  "shape 1"
+ ],
+ "store_then_load": [
+  "stopped",
+  "ptr-read",
+  "ptr-write",
+  "shape -"
+ ],
+ "over_buffer": [
+  "stopped",
+  "loop",
+  "ptr-read",
+  "shape 2"
+ ],
+ "deref_twice": [
+  "stopped",
+  "ptr-read",
+  "shape -"
+ ],
+ "reads_constant": [
+  "pure",
+  "shape 1c"
+ ],
+ "traps": [
+  "stopped",
+  "trap",
+  "shape -"
+ ],
+ "fixed_loop": [
+  "stopped",
+  "loop",
+  "shape -"
+ ],
+ "at_index": [
+  "stopped",
+  "ptr-read",
+  "shape -"
+ ]
+}

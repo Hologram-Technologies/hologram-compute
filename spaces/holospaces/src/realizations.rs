@@ -10,7 +10,7 @@
 //! `H(canonical_form)`). Identity is *what a thing is*, not *where* (Law L1);
 //! holospaces holds κ-labels, not objects (Law L3).
 //!
-//! κ-addressing is the [hologram](https://github.com/Hologram-Technologies/hologram)
+//! κ-addressing is the [hologram](https://github.com/Hologram-Technologies/hologram-compute)
 //! substrate's, consumed by reference (ADR-003, ADR-006): [`address`] /
 //! [`verify`] wrap `hologram_space`'s σ-axis functions. holospaces
 //! does not re-implement hashing or the canonical-form discipline.
@@ -256,7 +256,7 @@ fn read_str(bytes: &[u8], cur: &mut usize) -> Result<String, RealizationError> {
 pub enum Source {
     /// A `.holo` compute artifact, referenced by its content address. The
     /// `.holo` format and its executor are defined by
-    /// [hologram](https://github.com/Hologram-Technologies/hologram).
+    /// [hologram](https://github.com/Hologram-Technologies/hologram-compute).
     HoloFile {
         /// The κ-label of the `.holo` artifact.
         artifact: Kappa,

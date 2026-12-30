@@ -1,0 +1,15 @@
+name = "modelled_trial"
+version = "0.1.0"
+defaultTargets = ["tencalls"]
+
+[[lean_lib]]
+name = "LexLeanRuntime"
+globs = ["LexLeanRuntime.+"]
+
+[[lean_lib]]
+name = "KernelTrial"
+globs = ["KernelTrial.+"]
+
+[[lean_exe]]
+name = "tencalls"
+root = "TenDriver"

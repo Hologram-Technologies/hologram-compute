@@ -20,11 +20,45 @@
 //! RFC 9293 (TCP).
 
 use alloc::collections::BTreeMap;
+use alloc::collections::BTreeSet;
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
+use alloc::string::String;
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 use core::cell::RefCell;
+
+#[cfg(not(target_has_atomic = "64"))]
+use closed::{hv_stream_next, hv_stream_say_again, hv_stream_takes, hv_stream_window};
+#[cfg(target_has_atomic = "64")]
+use hologram_hv_policy::{hv_stream_next, hv_stream_say_again, hv_stream_takes, hv_stream_window};
+
+/// Where the model's printed rules cannot be built: nothing is taken from the guest and every
+/// connection is broken off at once.
+#[cfg(not(target_has_atomic = "64"))]
+mod closed {
+    pub mod hv_stream_window {
+        pub fn run(_: u64) -> u64 {
+            0
+        }
+    }
+    pub mod hv_stream_takes {
+        pub fn run(_: u64, _: u64) -> bool {
+            false
+        }
+    }
+    pub mod hv_stream_say_again {
+        pub fn run(_: u64, _: u64) -> bool {
+            false
+        }
+    }
+    pub mod hv_stream_next {
+        #[allow(clippy::too_many_arguments)]
+        pub fn run(_: u64, _: u64, _: u64, _: u64, _: u64, _: u64, _: u64, _: u64, _: u64) -> u64 {
+            4 // streamBreakOff
+        }
+    }
+}
 
 /// The IPv4 address the NAT leases the guest (slirp's default). The same address
 /// `qemu-system-riscv64 -netdev user` hands out, so the oracle and the emulator
@@ -43,6 +77,18 @@ pub const GW_MAC: [u8; 6] = [0x52, 0x55, 0x0a, 0x00, 0x02, 0x02];
 /// guest sources its frames from it.
 pub const GUEST_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
 
+/// The network the NAT's DNS draws stand-in addresses from: 198.18.0.0/15,
+/// set aside for benchmarking (RFC 2544), so never a real host's address.
+const NAME_NET: [u8; 2] = [198, 18];
+/// How many names the NAT's DNS will answer for (the size of [`NAME_NET`], less its ends).
+const MAX_NAMES: usize = (1 << 17) - 2;
+/// Where the names of a machine slept before names were kept start: the upper half of
+/// [`NAME_NET`]. That keeps an address it gave out from another name only if it never gave out
+/// more than the lower half, 65,535 names; nothing it kept says whether it did.
+const UPPER_HALF: usize = 1 << 16;
+/// The longest name a query's 253 characters make, in bytes of text.
+const MAX_NAME: usize = 2 * 253;
+
 const ET_IPV4: u16 = 0x0800;
 const ET_ARP: u16 = 0x0806;
 const IP_PROTO_UDP: u8 = 17;
@@ -57,7 +103,7 @@ const F_ACK: u8 = 0x10;
 
 /// The window the NAT advertises to the guest (no window scaling is negotiated,
 /// so this is a literal byte count ≤ 65535).
-const RECV_WINDOW: u16 = 0xFAF0;
+const GUEST_WINDOW: u16 = 0xFAF0;
 /// The maximum segment the NAT emits toward the guest.
 const MSS: usize = 1460;
 
@@ -68,23 +114,13 @@ const MSS: usize = 1460;
 /// idle reaper keeps long-dead entries from holding slots.
 const MAX_CONNS: usize = 256;
 
-/// The per-connection cap on buffered guest→host bytes ([`Conn::from_guest`]).
-/// When the buffer is at this cap the NAT stops accepting new guest payload (it
-/// does not advance `rcv_nxt`, so the guest retransmits) and shrinks the
-/// advertised window, applying real TCP backpressure instead of buffering without
-/// limit.
-const FROM_GUEST_CAP: usize = 256 * 1024;
-
 /// The per-connection cap on buffered host→guest bytes ([`Conn::to_guest`]).
 /// When at this cap the NAT stops draining the egress (host-side backpressure),
 /// so a fast server cannot make the NAT buffer grow without bound.
 const TO_GUEST_CAP: usize = 256 * 1024;
 
-/// Idle polls before a connection is reaped. The NAT is pumped each device poll;
-/// a connection with no activity for this many polls (a dead peer, a lost FIN, a
-/// `TIME-WAIT` that has lingered) is closed and its slot freed, bounding the
-/// table's residency over time.
-const IDLE_REAP_POLLS: u32 = 60_000;
+/// What one poll counts as, in milliseconds, for a NAT that is given no clock ([`Nat::clock`]).
+const POLL_MS: u64 = 4;
 
 /// The status of an egress connection — what the NAT polls to drive the
 /// guest-facing TCP state machine (open the connection, relay, tear down).
@@ -94,8 +130,11 @@ pub enum EgressStatus {
     Connecting,
     /// The host-side connection is up; bytes flow both ways.
     Open,
-    /// The host-side connection is closed (by the peer or on error).
+    /// The host side has sent all it will: a proper end. It may still take bytes.
     Closed,
+    /// The host-side connection broke off: nothing more goes either way, and what came may not
+    /// be all of it.
+    Broken,
 }
 
 /// A **pluggable egress transport** — the seam between the in-emulator TCP/IP NAT
@@ -109,13 +148,28 @@ pub trait Egress {
     /// uses for the lifetime of the connection. The connection may still be
     /// [`EgressStatus::Connecting`] when this returns.
     fn connect(&mut self, ip: [u8; 4], port: u16) -> u32;
+    /// Open a connection to `host:port`, a name the guest looked up through the
+    /// NAT's DNS: `ip` is the stand-in address the NAT answered with, which
+    /// names no real host. An egress that can reach a host by name does so;
+    /// the default opens `ip`.
+    fn connect_host(&mut self, ip: [u8; 4], host: &str, port: u16) -> u32 {
+        let _ = host;
+        self.connect(ip, port)
+    }
     /// The current status of connection `id`.
     fn status(&mut self, id: u32) -> EgressStatus;
     /// Drain whatever bytes have arrived from the host side (empty if none are
     /// available right now — the call never blocks).
     fn recv(&mut self, id: u32) -> Vec<u8>;
-    /// Send `data` toward the host side (buffered and flushed; never blocks).
-    fn send(&mut self, id: u32, data: &[u8]);
+    /// Offer `data` to the host side: how many bytes, from the first on, it took now. The rest
+    /// stays with the NAT and is offered again, so nothing is kept here. Taking none is not an
+    /// end; a dead connection is [`EgressStatus::Broken`].
+    fn send(&mut self, id: u32, data: &[u8]) -> usize;
+    /// The guest has sent all it will; what the host side still sends is read on. A transport
+    /// that cannot end one direction alone ends both.
+    fn finish(&mut self, id: u32) {
+        self.close(id);
+    }
     /// Close connection `id` and release its resources.
     fn close(&mut self, id: u32);
 }
@@ -135,8 +189,13 @@ pub trait Ingress {
     fn status(&mut self, id: u32) -> EgressStatus;
     /// Drain bytes that arrived from the outside client (empty if none).
     fn recv(&mut self, id: u32) -> Vec<u8>;
-    /// Send the guest server's reply back toward the outside client.
-    fn send(&mut self, id: u32, data: &[u8]);
+    /// Offer the guest server's reply to the outside client: how many bytes it took now, as
+    /// [`Egress::send`].
+    fn send(&mut self, id: u32, data: &[u8]) -> usize;
+    /// The guest has sent all it will, as [`Egress::finish`].
+    fn finish(&mut self, id: u32) {
+        self.close(id);
+    }
     /// Close connection `id`.
     fn close(&mut self, id: u32);
     /// Begin forwarding `guest_port` *after boot* — the live network
@@ -162,7 +221,9 @@ impl Ingress for NoIngress {
     fn recv(&mut self, _id: u32) -> Vec<u8> {
         Vec::new()
     }
-    fn send(&mut self, _id: u32, _data: &[u8]) {}
+    fn send(&mut self, _id: u32, _data: &[u8]) -> usize {
+        0
+    }
     fn close(&mut self, _id: u32) {}
 }
 
@@ -207,10 +268,14 @@ struct Conn {
     guest_fin: bool,
     /// Whether the NAT has sent its own FIN.
     fin_sent: bool,
-    /// Polls since the last activity on this connection (reset whenever bytes flow
-    /// or state advances). Reaped once it exceeds [`IDLE_REAP_POLLS`] so a dead
-    /// peer / lingering `TIME-WAIT` cannot hold a table slot forever.
-    idle: u32,
+    /// Whether the host side was told that the guest has sent all.
+    far_told: bool,
+    /// Whether the guest broke the connection off.
+    broke: bool,
+    /// The window the guest was last told.
+    said: u64,
+    /// When a byte last moved, on the NAT's clock.
+    moved: u64,
 }
 
 /// The userspace network — terminates the guest's link layer and bridges its TCP
@@ -227,6 +292,48 @@ pub struct Nat {
     guest_mac: [u8; 6],
     /// A monotonically increasing source of initial sequence numbers.
     iss_gen: u32,
+    /// The names the guest looked up, in the order it first asked: name `i` is
+    /// answered with the stand-in address `first + i + 1` in [`NAME_NET`].
+    names: Vec<String>,
+    /// How many addresses are passed over before the first name's: none, [`UPPER_HALF`] after a
+    /// sleep that kept no names, or all of them after one whose names cannot be read.
+    first: usize,
+    /// Milliseconds, and whether they come from the machine ([`Self::clock`]).
+    now: u64,
+    clocked: bool,
+}
+
+/// The host side of a connection, whichever way it was opened.
+enum Far<'a> {
+    Out(&'a mut dyn Egress),
+    In(&'a mut dyn Ingress),
+}
+
+macro_rules! far {
+    ($self:ident, $f:ident($($a:expr),*)) => {
+        match $self {
+            Far::Out(e) => e.$f($($a),*),
+            Far::In(e) => e.$f($($a),*),
+        }
+    };
+}
+
+impl Far<'_> {
+    fn status(&mut self, id: u32) -> EgressStatus {
+        far!(self, status(id))
+    }
+    fn recv(&mut self, id: u32) -> Vec<u8> {
+        far!(self, recv(id))
+    }
+    fn send(&mut self, id: u32, data: &[u8]) -> usize {
+        far!(self, send(id, data))
+    }
+    fn finish(&mut self, id: u32) {
+        far!(self, finish(id));
+    }
+    fn close(&mut self, id: u32) {
+        far!(self, close(id));
+    }
 }
 
 impl Default for Nat {
@@ -244,6 +351,73 @@ impl Nat {
             conns: Vec::new(),
             guest_mac: GUEST_MAC,
             iss_gen: 0x1000,
+            names: Vec::new(),
+            first: 0,
+            now: 0,
+            clocked: false,
+        }
+    }
+
+    /// The machine's clock, before each poll: milliseconds from any start. Without it every poll
+    /// counts as `POLL_MS`.
+    pub fn clock(&mut self, ms: u64) {
+        (self.now, self.clocked) = (ms, true);
+    }
+
+    /// For a machine that sleeps: the names given out, and the connections it had.
+    ///
+    /// How many addresses were passed over, how many are used up (so the next free one follows),
+    /// then each name after its length, all little-endian. Never empty, not even with no name
+    /// yet. With connections open, a length of none follows, then each one's ends and counters,
+    /// as they stand in its packets; never what it carried.
+    #[must_use]
+    pub fn save(&self) -> Vec<u8> {
+        let mut o = (self.first as u32).to_le_bytes().to_vec();
+        o.extend_from_slice(&((self.first + self.names.len()) as u32).to_le_bytes());
+        for n in &self.names {
+            o.extend_from_slice(&(n.len() as u16).to_le_bytes());
+            o.extend_from_slice(n.as_bytes());
+        }
+        if !self.conns.is_empty() {
+            o.extend_from_slice(&[0, 0]);
+        }
+        for c in &self.conns {
+            o.extend_from_slice(&c.g_ip);
+            o.extend_from_slice(&c.r_ip);
+            o.extend_from_slice(&c.g_port.to_be_bytes());
+            o.extend_from_slice(&c.r_port.to_be_bytes());
+            o.extend_from_slice(&c.snd_nxt.to_be_bytes());
+            o.extend_from_slice(&c.rcv_nxt.to_be_bytes());
+        }
+        o
+    }
+
+    /// The dual of [`Self::save`]. No connection outlives a sleep: the guest is told of each that
+    /// it broke off, so no program waits for one that is gone. The names are kept, so a stand-in
+    /// address stands for the same name after a wake and no address is ever given to a second
+    /// name. An empty `state` is a sleep from
+    /// before names were kept: its addresses stand for nothing, and new names start in the
+    /// upper half of the addresses. A list that fails its check does not say which addresses
+    /// were given out: all of them count as used, so every address and every new name is
+    /// refused until the guest starts afresh.
+    pub fn restore(&mut self, state: &[u8]) {
+        let (first, names, conns) = if state.is_empty() {
+            (UPPER_HALF, Vec::new(), &[][..])
+        } else {
+            read_saved(state).unwrap_or((MAX_NAMES, Vec::new(), &[]))
+        };
+        (self.first, self.names) = (first, names);
+        for c in conns {
+            let four = |at: usize| [c[at], c[at + 1], c[at + 2], c[at + 3]];
+            let number = |at: usize| u32::from_be_bytes(four(at));
+            let ports = number(8);
+            self.rx.push_back(broken_off(
+                (four(0), (ports >> 16) as u16),
+                (four(4), ports as u16),
+                number(12),
+                number(16),
+                self.guest_mac,
+            ));
         }
     }
 
@@ -287,30 +461,32 @@ impl Nat {
     /// host-side bytes, segment them toward the guest, and emit FINs as
     /// connections close.
     pub fn poll(&mut self, egress: &mut dyn Egress) {
-        let mut frames: Vec<Vec<u8>> = Vec::new();
+        if !self.clocked {
+            self.now += POLL_MS;
+        }
         let mut i = 0;
         while i < self.conns.len() {
             // Ingress (forwarded inbound) connections are serviced in
             // poll_ingress; here we drive only egress (guest-initiated) ones.
-            if self.conns[i].ingress_id.is_some() {
+            let c = &mut self.conns[i];
+            if c.ingress_id.is_some() {
                 i += 1;
                 continue;
             }
-            let status = egress.status(self.conns[i].eid);
-            // 1. Bring the connection up (or refuse it).
-            if !self.conns[i].synack_sent {
-                match status {
+            // Bring the connection up (or refuse it).
+            if !c.synack_sent {
+                match egress.status(c.eid) {
                     EgressStatus::Open => {
-                        let c = &mut self.conns[i];
                         c.synack_sent = true;
                         let opts = [2u8, 4, (MSS >> 8) as u8, MSS as u8]; // MSS option
-                        frames.push(tcp_to_guest(c, F_SYN | F_ACK, &opts, &[], self.guest_mac));
+                        let f = tcp_to_guest(c, F_SYN | F_ACK, &opts, &[], self.guest_mac);
+                        self.rx.push_back(f);
                         c.snd_nxt = c.iss.wrapping_add(1);
                     }
-                    EgressStatus::Closed => {
+                    EgressStatus::Closed | EgressStatus::Broken => {
                         // The host refused the connection — RST the guest.
-                        let c = &mut self.conns[i];
-                        frames.push(tcp_to_guest(c, F_RST | F_ACK, &[], &[], self.guest_mac));
+                        let f = tcp_to_guest(c, F_RST | F_ACK, &[], &[], self.guest_mac);
+                        self.rx.push_back(f);
                         egress.close(c.eid);
                         self.conns.remove(i);
                         continue;
@@ -318,52 +494,75 @@ impl Nat {
                     EgressStatus::Connecting => {}
                 }
             }
-            // 2. Relay both ways while the connection is established.
-            if self.conns[i].established {
-                // guest → host
-                let out: Vec<u8> = self.conns[i].from_guest.drain(..).collect();
-                if !out.is_empty() {
-                    egress.send(self.conns[i].eid, &out);
-                    self.conns[i].idle = 0;
-                }
-                // host → guest, with backpressure: stop pulling from the egress
-                // once the to-guest buffer is full, so a fast server cannot make
-                // the NAT buffer grow without bound (the bytes stay in the host
-                // transport until the guest has drained what we hold).
-                if self.conns[i].to_guest.len() < TO_GUEST_CAP {
-                    let data = egress.recv(self.conns[i].eid);
-                    if !data.is_empty() {
-                        self.conns[i].to_guest.extend(data);
-                        self.conns[i].idle = 0;
+            if self.relay(i, &mut Far::Out(&mut *egress)) {
+                self.conns.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// One round of one connection: what waits is offered to the host side, what came from it
+    /// goes to the guest, and the model (`hvStreamNext`) says what follows. Whether it is over.
+    fn relay(&mut self, i: usize, far: &mut Far) -> bool {
+        let (mac, now) = (self.guest_mac, self.now);
+        let c = &mut self.conns[i];
+        let mut done = !c.established;
+        if c.established && !c.broke {
+            if !c.from_guest.is_empty() {
+                let n = far.send(c.eid, c.from_guest.make_contiguous());
+                if n > 0 {
+                    c.from_guest.drain(..n);
+                    c.moved = now;
+                    if hv_stream_say_again::run(c.said, window(c)) {
+                        self.rx.push_back(tcp_to_guest(c, F_ACK, &[], &[], mac));
                     }
                 }
-                self.segment_to_guest(i, &mut frames);
-                // 3. Close: once the host side is closed and everything is drained
-                //    and acknowledged, FIN the guest.
-                let drained = self.conns[i].to_guest.is_empty()
-                    && self.conns[i].snd_una == self.conns[i].snd_nxt;
-                if status == EgressStatus::Closed && drained && !self.conns[i].fin_sent {
-                    let c = &mut self.conns[i];
-                    frames.push(tcp_to_guest(c, F_FIN | F_ACK, &[], &[], self.guest_mac));
-                    c.snd_nxt = c.snd_nxt.wrapping_add(1);
-                    c.fin_sent = true;
+            }
+            // Backpressure the other way: no more is read than the guest makes room for.
+            if c.to_guest.len() < TO_GUEST_CAP {
+                let data = far.recv(c.eid);
+                done = data.is_empty();
+                if !done {
+                    c.to_guest.extend(data);
+                    c.moved = now;
                 }
             }
-            // 4. Reap a fully-closed connection, or one idle past the threshold
-            //    (a dead peer / lingering TIME-WAIT) — bounding the table over time.
-            self.conns[i].idle = self.conns[i].idle.saturating_add(1);
-            let c = &self.conns[i];
-            let closed = c.guest_fin && c.fin_sent && c.snd_una == c.snd_nxt;
-            if closed || c.idle >= IDLE_REAP_POLLS {
-                egress.close(c.eid);
-                self.conns.remove(i);
-                continue;
+            segment_to_guest(c, mac, &mut self.rx);
+        }
+        let status = far.status(c.eid);
+        let left = c.to_guest.len() as u64 + u64::from(c.snd_nxt.wrapping_sub(c.snd_una));
+        match hv_stream_next::run(
+            u64::from(c.broke),
+            u64::from(status == EgressStatus::Broken),
+            u64::from(c.guest_fin),
+            u64::from(c.far_told),
+            c.from_guest.len() as u64,
+            u64::from(done && status == EgressStatus::Closed),
+            u64::from(c.fin_sent),
+            left,
+            now.saturating_sub(c.moved),
+        ) {
+            0 => return false,
+            1 => {
+                far.finish(c.eid);
+                c.far_told = true;
+                return false;
             }
-            i += 1;
+            2 => {
+                self.rx
+                    .push_back(tcp_to_guest(c, F_FIN | F_ACK, &[], &[], mac));
+                c.snd_nxt = c.snd_nxt.wrapping_add(1); // the FIN consumes one sequence
+                c.fin_sent = true;
+                return false;
+            }
+            3 => {}
+            _ => self
+                .rx
+                .push_back(tcp_to_guest(c, F_RST | F_ACK, &[], &[], mac)),
         }
-        for f in frames {
-            self.rx.push_back(f);
-        }
+        far.close(c.eid);
+        true
     }
 
     /// Service the **forwarded inbound** (port-forward) connections (`CC-21`) —
@@ -386,7 +585,7 @@ impl Nat {
                 snd_nxt: iss,
                 snd_una: iss,
                 iss,
-                guest_wnd: RECV_WINDOW as u32,
+                guest_wnd: GUEST_WINDOW as u32,
                 eid: iid,
                 ingress_id: Some(iid),
                 synack_sent: true, // the NAT's SYN is its handshake send
@@ -395,7 +594,10 @@ impl Nat {
                 from_guest: VecDeque::new(),
                 guest_fin: false,
                 fin_sent: false,
-                idle: 0,
+                far_told: false,
+                broke: false,
+                said: 0,
+                moved: self.now,
             };
             // Bounded connection table: refuse the inbound connection if the table
             // is full (close it rather than letting a flood balloon the table).
@@ -405,102 +607,20 @@ impl Nat {
             }
             // Send the SYN to the guest's listener (the NAT is the active opener).
             let opts = [2u8, 4, (MSS >> 8) as u8, MSS as u8];
-            let frame = tcp_to_guest(&c, F_SYN, &opts, &[], self.guest_mac);
+            let frame = tcp_to_guest(&mut c, F_SYN, &opts, &[], self.guest_mac);
             c.snd_nxt = c.iss.wrapping_add(1); // the SYN consumes one sequence
             self.conns.push(c);
             self.rx.push_back(frame);
         }
 
-        // 2. Relay each established ingress connection both ways.
-        let mut frames: Vec<Vec<u8>> = Vec::new();
+        // 2. Relay each both ways.
         let mut i = 0;
         while i < self.conns.len() {
-            let Some(iid) = self.conns[i].ingress_id else {
-                i += 1;
-                continue;
-            };
-            if self.conns[i].established {
-                // guest → host (the server's reply to the external client)
-                let out: Vec<u8> = self.conns[i].from_guest.drain(..).collect();
-                if !out.is_empty() {
-                    ingress.send(iid, &out);
-                    self.conns[i].idle = 0;
-                }
-                // host → guest (the external client's request), with the same
-                // to-guest backpressure as the egress path: stop pulling once the
-                // buffer is full so a flooding client cannot balloon the NAT.
-                if self.conns[i].to_guest.len() < TO_GUEST_CAP {
-                    let data = ingress.recv(iid);
-                    if !data.is_empty() {
-                        self.conns[i].to_guest.extend(data);
-                        self.conns[i].idle = 0;
-                    }
-                }
-                self.segment_to_guest(i, &mut frames);
-                let drained = self.conns[i].to_guest.is_empty()
-                    && self.conns[i].snd_una == self.conns[i].snd_nxt;
-                if ingress.status(iid) == EgressStatus::Closed && drained && !self.conns[i].fin_sent
-                {
-                    let c = &mut self.conns[i];
-                    frames.push(tcp_to_guest(c, F_FIN | F_ACK, &[], &[], self.guest_mac));
-                    c.snd_nxt = c.snd_nxt.wrapping_add(1);
-                    c.fin_sent = true;
-                }
-            }
-            // Once the guest has closed (its server finished the response and
-            // closed the socket) and we have relayed everything, close the
-            // outside client — promptly, without waiting for the guest to
-            // acknowledge our FIN (a one-shot server may already be gone). The
-            // response was drained to the ingress in the relay step above. Also
-            // reap a connection idle past the threshold (a dead client / lost FIN)
-            // — but only once the *ingress (host) side has closed*: while the host
-            // transport is still Open the connection is live by definition (the
-            // in-process bridge's workbench, or a forwarded-port client, is
-            // holding it open and may send at any time — e.g. a guest server
-            // `accept()`ing and blocking in `read()` is not a dead peer). Idle
-            // is measured in poll cycles, and the run loop pumps far faster than
-            // wall-clock, so without this an idle-but-open bridge connection
-            // (`CC-33`) would be reaped out from under the host before it writes.
-            self.conns[i].idle = self.conns[i].idle.saturating_add(1);
-            let host_open = ingress.status(iid) == EgressStatus::Open;
-            let c = &self.conns[i];
-            let closed = c.guest_fin && c.fin_sent && c.to_guest.is_empty();
-            if closed || (!host_open && c.idle >= IDLE_REAP_POLLS) {
-                ingress.close(iid);
+            if self.conns[i].ingress_id.is_some() && self.relay(i, &mut Far::In(&mut *ingress)) {
                 self.conns.remove(i);
-                continue;
+            } else {
+                i += 1;
             }
-            i += 1;
-        }
-        for f in frames {
-            self.rx.push_back(f);
-        }
-    }
-
-    /// Emit data segments for connection `i` while the guest's window and the
-    /// buffered host bytes allow.
-    fn segment_to_guest(&mut self, i: usize, frames: &mut Vec<Vec<u8>>) {
-        loop {
-            let c = &self.conns[i];
-            if c.to_guest.is_empty() {
-                break;
-            }
-            let in_flight = c.snd_nxt.wrapping_sub(c.snd_una);
-            let window = c.guest_wnd.saturating_sub(in_flight) as usize;
-            if window == 0 {
-                break;
-            }
-            let n = c.to_guest.len().min(MSS).min(window);
-            let payload: Vec<u8> = self.conns[i].to_guest.drain(..n).collect();
-            let c = &mut self.conns[i];
-            frames.push(tcp_to_guest(
-                c,
-                F_PSH | F_ACK,
-                &[],
-                &payload,
-                self.guest_mac,
-            ));
-            c.snd_nxt = c.snd_nxt.wrapping_add(n as u32);
         }
     }
 
@@ -560,11 +680,107 @@ impl Nat {
         }
         let dport = u16::from_be_bytes([u[2], u[3]]);
         let payload = &u[8..];
-        // The only UDP service the NAT provides is DHCP (the guest's bootp client
-        // targets server port 67).
+        // The NAT's UDP services: DHCP (the guest's bootp client targets server
+        // port 67) and DNS at [`DNS_IP`].
         if dport == 67 {
             self.handle_dhcp(payload);
+        } else if dport == 53 && _dst == DNS_IP {
+            let sport = u16::from_be_bytes([u[0], u[1]]);
+            self.handle_dns(_src, sport, payload);
         }
+    }
+
+    /// The stand-in address for `name`, giving it one if it has none yet.
+    fn address_of(&mut self, name: &str) -> Option<[u8; 4]> {
+        let i = match self.names.iter().position(|n| n == name) {
+            Some(i) => i,
+            None if self.first + self.names.len() < MAX_NAMES => {
+                self.names.push(String::from(name));
+                self.names.len() - 1
+            }
+            None => return None,
+        };
+        let n = (self.first + i + 1) as u32;
+        Some([
+            NAME_NET[0],
+            NAME_NET[1] + (n >> 16) as u8,
+            (n >> 8) as u8,
+            n as u8,
+        ])
+    }
+
+    /// The name a stand-in address stands for, if the NAT's DNS gave it out.
+    #[must_use]
+    pub fn name_of(&self, ip: [u8; 4]) -> Option<&str> {
+        if ip[0] != NAME_NET[0] || ip[1] & !1 != NAME_NET[1] {
+            return None;
+        }
+        let n = (usize::from(ip[1] - NAME_NET[1]) << 16)
+            | (usize::from(ip[2]) << 8)
+            | usize::from(ip[3]);
+        n.checked_sub(self.first + 1)
+            .and_then(|i| self.names.get(i))
+            .map(String::as_str)
+    }
+
+    /// The DNS server (RFC 1035): one question per query. A name's A record is
+    /// its stand-in address ([`NAME_NET`]), or refused when none is left: an address
+    /// is never given to a second name. Every other question has no answer.
+    /// The egress reaches the host by name ([`Egress::connect_host`]), so the
+    /// guest never needs the real address. A malformed query is ignored.
+    fn handle_dns(&mut self, src: [u8; 4], sport: u16, q: &[u8]) {
+        if q.len() < 12 || q[2] & 0x80 != 0 || u16::from_be_bytes([q[4], q[5]]) != 1 {
+            return;
+        }
+        let mut name = String::new();
+        let mut i = 12;
+        loop {
+            let Some(&len) = q.get(i) else { return };
+            let len = usize::from(len);
+            if len == 0 {
+                i += 1;
+                break;
+            }
+            if len > 63 || name.len() + len > 253 {
+                return; // a compression pointer or an oversized name: not a query's
+            }
+            let Some(label) = q.get(i + 1..i + 1 + len) else {
+                return;
+            };
+            if !name.is_empty() {
+                name.push('.');
+            }
+            for &b in label {
+                name.push(char::from(b.to_ascii_lowercase()));
+            }
+            i += 1 + len;
+        }
+        let Some(question) = q.get(12..i + 4) else {
+            return;
+        };
+        let qtype = u16::from_be_bytes([q[i], q[i + 1]]);
+        let qclass = u16::from_be_bytes([q[i + 2], q[i + 3]]);
+        let asked = qtype == 1 && qclass == 1 && !name.is_empty();
+        let address = if asked { self.address_of(&name) } else { None };
+        // REFUSED for a name there is no address left for, else NOERROR.
+        let code = if asked && address.is_none() { 5 } else { 0 };
+        let mut r = Vec::with_capacity(12 + question.len() + 16);
+        r.extend_from_slice(&q[0..2]); // id
+        r.push(0x80 | (q[2] & 0x01)); // QR, the query's RD
+        r.push(0x80 | code); // RA, the answer's code
+        r.extend_from_slice(&[0, 1]); // one question
+        r.extend_from_slice(&[0, u8::from(address.is_some())]); // its answer, if any
+        r.extend_from_slice(&[0, 0, 0, 0]);
+        r.extend_from_slice(question);
+        if let Some(ip) = address {
+            r.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]); // the question's name, A, IN
+            r.extend_from_slice(&60u32.to_be_bytes()); // TTL
+            r.extend_from_slice(&[0, 4]);
+            r.extend_from_slice(&ip);
+        }
+        let udp = build_udp(53, sport, &r);
+        let ip = build_ipv4(DNS_IP, src, IP_PROTO_UDP, &udp);
+        self.rx.push_back(eth(self.guest_mac, GW_MAC, ET_IPV4, &ip));
     }
 
     /// The DHCP server (RFC 2131): answer DISCOVER with OFFER and REQUEST with
@@ -670,7 +886,10 @@ impl Nat {
             if self.conns.len() >= MAX_CONNS {
                 return;
             }
-            let eid = egress.connect(dst, dport);
+            let eid = match self.name_of(dst) {
+                Some(host) => egress.connect_host(dst, host, dport),
+                None => egress.connect(dst, dport),
+            };
             let iss = self.next_iss();
             self.conns.push(Conn {
                 g_ip: src,
@@ -690,17 +909,28 @@ impl Nat {
                 from_guest: VecDeque::new(),
                 guest_fin: false,
                 fin_sent: false,
-                idle: 0,
+                far_told: false,
+                broke: false,
+                said: 0,
+                moved: self.now,
             });
             return; // the SYN-ACK is emitted by poll() once the egress is Open
         }
 
         let Some(idx) = idx else {
-            return; // a segment for an unknown connection — ignore
+            // A segment of a connection that is not there, as after a sleep: say so.
+            if flags & F_RST == 0 {
+                let marks = u32::from(flags & F_SYN != 0) + u32::from(flags & F_FIN != 0);
+                let next = seq.wrapping_add(payload.len() as u32 + marks);
+                let (guest, remote) = ((src, sport), (dst, dport));
+                self.rx
+                    .push_back(broken_off(guest, remote, ack, next, self.guest_mac));
+            }
+            return;
         };
 
         if flags & F_RST != 0 {
-            self.conns.remove(idx);
+            self.conns[idx].broke = true; // let go in the next round, on the host side too
             return;
         }
 
@@ -711,6 +941,7 @@ impl Nat {
             let c = &mut self.conns[idx];
             if seq_gt(ack, c.snd_una) {
                 c.snd_una = ack;
+                c.moved = self.now;
             }
             // The egress established-transition: the guest acknowledged our
             // SYN-ACK. Ingress connections become established in the SYN-ACK
@@ -743,57 +974,49 @@ impl Nat {
         // Accept in-order payload and buffer it for the host transport (drained
         // in poll/poll_ingress — handle_tcp stays transport-agnostic).
         if !payload.is_empty() && self.conns[idx].established {
-            // Backpressure: only accept the segment if the guest→host buffer has
-            // room. If it is full we drop the segment (do not advance rcv_nxt) so
-            // the guest retransmits once the host side has drained, and the
-            // shrunken advertised window (below) tells it to back off — bounding
-            // the buffer instead of letting it grow without limit.
-            let has_room = self.conns[idx].from_guest.len() < FROM_GUEST_CAP;
-            if seq == self.conns[idx].rcv_nxt && has_room {
-                let p = payload.to_vec();
-                self.conns[idx].from_guest.extend(p);
-                self.conns[idx].rcv_nxt =
-                    self.conns[idx].rcv_nxt.wrapping_add(payload.len() as u32);
-                self.conns[idx].idle = 0;
-            }
-            // ACK the current receive point (re-ACK on a retransmit), advertising
-            // the connection's *current* free window so the guest sees backpressure.
+            // Taken only while there is room: a refused segment comes again, and the window told
+            // with every answer says how much fits.
             let c = &mut self.conns[idx];
-            reply = Some(tcp_ack_windowed(c, self.guest_mac));
+            let waiting = c.from_guest.len() as u64;
+            if seq == c.rcv_nxt && hv_stream_takes::run(waiting, payload.len() as u64) {
+                c.from_guest.extend(payload);
+                c.rcv_nxt = c.rcv_nxt.wrapping_add(payload.len() as u32);
+                c.moved = self.now;
+            }
+            // ACK the current receive point (re-ACK on a retransmit).
+            reply = Some(tcp_to_guest(c, F_ACK, &[], &[], self.guest_mac));
         }
 
-        // The guest's FIN (half-close): acknowledge it, mark it, and start our own
-        // close so the host transport is released.
-        if flags & F_FIN != 0 && !self.conns[idx].guest_fin {
-            let fin_seq = seq.wrapping_add(payload.len() as u32);
-            if fin_seq == self.conns[idx].rcv_nxt {
-                self.conns[idx].rcv_nxt = self.conns[idx].rcv_nxt.wrapping_add(1);
-                self.conns[idx].guest_fin = true;
-                let c = &mut self.conns[idx];
-                if !c.fin_sent {
-                    // ACK the FIN, then send our FIN (consumes one sequence).
-                    let ackf = tcp_to_guest(c, F_FIN | F_ACK, &[], &[], self.guest_mac);
-                    c.snd_nxt = c.snd_nxt.wrapping_add(1);
-                    c.fin_sent = true;
-                    reply = Some(ackf);
-                } else {
-                    reply = Some(tcp_to_guest(c, F_ACK, &[], &[], self.guest_mac));
-                }
+        // The guest's FIN (half-close): acknowledge it and mark it. The host side is told once all
+        // before it is delivered, and may still answer.
+        if flags & F_FIN != 0 {
+            let c = &mut self.conns[idx];
+            if !c.guest_fin && seq.wrapping_add(payload.len() as u32) == c.rcv_nxt {
+                c.rcv_nxt = c.rcv_nxt.wrapping_add(1);
+                c.guest_fin = true;
+                c.moved = self.now;
             }
+            reply = Some(tcp_to_guest(c, F_ACK, &[], &[], self.guest_mac));
         }
 
         if let Some(f) = reply {
             self.rx.push_back(f);
         }
-        // The host-transport close (egress.close / ingress.close) and the final
-        // reap happen in poll/poll_ingress, where the transport is in scope.
+        // What follows on the host side happens in relay, where the transport is in scope.
     }
 }
 
 /// Build a TCP segment from the remote endpoint toward the guest, wrapped in IPv4
 /// and Ethernet (the NAT impersonates the remote peer, Law-L1-style: the guest
 /// believes it talks to the server directly).
-fn tcp_to_guest(c: &Conn, flags: u8, opts: &[u8], payload: &[u8], guest_mac: [u8; 6]) -> Vec<u8> {
+fn tcp_to_guest(
+    c: &mut Conn,
+    flags: u8,
+    opts: &[u8],
+    payload: &[u8],
+    guest_mac: [u8; 6],
+) -> Vec<u8> {
+    c.said = window(c);
     let tcp = build_tcp(
         c.r_ip,
         c.g_ip,
@@ -802,7 +1025,7 @@ fn tcp_to_guest(c: &Conn, flags: u8, opts: &[u8], payload: &[u8], guest_mac: [u8
         c.snd_nxt,
         c.rcv_nxt,
         flags,
-        RECV_WINDOW,
+        c.said as u16,
         opts,
         payload,
     );
@@ -810,27 +1033,48 @@ fn tcp_to_guest(c: &Conn, flags: u8, opts: &[u8], payload: &[u8], guest_mac: [u8
     eth(guest_mac, GW_MAC, ET_IPV4, &ip)
 }
 
-/// A bare `ACK` toward the guest that advertises the connection's **current free
-/// receive window** — the room left in [`Conn::from_guest`] before [`FROM_GUEST_CAP`]
-/// (clamped to the unscaled 16-bit window). As the host side falls behind and the
-/// buffer fills, the advertised window shrinks toward zero, so the guest applies
-/// real TCP backpressure instead of the NAT buffering without limit.
-fn tcp_ack_windowed(c: &Conn, guest_mac: [u8; 6]) -> Vec<u8> {
-    let free = FROM_GUEST_CAP.saturating_sub(c.from_guest.len());
-    let window = free.min(RECV_WINDOW as usize) as u16;
+/// The window to tell the guest: what the model (`hvStreamWindow`) offers with this much waiting.
+fn window(c: &Conn) -> u64 {
+    hv_stream_window::run(c.from_guest.len() as u64)
+}
+
+/// Host-side bytes for the guest, as many as its own window takes, in segments.
+fn segment_to_guest(c: &mut Conn, guest_mac: [u8; 6], rx: &mut VecDeque<Vec<u8>>) {
+    loop {
+        let in_flight = c.snd_nxt.wrapping_sub(c.snd_una);
+        let window = c.guest_wnd.saturating_sub(in_flight) as usize;
+        let n = c.to_guest.len().min(MSS).min(window);
+        if n == 0 {
+            break;
+        }
+        let payload: Vec<u8> = c.to_guest.drain(..n).collect();
+        rx.push_back(tcp_to_guest(c, F_PSH | F_ACK, &[], &payload, guest_mac));
+        c.snd_nxt = c.snd_nxt.wrapping_add(n as u32);
+    }
+}
+
+/// "Broken off", from the remote end to the guest's, for a connection the NAT does not hold.
+fn broken_off(
+    guest: ([u8; 4], u16),
+    remote: ([u8; 4], u16),
+    seq: u32,
+    ack: u32,
+    guest_mac: [u8; 6],
+) -> Vec<u8> {
+    let marks = F_RST | F_ACK;
     let tcp = build_tcp(
-        c.r_ip,
-        c.g_ip,
-        c.r_port,
-        c.g_port,
-        c.snd_nxt,
-        c.rcv_nxt,
-        F_ACK,
-        window,
+        remote.0,
+        guest.0,
+        remote.1,
+        guest.1,
+        seq,
+        ack,
+        marks,
+        0,
         &[],
         &[],
     );
-    let ip = build_ipv4(c.r_ip, c.g_ip, IP_PROTO_TCP, &tcp);
+    let ip = build_ipv4(remote.0, guest.0, IP_PROTO_TCP, &tcp);
     eth(guest_mac, GW_MAC, ET_IPV4, &ip)
 }
 
@@ -843,6 +1087,39 @@ fn eth(dst: [u8; 6], src: [u8; 6], ethertype: u16, payload: &[u8]) -> Vec<u8> {
     f.extend_from_slice(&ethertype.to_be_bytes());
     f.extend_from_slice(payload);
     f
+}
+
+/// A sleep's first number, its names, and the connections that were open.
+type Saved<'a> = (usize, Vec<String>, &'a [[u8; 20]]);
+
+/// What [`Nat::save`] wrote: how many addresses are passed over, the names, and the connections
+/// that were open. `None` when it is cut short, a number is not one `save` writes, the names are
+/// not as many as the addresses used, or a name is empty, too long, not text or there twice.
+fn read_saved(state: &[u8]) -> Option<Saved<'_>> {
+    let number = |at: usize| Some(u32::from_le_bytes(state.get(at..at + 4)?.try_into().ok()?));
+    let (first, used) = (number(0)? as usize, number(4)? as usize);
+    if ![0, UPPER_HALF, MAX_NAMES].contains(&first) || used > MAX_NAMES {
+        return None;
+    }
+    let mut rest = &state[8..];
+    let mut names = Vec::new();
+    let mut seen = BTreeSet::new();
+    while names.len() < used.checked_sub(first)? {
+        let len = usize::from(u16::from_le_bytes(rest.get(..2)?.try_into().ok()?));
+        let name = core::str::from_utf8(rest.get(2..2 + len)?).ok()?;
+        if !(1..=MAX_NAME).contains(&len) || !seen.insert(name) {
+            return None;
+        }
+        names.push(String::from(name));
+        rest = &rest[2 + len..];
+    }
+    // Then nothing, or a length of none and the connections.
+    let (conns, over) = match rest {
+        [] => (&[][..], &[][..]),
+        [0, 0, conns @ ..] => conns.as_chunks::<20>(),
+        _ => return None,
+    };
+    over.is_empty().then_some((first, names, conns))
 }
 
 /// The internet checksum (RFC 1071): the 16-bit one's-complement of the
@@ -960,18 +1237,85 @@ type Redirect = (([u8; 4], u16), (std::string::String, u16));
 /// without the guest software changing.
 #[cfg(feature = "std")]
 pub struct StdEgress {
-    conns: std::collections::BTreeMap<u32, StdConn>,
+    conns: std::collections::BTreeMap<u32, Socket>,
     redirect: Vec<Redirect>,
     next_id: u32,
+    /// The name the next `connect` reaches, when the NAT gave one (`connect_host`).
+    host: Option<String>,
 }
 
-/// One host-side socket the native egress is bridging: its stream (absent once a
-/// connect fails), an outbound buffer drained on `WouldBlock`, and a closed flag.
+/// One host-side socket, never blocking. It keeps no bytes: what the system does not take stays
+/// with the NAT.
 #[cfg(feature = "std")]
-struct StdConn {
-    stream: Option<std::net::TcpStream>,
-    out: Vec<u8>,
-    closed: bool,
+pub struct Socket {
+    stream: std::net::TcpStream,
+    status: EgressStatus,
+}
+
+#[cfg(feature = "std")]
+impl Socket {
+    /// `stream`, connected.
+    #[must_use]
+    pub fn new(stream: std::net::TcpStream) -> Self {
+        let _ = stream.set_nonblocking(true);
+        let status = EgressStatus::Open;
+        Self { stream, status }
+    }
+
+    /// Open; closed once the other side has sent all; broken once either direction failed.
+    #[must_use]
+    pub fn status(&self) -> EgressStatus {
+        self.status
+    }
+
+    /// What has arrived, if anything has.
+    pub fn recv(&mut self) -> Vec<u8> {
+        let mut buf = std::vec![0u8; 16384];
+        let n = if self.status == EgressStatus::Open {
+            match std::io::Read::read(&mut self.stream, &mut buf) {
+                Ok(0) => {
+                    self.status = EgressStatus::Closed;
+                    0
+                }
+                Ok(n) => n,
+                Err(e) => self.failed(&e),
+            }
+        } else {
+            0
+        };
+        buf.truncate(n);
+        buf
+    }
+
+    /// How many bytes of `data` the system took now.
+    pub fn send(&mut self, data: &[u8]) -> usize {
+        let mut at = 0;
+        while at < data.len() && self.status != EgressStatus::Broken {
+            match std::io::Write::write(&mut self.stream, &data[at..]) {
+                Ok(0) => break,
+                Ok(n) => at += n,
+                Err(e) => {
+                    self.failed(&e);
+                    break;
+                }
+            }
+        }
+        at
+    }
+
+    /// Nothing more will be sent.
+    pub fn finish(&mut self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Write);
+    }
+
+    /// Nothing now is no failure; everything else is the connection's end.
+    fn failed(&mut self, e: &std::io::Error) -> usize {
+        use std::io::ErrorKind::{Interrupted, WouldBlock};
+        if !matches!(e.kind(), WouldBlock | Interrupted) {
+            self.status = EgressStatus::Broken;
+        }
+        0
+    }
 }
 
 #[cfg(feature = "std")]
@@ -984,6 +1328,7 @@ impl StdEgress {
             conns: std::collections::BTreeMap::new(),
             redirect: Vec::new(),
             next_id: 1,
+            host: None,
         }
     }
 
@@ -1001,29 +1346,6 @@ impl StdEgress {
             .push(((guest_ip, guest_port), (host.into(), host_port)));
         self
     }
-
-    fn flush(c: &mut StdConn) {
-        use std::io::Write;
-        let Some(s) = c.stream.as_mut() else {
-            return;
-        };
-        while !c.out.is_empty() {
-            match s.write(&c.out) {
-                Ok(0) => {
-                    c.closed = true;
-                    break;
-                }
-                Ok(n) => {
-                    c.out.drain(..n);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(_) => {
-                    c.closed = true;
-                    break;
-                }
-            }
-        }
-    }
 }
 
 #[cfg(feature = "std")]
@@ -1035,6 +1357,11 @@ impl Default for StdEgress {
 
 #[cfg(feature = "std")]
 impl Egress for StdEgress {
+    fn connect_host(&mut self, ip: [u8; 4], host: &str, port: u16) -> u32 {
+        self.host = Some(String::from(host));
+        self.connect(ip, port)
+    }
+
     fn connect(&mut self, ip: [u8; 4], port: u16) -> u32 {
         use std::net::{TcpStream, ToSocketAddrs};
         use std::time::Duration;
@@ -1046,74 +1373,44 @@ impl Egress for StdEgress {
             .iter()
             .find(|((gip, gp), _)| *gip == ip && *gp == port)
             .map(|(_, (host, hp))| format!("{host}:{hp}"));
-        let addr_iter = match &target {
-            Some(hostport) => hostport.to_socket_addrs(),
-            None => format!("{}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], port).to_socket_addrs(),
+        let named = self.host.take();
+        let addr_iter = match (&target, &named) {
+            (Some(hostport), _) => hostport.to_socket_addrs(),
+            (None, Some(host)) => format!("{host}:{port}").to_socket_addrs(),
+            (None, None) => {
+                format!("{}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], port).to_socket_addrs()
+            }
         };
         let stream = addr_iter
             .ok()
             .and_then(|mut it| it.next())
             .and_then(|addr| TcpStream::connect_timeout(&addr, Duration::from_secs(5)).ok());
-        let conn = match stream {
-            Some(s) => {
-                let _ = s.set_nonblocking(true);
-                StdConn {
-                    stream: Some(s),
-                    out: Vec::new(),
-                    closed: false,
-                }
-            }
-            None => StdConn {
-                stream: None,
-                out: Vec::new(),
-                closed: true,
-            },
-        };
-        self.conns.insert(id, conn);
+        // Without an entry the connection was refused.
+        if let Some(s) = stream {
+            self.conns.insert(id, Socket::new(s));
+        }
         id
     }
 
     fn status(&mut self, id: u32) -> EgressStatus {
-        match self.conns.get(&id) {
-            Some(c) if c.closed => EgressStatus::Closed,
-            Some(_) => EgressStatus::Open,
-            None => EgressStatus::Closed,
-        }
+        let c = self.conns.get(&id);
+        c.map_or(EgressStatus::Closed, Socket::status)
     }
 
     fn recv(&mut self, id: u32) -> Vec<u8> {
-        use std::io::Read;
-        let Some(c) = self.conns.get_mut(&id) else {
-            return Vec::new();
-        };
-        Self::flush(c);
-        if c.closed {
-            return Vec::new();
-        }
-        let Some(s) = c.stream.as_mut() else {
-            return Vec::new();
-        };
-        let mut buf = [0u8; 8192];
-        match s.read(&mut buf) {
-            Ok(0) => {
-                c.closed = true;
-                Vec::new()
-            }
-            Ok(n) => buf[..n].to_vec(),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Vec::new(),
-            Err(_) => {
-                c.closed = true;
-                Vec::new()
-            }
-        }
+        self.conns
+            .get_mut(&id)
+            .map(Socket::recv)
+            .unwrap_or_default()
     }
 
-    fn send(&mut self, id: u32, data: &[u8]) {
+    fn send(&mut self, id: u32, data: &[u8]) -> usize {
+        self.conns.get_mut(&id).map_or(0, |c| c.send(data))
+    }
+
+    fn finish(&mut self, id: u32) {
         if let Some(c) = self.conns.get_mut(&id) {
-            if !c.closed {
-                c.out.extend_from_slice(data);
-                Self::flush(c);
-            }
+            c.finish();
         }
     }
 
@@ -1131,7 +1428,7 @@ impl Egress for StdEgress {
 pub struct StdIngress {
     /// `(listener, guest_port)` — each host listener forwards to a guest port.
     listeners: Vec<(std::net::TcpListener, u16)>,
-    conns: std::collections::BTreeMap<u32, StdConn>,
+    conns: std::collections::BTreeMap<u32, Socket>,
     next_id: u32,
 }
 
@@ -1158,6 +1455,25 @@ impl StdIngress {
         self.listeners.push((listener, guest_port));
         Ok(chosen)
     }
+
+    /// Stop forwarding host port `host_port`: its listener closes, so nothing new is accepted.
+    /// Connections already open run on until either side closes them. Returns whether the port
+    /// was forwarded.
+    pub fn unforward(&mut self, host_port: u16) -> bool {
+        let before = self.listeners.len();
+        self.listeners
+            .retain(|(l, _)| l.local_addr().map_or(true, |a| a.port() != host_port));
+        self.listeners.len() != before
+    }
+
+    /// The forwards: `(host port, guest port)`.
+    #[must_use]
+    pub fn forwards(&self) -> Vec<(u16, u16)> {
+        self.listeners
+            .iter()
+            .filter_map(|(l, g)| l.local_addr().ok().map(|a| (a.port(), *g)))
+            .collect()
+    }
 }
 
 #[cfg(feature = "std")]
@@ -1172,17 +1488,9 @@ impl Ingress for StdIngress {
     fn poll_accept(&mut self) -> Option<(u32, u16)> {
         for (listener, guest_port) in &self.listeners {
             if let Ok((stream, _)) = listener.accept() {
-                let _ = stream.set_nonblocking(true);
                 let id = self.next_id;
                 self.next_id += 1;
-                self.conns.insert(
-                    id,
-                    StdConn {
-                        stream: Some(stream),
-                        out: Vec::new(),
-                        closed: false,
-                    },
-                );
+                self.conns.insert(id, Socket::new(stream));
                 return Some((id, *guest_port));
             }
         }
@@ -1190,46 +1498,24 @@ impl Ingress for StdIngress {
     }
 
     fn status(&mut self, id: u32) -> EgressStatus {
-        match self.conns.get(&id) {
-            Some(c) if c.closed => EgressStatus::Closed,
-            Some(_) => EgressStatus::Open,
-            None => EgressStatus::Closed,
-        }
+        let c = self.conns.get(&id);
+        c.map_or(EgressStatus::Closed, Socket::status)
     }
 
     fn recv(&mut self, id: u32) -> Vec<u8> {
-        use std::io::Read;
-        let Some(c) = self.conns.get_mut(&id) else {
-            return Vec::new();
-        };
-        StdEgress::flush(c);
-        if c.closed {
-            return Vec::new();
-        }
-        let Some(s) = c.stream.as_mut() else {
-            return Vec::new();
-        };
-        let mut buf = [0u8; 8192];
-        match s.read(&mut buf) {
-            Ok(0) => {
-                c.closed = true;
-                Vec::new()
-            }
-            Ok(n) => buf[..n].to_vec(),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Vec::new(),
-            Err(_) => {
-                c.closed = true;
-                Vec::new()
-            }
-        }
+        self.conns
+            .get_mut(&id)
+            .map(Socket::recv)
+            .unwrap_or_default()
     }
 
-    fn send(&mut self, id: u32, data: &[u8]) {
+    fn send(&mut self, id: u32, data: &[u8]) -> usize {
+        self.conns.get_mut(&id).map_or(0, |c| c.send(data))
+    }
+
+    fn finish(&mut self, id: u32) {
         if let Some(c) = self.conns.get_mut(&id) {
-            if !c.closed {
-                c.out.extend_from_slice(data);
-                StdEgress::flush(c);
-            }
+            c.finish();
         }
     }
 
@@ -1264,7 +1550,9 @@ impl Egress for NoEgress {
     fn recv(&mut self, _id: u32) -> Vec<u8> {
         Vec::new()
     }
-    fn send(&mut self, _id: u32, _data: &[u8]) {}
+    fn send(&mut self, _id: u32, _data: &[u8]) -> usize {
+        0
+    }
     fn close(&mut self, _id: u32) {}
 }
 
@@ -1279,6 +1567,10 @@ impl Egress for NoEgress {
 const EGRESS_OP_OPEN: u8 = 0x01;
 const EGRESS_OP_DATA: u8 = 0x02;
 const EGRESS_OP_CLOSE: u8 = 0x03;
+/// `OPEN_HOST`: open a connection to a host by name — `id` (u32), `port` (u16),
+/// then the name's bytes. Sent for a name the guest looked up through the NAT's
+/// DNS, whose stand-in address no router could reach.
+const EGRESS_OP_OPEN_HOST: u8 = 0x04;
 const EGRESS_OP_OPENED: u8 = 0x11;
 const EGRESS_OP_RDATA: u8 = 0x12;
 const EGRESS_OP_CLOSED: u8 = 0x13;
@@ -1381,6 +1673,26 @@ impl ChannelEgress {
 }
 
 impl Egress for ChannelEgress {
+    fn connect_host(&mut self, _ip: [u8; 4], host: &str, port: u16) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut s = self.shared.borrow_mut();
+        s.conns.insert(
+            id,
+            ChannelConn {
+                status: EgressStatus::Connecting,
+                inbound: VecDeque::new(),
+            },
+        );
+        let mut frame = Vec::with_capacity(7 + host.len());
+        frame.push(EGRESS_OP_OPEN_HOST);
+        frame.extend_from_slice(&id.to_be_bytes());
+        frame.extend_from_slice(&port.to_be_bytes());
+        frame.extend_from_slice(host.as_bytes());
+        s.outbound.push_back(frame);
+        id
+    }
+
     fn connect(&mut self, ip: [u8; 4], port: u16) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
@@ -1417,25 +1729,26 @@ impl Egress for ChannelEgress {
         }
     }
 
-    fn send(&mut self, id: u32, data: &[u8]) {
+    fn send(&mut self, id: u32, data: &[u8]) -> usize {
         let mut s = self.shared.borrow_mut();
         if matches!(
             s.conns.get(&id).map(|c| c.status),
             Some(EgressStatus::Closed)
         ) {
-            return;
+            return 0;
         }
         let mut frame = Vec::with_capacity(5 + data.len());
         frame.push(EGRESS_OP_DATA);
         frame.extend_from_slice(&id.to_be_bytes());
         frame.extend_from_slice(data);
         s.outbound.push_back(frame);
+        data.len()
     }
 
     fn close(&mut self, id: u32) {
         let mut s = self.shared.borrow_mut();
-        if let Some(c) = s.conns.get_mut(&id) {
-            c.status = EgressStatus::Closed;
+        if s.conns.remove(&id).is_none() {
+            return; // said once
         }
         let mut frame = Vec::with_capacity(5);
         frame.push(EGRESS_OP_CLOSE);
@@ -1570,7 +1883,7 @@ impl Ingress for LoopbackIngress {
     }
     fn status(&mut self, id: u32) -> EgressStatus {
         match self.inner.borrow().conns.get(&id) {
-            Some(c) if c.host_closed => EgressStatus::Closed,
+            Some(c) if c.host_closed || c.guest_closed => EgressStatus::Closed,
             Some(_) => EgressStatus::Open,
             None => EgressStatus::Closed,
         }
@@ -1582,11 +1895,12 @@ impl Ingress for LoopbackIngress {
             None => Vec::new(),
         }
     }
-    fn send(&mut self, id: u32, data: &[u8]) {
+    fn send(&mut self, id: u32, data: &[u8]) -> usize {
         // Guest → host: the guest server's reply, drained by the host via `recv`.
         if let Some(c) = self.inner.borrow_mut().conns.get_mut(&id) {
             c.from_guest.extend(data.iter().copied());
         }
+        data.len()
     }
     fn close(&mut self, id: u32) {
         if let Some(c) = self.inner.borrow_mut().conns.get_mut(&id) {
@@ -1683,8 +1997,9 @@ mod tests {
                 Vec::new()
             }
         }
-        fn send(&mut self, _id: u32, data: &[u8]) {
+        fn send(&mut self, _id: u32, data: &[u8]) -> usize {
             self.sent.extend_from_slice(data);
+            data.len()
         }
         fn close(&mut self, _id: u32) {
             self.opened = false;
@@ -1748,6 +2063,138 @@ mod tests {
         // Dig out the BOOTP yiaddr (offered address) — Eth(14) + IP(20) + UDP(8) + 16.
         let yiaddr = &reply[14 + 20 + 8 + 16..14 + 20 + 8 + 20];
         assert_eq!(yiaddr, &GUEST_IP, "the guest is offered 10.0.2.15");
+    }
+
+    /// A DNS query from the guest for `name`, type `qtype`, as its resolver sends it.
+    fn dns_query(id: u16, name: &str, qtype: u16) -> Vec<u8> {
+        let mut q = Vec::new();
+        q.extend_from_slice(&id.to_be_bytes());
+        q.extend_from_slice(&[0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]); // RD, one question
+        for label in name.split('.') {
+            q.push(label.len() as u8);
+            q.extend_from_slice(label.as_bytes());
+        }
+        q.push(0);
+        q.extend_from_slice(&qtype.to_be_bytes());
+        q.extend_from_slice(&[0, 1]); // IN
+        let udp = build_udp(40001, 53, &q);
+        let ip = build_ipv4(GUEST_IP, DNS_IP, IP_PROTO_UDP, &udp);
+        eth(GW_MAC, GUEST_MAC, ET_IPV4, &ip)
+    }
+
+    /// The DNS answer in a reply frame: (id, answer count, the A record's address if any).
+    fn dns_answer(frame: &[u8]) -> (u16, u16, Option<[u8; 4]>) {
+        let ip = &frame[14..];
+        assert_eq!(&ip[12..16], &DNS_IP, "from the NAT's DNS");
+        let d = &ip[20 + 8..];
+        let answers = u16::from_be_bytes([d[6], d[7]]);
+        let rdata = (answers == 1).then(|| d[d.len() - 4..].try_into().unwrap());
+        (u16::from_be_bytes([d[0], d[1]]), answers, rdata)
+    }
+
+    /// A name the guest looks up is answered with a stand-in address of its own;
+    /// a connection to that address reaches the egress by the name, not the address.
+    #[test]
+    fn a_name_is_answered_and_a_connection_to_it_reaches_the_egress_by_name() {
+        struct Named(Option<(String, u16)>);
+        impl Egress for Named {
+            fn connect(&mut self, _ip: [u8; 4], _port: u16) -> u32 {
+                1
+            }
+            fn connect_host(&mut self, _ip: [u8; 4], host: &str, port: u16) -> u32 {
+                self.0 = Some((String::from(host), port));
+                1
+            }
+            fn status(&mut self, _id: u32) -> EgressStatus {
+                EgressStatus::Connecting
+            }
+            fn recv(&mut self, _id: u32) -> Vec<u8> {
+                Vec::new()
+            }
+            fn send(&mut self, _id: u32, data: &[u8]) -> usize {
+                data.len()
+            }
+            fn close(&mut self, _id: u32) {}
+        }
+        let mut nat = Nat::new();
+        let mut eg = Named(None);
+        nat.on_guest_frame(&dns_query(7, "dl-cdn.AlpineLinux.org", 1), &mut eg);
+        let (id, answers, cdn) = dns_answer(&nat.take_rx().expect("an answer"));
+        assert_eq!((id, answers), (7, 1));
+        let cdn = cdn.unwrap();
+        assert_eq!(cdn, [198, 18, 0, 1]);
+        // The same name, asked again (in any case), is the same address; another name is another.
+        nat.on_guest_frame(&dns_query(8, "dl-cdn.alpinelinux.org", 1), &mut eg);
+        assert_eq!(dns_answer(&nat.take_rx().unwrap()).2, Some(cdn));
+        nat.on_guest_frame(&dns_query(9, "example.org", 1), &mut eg);
+        assert_eq!(dns_answer(&nat.take_rx().unwrap()).2, Some([198, 18, 0, 2]));
+        // AAAA has no answer (the guest then uses the A record).
+        nat.on_guest_frame(&dns_query(10, "example.org", 28), &mut eg);
+        assert_eq!(dns_answer(&nat.take_rx().unwrap()).1, 0);
+
+        assert_eq!(nat.name_of(cdn), Some("dl-cdn.alpinelinux.org"));
+        assert_eq!(nat.name_of([198, 18, 0, 9]), None);
+        assert_eq!(nat.name_of([10, 0, 2, 9]), None);
+        nat.on_guest_frame(&guest_tcp(40000, cdn, 80, 1000, 0, F_SYN, b""), &mut eg);
+        assert_eq!(eg.0, Some((String::from("dl-cdn.alpinelinux.org"), 80)));
+    }
+
+    /// A connection whose host is slow to answer stays open however many polls
+    /// pass: the wait is not a dead peer.
+    #[test]
+    fn an_open_connection_waiting_on_its_host_is_not_reaped() {
+        let (mut egress, channel) = ChannelEgress::new();
+        let mut nat = Nat::new();
+        nat.on_guest_frame(
+            &guest_tcp(40000, [10, 0, 2, 9], 80, 1000, 0, F_SYN, b""),
+            &mut egress,
+        );
+        let id = u32::from_be_bytes(channel.drain_outbound()[0][1..5].try_into().unwrap());
+        let mut opened = vec![EGRESS_OP_OPENED];
+        opened.extend_from_slice(&id.to_be_bytes());
+        channel.feed_inbound(&opened);
+        nat.poll(&mut egress);
+        let synack = nat.take_rx().expect("a SYN-ACK");
+        let iss = u32::from_be_bytes(synack[14 + 20 + 4..14 + 20 + 8].try_into().unwrap());
+        nat.on_guest_frame(
+            &guest_tcp(40000, [10, 0, 2, 9], 80, 1001, iss + 1, F_ACK, b""),
+            &mut egress,
+        );
+        nat.on_guest_frame(
+            &guest_tcp(
+                40000,
+                [10, 0, 2, 9],
+                80,
+                1001,
+                iss + 1,
+                F_ACK | F_PSH,
+                b"GET / HTTP/1.1\r\n\r\n",
+            ),
+            &mut egress,
+        );
+        for _ in 0..60_000 + 10 {
+            nat.poll(&mut egress);
+        }
+        assert!(
+            !channel
+                .drain_outbound()
+                .iter()
+                .any(|f| f[0] == EGRESS_OP_CLOSE),
+            "the connection was not closed while its host had not answered"
+        );
+        assert_eq!(nat.conns.len(), 1);
+    }
+
+    /// The router learns a looked-up name: `OPEN_HOST` carries the port and the name.
+    #[test]
+    fn channel_egress_opens_a_named_host_with_open_host() {
+        let (mut egress, channel) = ChannelEgress::new();
+        let id = egress.connect_host([198, 18, 0, 1], "dl-cdn.alpinelinux.org", 80);
+        let out = channel.drain_outbound();
+        assert_eq!(out[0][0], EGRESS_OP_OPEN_HOST);
+        assert_eq!(u32::from_be_bytes(out[0][1..5].try_into().unwrap()), id);
+        assert_eq!(u16::from_be_bytes([out[0][5], out[0][6]]), 80);
+        assert_eq!(&out[0][7..], b"dl-cdn.alpinelinux.org");
     }
 
     #[test]
@@ -1921,7 +2368,9 @@ mod tests {
         fn recv(&mut self, _id: u32) -> Vec<u8> {
             Vec::new()
         }
-        fn send(&mut self, _id: u32, _data: &[u8]) {}
+        fn send(&mut self, _id: u32, data: &[u8]) -> usize {
+            data.len()
+        }
         fn close(&mut self, _id: u32) {}
     }
 
@@ -1995,7 +2444,7 @@ mod tests {
         // the *next* accepted payload advertises a (near-)zero window.
         nat.conns[0]
             .from_guest
-            .extend(core::iter::repeat_n(0u8, FROM_GUEST_CAP));
+            .extend(core::iter::repeat_n(0u8, 262_144));
         // A payload segment now elicits a window-bearing ACK with window 0.
         nat.on_guest_frame(
             &guest_tcp(

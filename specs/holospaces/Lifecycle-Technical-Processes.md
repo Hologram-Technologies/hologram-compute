@@ -30,7 +30,7 @@ Implementation realizes the documentation: each building block (Chapter 5) is bu
 
 ## Integration
 
-Integration composes the [hologram](https://github.com/Hologram-Technologies/hologram) substrate pillars (storage, network, runtime) with the `.holo` execution backend into per-environment peers (Chapters 5, 7).
+Integration composes the [hologram](https://github.com/Hologram-Technologies/hologram-compute) substrate pillars (storage, network, runtime) with the `.holo` execution backend into per-environment peers (Chapters 5, 7).
 
 ## Verification
 

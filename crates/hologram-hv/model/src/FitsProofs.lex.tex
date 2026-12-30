@@ -1,0 +1,146 @@
+\begin{lexlean}{FitsProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\importmodule{Fits}
+\title{Native machine policy proofs}
+\begin{semanticmodule}
+definition{
+  name: differ,
+  parameters: [one : Bool, other : Bool],
+  result: Bool,
+  body: ((one && (not other)) || ((not one) && other))
+}
+
+definition{
+  name: breaksFitsExactly,
+  parameters: [folder : Nat, hadMark : Nat, otherBase : Nat, inSleep : Nat, inList : Nat, different : Nat],
+  result: Bool,
+  body: (differ ((Fits::hvDiskFits folder hadMark otherBase inSleep inList different) =? 0) ((not (otherBase =? 1)) && (((folder =? 0) && ((inSleep =? inList) && (different =? 0))) || ((folder =? 1) && (hadMark =? 0)))))
+}
+
+theorem{
+  name: fitsExactly,
+  parameters: [folder : Nat, hadMark : Nat, otherBase : Nat, inSleep : Nat, inList : Nat, different : Nat],
+  statement: ((breaksFitsExactly folder hadMark otherBase inSleep inList different) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Fits::diskChanged,
+      Fits::diskFits,
+      Fits::diskMarkBad,
+      Fits::diskNotKnown,
+      Fits::hvDiskFits,
+      breaksFitsExactly,
+      differ
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksMarkGoneNeverWakes,
+  parameters: [folder : Nat, hadMark : Nat, otherBase : Nat, inSleep : Nat, inList : Nat, different : Nat],
+  result: Bool,
+  body: (((folder =? 1) && (0 <? hadMark)) && ((Fits::hvDiskFits folder hadMark otherBase inSleep inList different) =? 0))
+}
+
+theorem{
+  name: markGoneNeverWakes,
+  parameters: [folder : Nat, hadMark : Nat, otherBase : Nat, inSleep : Nat, inList : Nat, different : Nat],
+  statement: ((breaksMarkGoneNeverWakes folder hadMark otherBase inSleep inList different) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Fits::diskChanged,
+      Fits::diskFits,
+      Fits::diskMarkBad,
+      Fits::diskNotKnown,
+      Fits::hvDiskFits,
+      breaksMarkGoneNeverWakes
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksBadMarkExactly,
+  parameters: [folder : Nat, hadMark : Nat, otherBase : Nat, inSleep : Nat, inList : Nat, different : Nat],
+  result: Bool,
+  body: (differ ((Fits::hvDiskFits folder hadMark otherBase inSleep inList different) =? 3) ((folder =? 3) || ((folder =? 1) && (0 <? hadMark))))
+}
+
+theorem{
+  name: badMarkExactly,
+  parameters: [folder : Nat, hadMark : Nat, otherBase : Nat, inSleep : Nat, inList : Nat, different : Nat],
+  statement: ((breaksBadMarkExactly folder hadMark otherBase inSleep inList different) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Fits::diskChanged,
+      Fits::diskFits,
+      Fits::diskMarkBad,
+      Fits::diskNotKnown,
+      Fits::hvDiskFits,
+      breaksBadMarkExactly,
+      differ
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksChangedExactly,
+  parameters: [folder : Nat, hadMark : Nat, otherBase : Nat, inSleep : Nat, inList : Nat, different : Nat],
+  result: Bool,
+  body: (differ ((Fits::hvDiskFits folder hadMark otherBase inSleep inList different) =? 4) ((folder =? 0) && ((not (otherBase =? 1)) && ((not (inSleep =? inList)) || (0 <? different)))))
+}
+
+theorem{
+  name: changedExactly,
+  parameters: [folder : Nat, hadMark : Nat, otherBase : Nat, inSleep : Nat, inList : Nat, different : Nat],
+  statement: ((breaksChangedExactly folder hadMark otherBase inSleep inList different) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Fits::diskChanged,
+      Fits::diskFits,
+      Fits::diskMarkBad,
+      Fits::diskNotKnown,
+      Fits::hvDiskFits,
+      breaksChangedExactly,
+      differ
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksWordIsKnown,
+  parameters: [folder : Nat, hadMark : Nat, otherBase : Nat, inSleep : Nat, inList : Nat, different : Nat],
+  result: Bool,
+  body: ((5 <? (Fits::hvDiskFits folder hadMark otherBase inSleep inList different)) || (((Fits::hvDiskFits folder hadMark otherBase inSleep inList different) =? 1) || ((Fits::hvDiskFits folder hadMark otherBase inSleep inList different) =? 2)))
+}
+
+theorem{
+  name: wordIsKnown,
+  parameters: [folder : Nat, hadMark : Nat, otherBase : Nat, inSleep : Nat, inList : Nat, different : Nat],
+  statement: ((breaksWordIsKnown folder hadMark otherBase inSleep inList different) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Fits::diskChanged,
+      Fits::diskFits,
+      Fits::diskMarkBad,
+      Fits::diskNotKnown,
+      Fits::hvDiskFits,
+      breaksWordIsKnown
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: fitsByExample,
+  parameters: [],
+  statement: ((cons (Fits::hvDiskFits 0 1 0 7 7 0) (cons (Fits::hvDiskFits 0 0 0 7 7 0) (cons (Fits::hvDiskFits 1 1 0 7 0 0) (cons (Fits::hvDiskFits 1 2 0 7 0 0) (cons (Fits::hvDiskFits 3 1 0 7 7 0) (cons (Fits::hvDiskFits 0 1 0 7 8 0) (cons (Fits::hvDiskFits 0 1 0 7 7 1) (cons (Fits::hvDiskFits 0 1 1 7 7 0) (cons (Fits::hvDiskFits 1 0 0 0 0 0) (nil Nat)))))))))) = (cons 0 (cons 0 (cons 3 (cons 3 (cons 3 (cons 4 (cons 4 (cons 5 (cons 0 (nil Nat))))))))))),
+  proof: reflexivity{},
+  axioms: []
+}
+\end{semanticmodule}
+\end{lexlean}

@@ -3,7 +3,7 @@
 This chapter is the prose conceptual model; the formal model is given in
 Object-Process Methodology in the Conceptual Model chapter (OPM, ISO
 19450). Concepts that belong to the
-[hologram](https://github.com/Hologram-Technologies/hologram) substrate
+[hologram](https://github.com/Hologram-Technologies/hologram-compute) substrate
 are described here only as holospaces *uses* them, and linked for their
 authoritative definitions.
 
@@ -22,7 +22,7 @@ holospaces holds and moves all content through hologram’s three
 content-addressed pillars — storage (KappaStore), network (KappaSync),
 and runtime (ContainerRuntime) — and adds none of its own (Law L4).
 Their contracts are authoritative in
-[hologram](https://github.com/Hologram-Technologies/hologram).
+[hologram](https://github.com/Hologram-Technologies/hologram-compute).
 
 ## Two compute forms
 
@@ -30,7 +30,7 @@ Executable content takes two κ-addressed shapes: a **Wasm code module**
 (general/system code, run by hologram’s runtime via its
 `ContainerEngine` seam) and a **tensor `.holo`** (compute, run by
 hologram’s executor) — both contracts defined by
-[hologram](https://github.com/Hologram-Technologies/hologram). A
+[hologram](https://github.com/Hologram-Technologies/hologram-compute). A
 holospace is built from one or the other; the Manager manages both
 uniformly.
 
@@ -76,7 +76,7 @@ budgets. Capabilities are content: a capability set is itself
 reproducible definition and is verifiable. The capability model (how
 authority is represented, delegated, and enforced) is hologram’s;
 holospaces composes it (see
-[hologram](https://github.com/Hologram-Technologies/hologram)).
+[hologram](https://github.com/Hologram-Technologies/hologram-compute)).
 
 ## The store is the memory
 

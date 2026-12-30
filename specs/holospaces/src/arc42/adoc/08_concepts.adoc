@@ -1,7 +1,7 @@
 [[section-concepts]]
 == Cross-cutting Concepts
 
-This chapter is the prose conceptual model; the formal model is given in Object-Process Methodology in the Conceptual Model chapter (OPM, ISO 19450). Concepts that belong to the https://github.com/Hologram-Technologies/hologram[hologram] substrate are described here only as holospaces _uses_ them, and linked for their authoritative definitions.
+This chapter is the prose conceptual model; the formal model is given in Object-Process Methodology in the Conceptual Model chapter (OPM, ISO 19450). Concepts that belong to the https://github.com/Hologram-Technologies/hologram-compute[hologram] substrate are described here only as holospaces _uses_ them, and linked for their authoritative definitions.
 
 === Canonical forms and κ-labels
 
@@ -9,11 +9,11 @@ Everything in holospaces is a _canonical form_: deterministic bytes identified b
 
 === The substrate (the one medium)
 
-holospaces holds and moves all content through hologram's three content-addressed pillars — storage (KappaStore), network (KappaSync), and runtime (ContainerRuntime) — and adds none of its own (Law L4). Their contracts are authoritative in https://github.com/Hologram-Technologies/hologram[hologram].
+holospaces holds and moves all content through hologram's three content-addressed pillars — storage (KappaStore), network (KappaSync), and runtime (ContainerRuntime) — and adds none of its own (Law L4). Their contracts are authoritative in https://github.com/Hologram-Technologies/hologram-compute[hologram].
 
 === Two compute forms
 
-Executable content takes two κ-addressed shapes: a *Wasm code module* (general/system code, run by hologram's runtime via its `ContainerEngine` seam) and a *tensor `.holo`* (compute, run by hologram's executor) — both contracts defined by https://github.com/Hologram-Technologies/hologram[hologram]. A holospace is built from one or the other; the Manager manages both uniformly.
+Executable content takes two κ-addressed shapes: a *Wasm code module* (general/system code, run by hologram's runtime via its `ContainerEngine` seam) and a *tensor `.holo`* (compute, run by hologram's executor) — both contracts defined by https://github.com/Hologram-Technologies/hologram-compute[hologram]. A holospace is built from one or the other; the Manager manages both uniformly.
 
 === The execution surface
 
@@ -25,7 +25,7 @@ A *holospace* is a bootable, κ-addressed environment — the unit holospaces pr
 
 === Capabilities
 
-A holospace is spawned with a *capability set* that bounds what it may touch — its storage roots, the channels it may use, and its resource budgets. Capabilities are content: a capability set is itself κ-addressed, so the authority a holospace runs under is part of its reproducible definition and is verifiable. The capability model (how authority is represented, delegated, and enforced) is hologram's; holospaces composes it (see https://github.com/Hologram-Technologies/hologram[hologram]).
+A holospace is spawned with a *capability set* that bounds what it may touch — its storage roots, the channels it may use, and its resource budgets. Capabilities are content: a capability set is itself κ-addressed, so the authority a holospace runs under is part of its reproducible definition and is verifiable. The capability model (how authority is represented, delegated, and enforced) is hologram's; holospaces composes it (see https://github.com/Hologram-Technologies/hologram-compute[hologram]).
 
 === The store is the memory
 

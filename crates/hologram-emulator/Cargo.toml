@@ -1,7 +1,5 @@
 [package]
 name = "hologram-emulator"
-# Not part of the 0.14.0 crates.io release set (see CHANGELOG 0.14.0). Publishing it later is purely additive.
-publish = false
 description = "Hologram system emulator — deterministic RISC-V/x86-64/aarch64 cores that boot an OS on the substrate (ADR-009)."
 version.workspace = true
 edition.workspace = true
@@ -13,10 +11,23 @@ repository.workspace = true
 [dependencies]
 hologram-space = { workspace = true }
 libm = { workspace = true }
+# The x87 unit's 80-bit extended arithmetic, exactly rounded (LLVM's APFloat, ported to Rust).
+rustc_apfloat = "=0.2.3"
+# BLAKE3 names for the legacy PC's disk blocks, RAM pages and snapshots (the same
+# 4 KiB units the x86-64 machine names). Portable Rust, no_std.
+blake3 = { version = ">=1.8, <2", default-features = false }
 spin = { workspace = true }
 # `codemodule` heap (feature-gated): the no_std wasm container's global allocator. Optional so it is
 # absent from every non-codemodule build.
 dlmalloc = { version = "0.2", features = ["global"], optional = true }
+# `jit-wasmi` (feature-gated): runs the x86-64 compiler tier's blocks in a WebAssembly interpreter,
+# for tests that compare them with the x86-64 interpreter.
+wasmi = { version = "=2.0.0-beta.2", default-features = false, optional = true }
+
+# How much of a connection may wait and when it ends (hvStream*, the model's). The printed rules
+# need 64-bit atomics; a chip without them takes no connection (emulator/net.rs, `closed`).
+[target.'cfg(target_has_atomic = "64")'.dependencies]
+hologram-hv-policy = { workspace = true }
 
 # The system-emulator codemodule (ADR-009 execution surface) is built FROM this crate as a wasm32
 # `cdylib` — `scripts/build-emulator.sh` runs `cargo rustc -p hologram-emulator --features codemodule
@@ -37,3 +48,10 @@ cc44-trace = ["std"]
 # `#[panic_handler]`/`#[global_allocator]` must never enter a normal std lib link). Absorbs the former
 # `hologram-emulator-codemodule` crate.
 codemodule = ["dep:dlmalloc"]
+# `jit-wasmi` (off by default, tests only) exposes `WasmiBlocks`, a host for the x86-64 compiler
+# tier's blocks that needs nothing but this crate.
+jit-wasmi = ["dep:wasmi"]
+
+[dev-dependencies]
+# Runs the x86-64 compiler tier's WebAssembly beside the interpreter, in tests only.
+wasmi = { version = "=2.0.0-beta.2", default-features = false }

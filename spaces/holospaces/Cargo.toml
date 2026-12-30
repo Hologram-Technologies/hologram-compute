@@ -40,6 +40,9 @@ net = ["std", "dep:ureq", "dep:sha2"]
 # for the CC-44 long-mode bring-up. Never enabled in CI or the default build.
 # Forwards to the hoisted emulator crate where the x86-64 trace code now lives.
 cc44-trace = ["std", "hologram-emulator/cc44-trace"]
+# `jit-wasmi` (off by default, tests only): the boot test that compares the x86-64 compiler
+# tier's blocks, run in a WebAssembly interpreter, with the interpreter.
+jit-wasmi = ["std", "hologram-emulator/jit-wasmi"]
 
 [dependencies]
 # The hologram contract, consumed by reference (ADR-003, ADR-006). holospaces

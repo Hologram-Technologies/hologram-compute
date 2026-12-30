@@ -85,8 +85,8 @@ def missing_public(version: str, crates: list[str]) -> list[str]:
         encoded = quote(package, safe="")
         if get_json(f"https://registry.npmjs.org/{encoded}/{version}") is None:
             missing.append(f"npm:{package}@{version}")
-    if get_json(f"https://pypi.org/pypi/uor-hologram/{version}/json") is None:
-        missing.append(f"PyPI:uor-hologram=={version}")
+    if get_json(f"https://pypi.org/pypi/hologram-sdk/{version}/json") is None:
+        missing.append(f"PyPI:hologram-sdk=={version}")
     return missing
 
 

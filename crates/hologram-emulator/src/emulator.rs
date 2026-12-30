@@ -54,6 +54,11 @@ pub mod aarch64;
 /// `virtio`/κ-disk device substrate. Conformance: `CC-43`.
 pub mod x64;
 
+/// The **legacy PC** — a 16/32-bit IA-32 machine with the AT platform and a
+/// host-answered BIOS, for the DOS, Windows and hobby-OS images the v86 shelf
+/// carries. Beside the long-mode core, not inside it.
+pub mod pc;
+
 /// The shared virtio-mmio device bus: the substrate-backed `virtio` devices and
 /// their split-virtqueue servicing, used by **both** the RISC-V and AArch64
 /// machines (one κ-disk/9p/NAT implementation, two thin MMIO transports).
@@ -426,7 +431,7 @@ pub(crate) const VIRTIO9P_END: u64 = 0x1000_3000;
 /// The PLIC interrupt source number the VirtIO 9P device raises.
 pub(crate) const VIRTIO9P_IRQ: u32 = 2;
 /// The `mount_tag` the guest selects the workspace 9P share by.
-pub(crate) const WORKSPACE_TAG: &str = "hsworkspace";
+pub const WORKSPACE_TAG: &str = "hsworkspace";
 /// The third `virtio-mmio` slot — the VirtIO **network** device (`CC-16`), with
 /// PLIC source 3. The guest drives a real NIC over it; its frames terminate in
 /// the userspace TCP/IP [NAT](net) and stream out over a pluggable egress.
@@ -557,9 +562,57 @@ impl core::fmt::Display for SnapshotError {
 
 impl core::error::Error for SnapshotError {}
 
+/// A machine could not be resumed from a manifest of names and the store that
+/// should hold what they name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ResumeError {
+    /// The manifest itself is not one this emulator wrote.
+    Snapshot(SnapshotError),
+    /// A page or sector the manifest names is not in the store.
+    Missing,
+    /// The store returned bytes that are not what their name names.
+    Mismatch,
+    /// The store failed.
+    Store(hologram_space::StoreError),
+}
+
+impl From<SnapshotError> for ResumeError {
+    fn from(e: SnapshotError) -> Self {
+        ResumeError::Snapshot(e)
+    }
+}
+
+impl core::fmt::Display for ResumeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            ResumeError::Snapshot(e) => write!(f, "manifest: {e}"),
+            ResumeError::Missing => write!(f, "named content is not in the store"),
+            ResumeError::Mismatch => write!(f, "stored bytes are not what their name names"),
+            ResumeError::Store(e) => write!(f, "store: {e:?}"),
+        }
+    }
+}
+
+impl core::error::Error for ResumeError {}
+
 /// A little-endian cursor over [`Emulator::snapshot`] bytes — the deserialization
 /// dual of the `to_le_bytes` writes `snapshot` performs, in the same order.
-struct SnapshotReader<'a> {
+/// Append `v` as unsigned LEB128: seven bits a byte, low first. A manifest
+/// writes each index as its gap from the one before, so most take one byte.
+fn put_leb(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(b);
+            return;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+pub(crate) struct SnapshotReader<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
@@ -591,6 +644,18 @@ impl<'a> SnapshotReader<'a> {
     }
     fn bytes(&mut self, n: usize) -> Result<&'a [u8], SnapshotError> {
         self.take(n)
+    }
+    /// An unsigned LEB128 number, as [`put_leb`] writes it.
+    fn leb(&mut self) -> Result<u64, SnapshotError> {
+        let mut v = 0u64;
+        for shift in (0..64).step_by(7) {
+            let b = self.u8()?;
+            v |= u64::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return Ok(v);
+            }
+        }
+        Err(SnapshotError::Malformed)
     }
     fn rest(&self) -> &'a [u8] {
         &self.bytes[self.pos..]
@@ -665,6 +730,166 @@ impl Plic {
 /// The byte size of a disk sector (`virtio-blk` LBA unit).
 const DISK_SECTOR: usize = 512;
 
+/// The disk's named unit: a 4 KiB block, eight sectors. A manifest names the
+/// disk a block at a time, as it names RAM a page at a time, so a page of the
+/// guest's page cache and the disk block it was read from share one name.
+const DISK_BLOCK: usize = 4096;
+const SECTORS_PER_BLOCK: u64 = (DISK_BLOCK / DISK_SECTOR) as u64;
+
+/// Fixed capacity of the named-block read cache, in 4 KiB blocks (2 MiB).
+const BLOCK_CACHE_BLOCKS: usize = 512;
+
+/// One `virtio-blk` request as the device answered it: what a lockstep run
+/// compares between two machines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlkRecord {
+    /// The request type (`VIRTIO_BLK_T_*`: 0 read, 1 write, 8 get-id).
+    pub kind: u32,
+    /// The first 512-byte sector the request names.
+    pub sector: u64,
+    /// How many bytes were read from or written to the disk.
+    pub bytes: u64,
+    /// The BLAKE3 name of those bytes, in order.
+    pub data: [u8; 32],
+    /// The status byte the device returned.
+    pub status: u8,
+}
+
+/// A disk image the machine reads but does not hold: the host keeps the bytes
+/// (a JavaScript array outside the module's memory, say), and the disk reads a
+/// 4 KiB block of it when the guest first needs it. The bytes must not change
+/// while the machine runs.
+pub trait DiskImage: Send + Sync {
+    /// The image's length in bytes.
+    fn len(&self) -> u64;
+    /// Whether the image is empty.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// Fill `buf` with the bytes from offset `at`; the range lies in the image.
+    fn read(&self, at: u64, buf: &mut [u8]);
+}
+
+impl DiskImage for Vec<u8> {
+    fn len(&self) -> u64 {
+        Vec::len(self) as u64
+    }
+    fn read(&self, at: u64, buf: &mut [u8]) {
+        let at = at as usize;
+        buf.copy_from_slice(&self[at..at + buf.len()]);
+    }
+}
+
+/// The store of a disk over a [`DiskImage`]: a block of the image is read from
+/// it by name, and what the guest writes is held here.
+struct ImageStore {
+    image: Box<dyn DiskImage>,
+    /// Where each named block of the image is, by its BLAKE3 digest.
+    at: BTreeMap<[u8; 32], u64>,
+    held: MemKappaStore,
+}
+
+impl ImageStore {
+    fn digest(kappa: &KappaLabel71) -> Option<[u8; 32]> {
+        hologram_space::piece::blake3_digest(kappa).ok()
+    }
+}
+
+impl KappaStore for ImageStore {
+    fn put(&self, axis: &str, bytes: &[u8]) -> Result<KappaLabel71, hologram_space::StoreError> {
+        self.held.put(axis, bytes)
+    }
+    fn get(
+        &self,
+        kappa: &KappaLabel71,
+    ) -> Result<Option<hologram_space::Bytes>, hologram_space::StoreError> {
+        if let Some(&b) = Self::digest(kappa).and_then(|d| self.at.get(&d)) {
+            let len = self.image.len();
+            let from = b * DISK_BLOCK as u64;
+            let n = (len - from).min(DISK_BLOCK as u64) as usize;
+            let mut block = vec![0u8; DISK_BLOCK];
+            self.image.read(from, &mut block[..n]);
+            return Ok(Some(block.into()));
+        }
+        self.held.get(kappa)
+    }
+    fn contains(&self, kappa: &KappaLabel71) -> bool {
+        Self::digest(kappa).is_some_and(|d| self.at.contains_key(&d)) || self.held.contains(kappa)
+    }
+    fn pin(&self, kappa: &KappaLabel71) -> Result<(), hologram_space::StoreError> {
+        self.held.pin(kappa)
+    }
+    fn unpin(&self, kappa: &KappaLabel71) -> Result<(), hologram_space::StoreError> {
+        self.held.unpin(kappa)
+    }
+    fn iterate(&self) -> Vec<KappaLabel71> {
+        let mut all: Vec<KappaLabel71> = self
+            .at
+            .keys()
+            .map(hologram_space::piece::blake3_kappa)
+            .collect();
+        all.extend(
+            self.held
+                .iterate()
+                .into_iter()
+                .filter(|k| Self::digest(k).is_none_or(|d| !self.at.contains_key(&d))),
+        );
+        all
+    }
+    fn pinned_roots(&self) -> Vec<KappaLabel71> {
+        self.held.pinned_roots()
+    }
+    fn approximate_count(&self) -> usize {
+        self.at.len() + self.held.approximate_count()
+    }
+    fn approximate_bytes(&self) -> u64 {
+        self.at.len() as u64 * DISK_BLOCK as u64 + self.held.approximate_bytes()
+    }
+}
+
+/// Bytes on their way out of a snapshot: written here, and handed to `out`
+/// a large piece at a time, so a snapshot need never be whole in memory. With
+/// no `out`, they all stay here.
+pub(crate) struct Spill<'a> {
+    pub(crate) buf: Vec<u8>,
+    out: Option<SpillTo<'a>>,
+}
+
+/// Where a [`Spill`] hands its bytes.
+type SpillTo<'a> = &'a mut dyn FnMut(&[u8]);
+
+/// How much a [`Spill`] holds before it hands it on.
+const SPILL_BYTES: usize = 1 << 20;
+
+impl<'a> Spill<'a> {
+    /// Every byte kept, in `buf`.
+    pub(crate) fn keep(buf: Vec<u8>) -> Self {
+        Spill { buf, out: None }
+    }
+    /// Bytes handed to `out` as they come.
+    pub(crate) fn to(out: &'a mut dyn FnMut(&[u8])) -> Self {
+        Spill {
+            buf: Vec::with_capacity(SPILL_BYTES + DISK_BLOCK * 2),
+            out: Some(out),
+        }
+    }
+    /// Hand on what is held, if it is a large piece.
+    pub(crate) fn spill(&mut self) {
+        if self.buf.len() >= SPILL_BYTES {
+            self.flush();
+        }
+    }
+    /// Hand on what is held.
+    pub(crate) fn flush(&mut self) {
+        if let Some(out) = self.out.as_mut() {
+            if !self.buf.is_empty() {
+                out(&self.buf);
+                self.buf.clear();
+            }
+        }
+    }
+}
+
 /// The system emulator's block-device backing — the **κ-disk** (`CC-7`): every
 /// 512-byte sector is *content-addressed in an owned [`KappaStore`]*, not held as
 /// an in-RAM image. The KappaStore IS the memory (Law L3): identical sectors dedup
@@ -701,7 +926,34 @@ struct KappaBacking {
     /// is the memory, this is just a cache). Interior-mutable so the hot read path
     /// stays `&self`.
     read_cache: core::cell::RefCell<SectorCache>,
+    /// **Named blocks not yet split**: block index → κ of its 4 KiB. A disk
+    /// resumed from a manifest starts with every block here and none of its
+    /// sectors in `index`; a read is served from the block, fetched once by
+    /// name, and the first write into a block splits it into `index`. No
+    /// sector of a block here is in `index`.
+    blocks: BTreeMap<u64, KappaLabel71>,
+    /// The bounded read cache of named blocks, as `read_cache` is of sectors.
+    block_cache: core::cell::RefCell<SectorCache<DISK_BLOCK>>,
+    /// **Blocks the guest wrote**: block index → its 4 KiB, raw, or named once
+    /// it was kept ([`Written`]). A write goes into its block's raw bytes and
+    /// nothing is hashed then; each raw block is hashed once, when the disk is
+    /// named ([`names_into`](Self::names_into)) or when more than
+    /// [`RAW_BLOCKS`] are held. No block here is in `blocks`, and no sector of
+    /// one is in `index`.
+    written: BTreeMap<u64, Written>,
 }
+
+/// A block the guest wrote ([`KappaBacking::written`]).
+enum Written {
+    /// Its bytes as last written, not yet hashed.
+    Raw(Box<[u8; DISK_BLOCK]>),
+    /// Hashed and put in the disk's store, under this name.
+    Kept(KappaLabel71),
+}
+
+/// How many raw written blocks a disk holds (64 MiB) before it hashes them into
+/// its store: what bounds the bytes a long write keeps on the heap unnamed.
+const RAW_BLOCKS: usize = 16 * 1024;
 
 /// Fixed capacity of the κ-disk read-through cache, in 512-byte sectors. Bounds
 /// peak cache residency to `READ_CACHE_SECTORS * DISK_SECTOR` (here 2 MiB)
@@ -712,27 +964,34 @@ const READ_CACHE_SECTORS: usize = 4096;
 /// [`READ_CACHE_SECTORS`]; on overflow the **single** oldest entry is evicted
 /// (never a wholesale clear), so a hot working set stays resident while total
 /// residency is bounded.
-struct SectorCache {
-    map: BTreeMap<KappaLabel71, [u8; DISK_SECTOR]>,
+struct SectorCache<const N: usize = DISK_SECTOR> {
+    map: BTreeMap<KappaLabel71, [u8; N]>,
     /// Insertion order of the keys currently in `map`, oldest at the front.
     order: alloc::collections::VecDeque<KappaLabel71>,
+    /// How many entries it holds at most.
+    cap: usize,
 }
 
-impl SectorCache {
+impl<const N: usize> SectorCache<N> {
     fn new() -> Self {
+        Self::with_capacity(READ_CACHE_SECTORS)
+    }
+
+    fn with_capacity(cap: usize) -> Self {
         SectorCache {
+            cap,
             map: BTreeMap::new(),
             order: alloc::collections::VecDeque::new(),
         }
     }
 
     /// The cached sector for `k`, if present.
-    fn get(&self, k: &KappaLabel71) -> Option<&[u8; DISK_SECTOR]> {
+    fn get(&self, k: &KappaLabel71) -> Option<&[u8; N]> {
         self.map.get(k)
     }
 
     /// Insert `sector` for `k`, evicting the single oldest entry if at capacity.
-    fn insert(&mut self, k: KappaLabel71, sector: [u8; DISK_SECTOR]) {
+    fn insert(&mut self, k: KappaLabel71, sector: [u8; N]) {
         use alloc::collections::btree_map::Entry;
         match self.map.entry(k) {
             Entry::Occupied(mut e) => {
@@ -745,7 +1004,7 @@ impl SectorCache {
             }
         }
         // Evict the single oldest entry while over capacity (FIFO, never a clear).
-        while self.order.len() > READ_CACHE_SECTORS {
+        while self.order.len() > self.cap {
             if let Some(old) = self.order.pop_front() {
                 self.map.remove(&old);
             }
@@ -754,9 +1013,180 @@ impl SectorCache {
 }
 
 impl KappaBacking {
+    /// The disk from the content a snapshot carries.
+    fn restore_content(r: &mut SnapshotReader) -> Result<Self, SnapshotError> {
+        // Rebuild the κ-disk by content-addressing the snapshot back into a
+        // fresh store (the substrate; Law L3). `u64::MAX` tags the SPARSE form
+        // (declared sector count + only the occupied sectors), bounded by
+        // content; any other value is a legacy DENSE image length. The sparse
+        // count `n` is validated implicitly — each `(idx, sector)` is read with
+        // `r.bytes`, so a corrupt/oversized `n` fails as `Truncated` rather than
+        // pre-allocating (no `with_capacity(n)` on attacker-controlled `n`).
+        let disk_tag = r.u64()?;
+        let disk = if disk_tag == u64::MAX {
+            let sectors = r.u64()?;
+            let n = r.u64()?;
+            let mut occ: Vec<(u64, [u8; DISK_SECTOR])> = Vec::new();
+            for _ in 0..n {
+                let i = r.u64()?;
+                if i >= sectors {
+                    return Err(SnapshotError::Malformed); // sector outside the disk
+                }
+                let mut s = [0u8; DISK_SECTOR];
+                s.copy_from_slice(r.bytes(DISK_SECTOR)?);
+                occ.push((i, s));
+            }
+            KappaBacking::from_occupancy(Box::new(MemKappaStore::new()), sectors, occ)
+        } else {
+            let disk_len = usize::try_from(disk_tag).map_err(|_| SnapshotError::Malformed)?;
+            KappaBacking::from_image(r.bytes(disk_len)?)
+        };
+        Ok(disk)
+    }
+
+    /// The disk as names: its declared sector count, the number of occupied 4 KiB
+    /// blocks, then for each in block order its gap from the one before (LEB128)
+    /// and the BLAKE3 digest of its 4,096 bytes. Every such block is in `into`
+    /// when this returns; a named block already there is not read again.
+    fn names_into(
+        &self,
+        into: &dyn KappaStore,
+        out: &mut Vec<u8>,
+    ) -> Result<(), hologram_space::StoreError> {
+        use hologram_space::StoreError;
+        let mut names = BTreeMap::new();
+        for (b, k) in &self.blocks {
+            if !into.contains(k) {
+                let bytes = self.store.get(k)?.ok_or(StoreError::BackendFailure(
+                    "κ-disk: a block is not in its store",
+                ))?;
+                into.put("blake3", bytes.as_ref())?;
+            }
+            names.insert(*b, *k);
+        }
+        for (b, w) in &self.written {
+            match w {
+                // Hashed here, once: this is the first time its bytes are named.
+                Written::Raw(block) => {
+                    if block.iter().any(|&x| x != 0) {
+                        names.insert(*b, into.put("blake3", block.as_ref())?);
+                    }
+                }
+                Written::Kept(k) => {
+                    if !into.contains(k) {
+                        let bytes = self.store.get(k)?.ok_or(StoreError::BackendFailure(
+                            "κ-disk: a written block is not in its store",
+                        ))?;
+                        into.put("blake3", bytes.as_ref())?;
+                    }
+                    names.insert(*b, *k);
+                }
+            }
+        }
+        let split: alloc::collections::BTreeSet<u64> =
+            self.index.keys().map(|i| i / SECTORS_PER_BLOCK).collect();
+        for b in split {
+            let mut block = [0u8; DISK_BLOCK];
+            for (j, at) in block.chunks_mut(DISK_SECTOR).enumerate() {
+                at.copy_from_slice(&self.read_sector(b * SECTORS_PER_BLOCK + j as u64));
+            }
+            names.insert(b, into.put("blake3", &block)?);
+        }
+        out.extend_from_slice(&self.sector_count.to_le_bytes());
+        out.extend_from_slice(&(names.len() as u64).to_le_bytes());
+        let mut next = 0u64;
+        for (b, k) in &names {
+            let digest =
+                hologram_space::piece::blake3_digest(k).map_err(|_| StoreError::UnknownAxis)?;
+            put_leb(out, b - next);
+            out.extend_from_slice(&digest);
+            next = b + 1;
+        }
+        Ok(())
+    }
+
+    /// The disk from the names [`KappaBacking::names_into`] wrote, over a store
+    /// that holds what they name. Nothing is read: the blocks are the names, and
+    /// a block is fetched when the guest first reads a sector of it.
+    fn from_names(store: Box<dyn KappaStore>, r: &mut SnapshotReader) -> Result<Self, ResumeError> {
+        let sector_count = r.u64()?;
+        let n = r.u64()?;
+        let mut blocks = BTreeMap::new();
+        let mut next = 0u64;
+        for _ in 0..n {
+            let i = next.checked_add(r.leb()?).ok_or(SnapshotError::Malformed)?;
+            // Blocks ascend and lie on the disk, as `names_into` writes them.
+            if i.checked_mul(SECTORS_PER_BLOCK)
+                .is_none_or(|s| s >= sector_count)
+            {
+                return Err(SnapshotError::Malformed.into());
+            }
+            next = i + 1;
+            let digest: [u8; 32] = r
+                .bytes(32)?
+                .try_into()
+                .map_err(|_| SnapshotError::Truncated)?;
+            let k = hologram_space::piece::blake3_kappa(&digest);
+            if !store.contains(&k) {
+                return Err(ResumeError::Missing);
+            }
+            blocks.insert(i, k);
+        }
+        Ok(KappaBacking {
+            store,
+            sector_count,
+            index: BTreeMap::new(),
+            read_cache: core::cell::RefCell::new(SectorCache::new()),
+            blocks,
+            block_cache: core::cell::RefCell::new(SectorCache::with_capacity(BLOCK_CACHE_BLOCKS)),
+            written: BTreeMap::new(),
+        })
+    }
+
     /// Load a disk image into a fresh in-memory κ-disk.
     fn from_image(image: &[u8]) -> Self {
         Self::from_image_in(Box::new(MemKappaStore::new()), image)
+    }
+
+    /// The disk over an image it does not copy: each 4 KiB block is read once
+    /// and named, and stays where the image is; a block is read again from the
+    /// image, through the block cache, when the guest reads it. What the guest
+    /// writes is held here, as on any κ-disk. The disk reads, snapshots and
+    /// names exactly as one loaded with [`from_image`](Self::from_image) from
+    /// the same bytes; only its residency differs (the names of its blocks,
+    /// not their bytes).
+    fn over_image(image: Box<dyn DiskImage>) -> Self {
+        let len = image.len();
+        let sector_count = len.div_ceil(DISK_SECTOR as u64);
+        let mut blocks = BTreeMap::new();
+        let mut at = BTreeMap::new();
+        let mut block = [0u8; DISK_BLOCK];
+        for b in 0..len.div_ceil(DISK_BLOCK as u64) {
+            let from = b * DISK_BLOCK as u64;
+            let n = (len - from).min(DISK_BLOCK as u64) as usize;
+            block[n..].fill(0);
+            image.read(from, &mut block[..n]);
+            if block.iter().all(|&x| x == 0) {
+                continue;
+            }
+            let k = hologram_space::kappa::address_bytes(&block);
+            let digest = hologram_space::piece::blake3_digest(&k).expect("a BLAKE3 name");
+            at.entry(digest).or_insert(b);
+            blocks.insert(b, k);
+        }
+        KappaBacking {
+            store: Box::new(ImageStore {
+                image,
+                at,
+                held: MemKappaStore::new(),
+            }),
+            sector_count,
+            index: BTreeMap::new(),
+            read_cache: core::cell::RefCell::new(SectorCache::new()),
+            blocks,
+            block_cache: core::cell::RefCell::new(SectorCache::with_capacity(BLOCK_CACHE_BLOCKS)),
+            written: BTreeMap::new(),
+        }
     }
 
     /// Load a disk image into the κ-disk over a **caller-supplied store**: each
@@ -781,6 +1211,9 @@ impl KappaBacking {
             sector_count: sector_count as u64,
             index,
             read_cache: core::cell::RefCell::new(SectorCache::new()),
+            blocks: BTreeMap::new(),
+            block_cache: core::cell::RefCell::new(SectorCache::with_capacity(BLOCK_CACHE_BLOCKS)),
+            written: BTreeMap::new(),
         }
     }
 
@@ -808,6 +1241,9 @@ impl KappaBacking {
             sector_count,
             index,
             read_cache: core::cell::RefCell::new(SectorCache::new()),
+            blocks: BTreeMap::new(),
+            block_cache: core::cell::RefCell::new(SectorCache::with_capacity(BLOCK_CACHE_BLOCKS)),
+            written: BTreeMap::new(),
         }
     }
 
@@ -844,6 +1280,9 @@ impl KappaBacking {
             sector_count,
             index,
             read_cache: core::cell::RefCell::new(SectorCache::new()),
+            blocks: BTreeMap::new(),
+            block_cache: core::cell::RefCell::new(SectorCache::with_capacity(BLOCK_CACHE_BLOCKS)),
+            written: BTreeMap::new(),
         }
     }
 
@@ -890,6 +1329,9 @@ impl KappaBacking {
             sector_count,
             index,
             read_cache: core::cell::RefCell::new(SectorCache::new()),
+            blocks: BTreeMap::new(),
+            block_cache: core::cell::RefCell::new(SectorCache::with_capacity(BLOCK_CACHE_BLOCKS)),
+            written: BTreeMap::new(),
         }
     }
 
@@ -915,8 +1357,22 @@ impl KappaBacking {
     /// κ-keyed read cache so a repeated or dedup'd sector resolves without a store
     /// round-trip (Law L3: the store is the memory, this is the RAM cache).
     fn read_sector(&self, i: u64) -> [u8; DISK_SECTOR] {
+        if let Some(w) = self.written.get(&(i / SECTORS_PER_BLOCK)) {
+            let at = (i % SECTORS_PER_BLOCK) as usize * DISK_SECTOR;
+            let mut out = [0u8; DISK_SECTOR];
+            match w {
+                Written::Raw(block) => out.copy_from_slice(&block[at..at + DISK_SECTOR]),
+                Written::Kept(k) => out.copy_from_slice(&self.read_block(k)[at..at + DISK_SECTOR]),
+            }
+            return out;
+        }
         let Some(k) = self.index.get(&i) else {
-            return [0u8; DISK_SECTOR]; // sparse all-zero sector (absent ⇔ all-zero)
+            let mut out = [0u8; DISK_SECTOR]; // sparse all-zero sector (absent ⇔ all-zero)
+            if let Some(b) = self.blocks.get(&(i / SECTORS_PER_BLOCK)) {
+                let at = (i % SECTORS_PER_BLOCK) as usize * DISK_SECTOR;
+                out.copy_from_slice(&self.read_block(b)[at..at + DISK_SECTOR]);
+            }
+            return out;
         };
         if let Some(hit) = self.read_cache.borrow().get(k) {
             return *hit;
@@ -930,6 +1386,23 @@ impl KappaBacking {
         let mut out = [0u8; DISK_SECTOR];
         out.copy_from_slice(bytes.as_ref());
         self.read_cache.borrow_mut().insert(*k, out);
+        out
+    }
+
+    /// A named block's 4 KiB, through the bounded block cache.
+    fn read_block(&self, k: &KappaLabel71) -> [u8; DISK_BLOCK] {
+        if let Some(hit) = self.block_cache.borrow().get(k) {
+            return *hit;
+        }
+        let bytes = self
+            .store
+            .get(k)
+            .ok()
+            .flatten()
+            .expect("κ-disk: a block's content resolves for its κ");
+        let mut out = [0u8; DISK_BLOCK];
+        out.copy_from_slice(bytes.as_ref());
+        self.block_cache.borrow_mut().insert(*k, out);
         out
     }
 
@@ -947,35 +1420,83 @@ impl KappaBacking {
         }
     }
 
-    /// Write `data` at byte offset `off` (read-modify-write per affected sector,
-    /// re-content-addressing each touched sector through the store). `off` is `u64`
-    /// (see [`read_into`](Self::read_into)).
+    /// Write `data` at byte offset `off`. Each block written is held raw
+    /// ([`Written::Raw`]) and written in place: nothing is hashed or stored here.
+    /// `off` is `u64` (see [`read_into`](Self::read_into)).
     fn write_from(&mut self, off: u64, data: &[u8]) {
         let mut done = 0usize;
         while done < data.len() {
             let pos = off + done as u64;
-            let si = pos / DISK_SECTOR as u64;
-            let mut sector = self.read_sector(si);
-            let so = (pos % DISK_SECTOR as u64) as usize;
-            let n = (DISK_SECTOR - so).min(data.len() - done);
-            sector[so..so + n].copy_from_slice(&data[done..done + n]);
-            match Self::store_sector(self.store.as_ref(), &sector) {
-                Some(k) => {
-                    // Populate the read cache with the just-written content so an
-                    // immediate re-read is served without a store round-trip. Keys
-                    // are content κ, so there is never a stale entry to invalidate.
-                    self.read_cache.borrow_mut().insert(k, sector);
-                    self.index.insert(si, k);
-                }
-                // The write zeroed the sector — drop it from the index so the
-                // "absent ⇔ all-zero" invariant holds and the disk re-sparsifies
-                // (a `target/` cleaned in-guest reclaims its κ-store footprint).
-                None => {
-                    self.index.remove(&si);
-                }
-            }
+            let at = (pos % DISK_BLOCK as u64) as usize;
+            let n = (DISK_BLOCK - at).min(data.len() - done);
+            self.raw_block(pos / DISK_BLOCK as u64)[at..at + n]
+                .copy_from_slice(&data[done..done + n]);
             done += n;
         }
+        let raw = self
+            .written
+            .values()
+            .filter(|w| matches!(w, Written::Raw(_)))
+            .count();
+        if raw > RAW_BLOCKS {
+            self.keep_written();
+        }
+    }
+
+    /// Block `b`'s raw bytes, to write into: made from what the disk holds for
+    /// it (a named block, a kept one, its indexed sectors, or zeros) the first
+    /// time, after which it is in `written` and nowhere else.
+    fn raw_block(&mut self, b: u64) -> &mut [u8; DISK_BLOCK] {
+        let kept = match self.written.get(&b) {
+            Some(Written::Raw(_)) => None,
+            Some(Written::Kept(k)) => Some(*k),
+            None => {
+                let mut block = Box::new([0u8; DISK_BLOCK]);
+                if let Some(k) = self.blocks.remove(&b) {
+                    *block = self.read_block(&k);
+                } else {
+                    for j in 0..SECTORS_PER_BLOCK {
+                        let si = b * SECTORS_PER_BLOCK + j;
+                        if self.index.contains_key(&si) {
+                            let at = j as usize * DISK_SECTOR;
+                            block[at..at + DISK_SECTOR].copy_from_slice(&self.read_sector(si));
+                            self.index.remove(&si);
+                        }
+                    }
+                }
+                self.written.insert(b, Written::Raw(block));
+                None
+            }
+        };
+        if let Some(k) = kept {
+            self.written
+                .insert(b, Written::Raw(Box::new(self.read_block(&k))));
+        }
+        match self.written.get_mut(&b) {
+            Some(Written::Raw(block)) => block,
+            _ => unreachable!("block {b} was just made raw"),
+        }
+    }
+
+    /// Hash every raw written block once and keep it in the store by name; an
+    /// all-zero one is dropped (absent ⇔ all-zero).
+    fn keep_written(&mut self) {
+        let store = self.store.as_ref();
+        let cache = &self.block_cache;
+        self.written.retain(|_, w| {
+            let Written::Raw(block) = w else {
+                return true;
+            };
+            if block.iter().all(|&x| x == 0) {
+                return false;
+            }
+            let k = store
+                .put("blake3", block.as_ref())
+                .expect("κ-disk: put block");
+            cache.borrow_mut().insert(k, **block);
+            *w = Written::Kept(k);
+            true
+        });
     }
 
     /// Reconstruct the full **dense** disk image. Use only for a disk whose declared
@@ -988,15 +1509,9 @@ impl KappaBacking {
         let len = usize::try_from(self.len())
             .expect("κ-disk: declared size exceeds usize — use the sparse snapshot path");
         let mut image = vec![0u8; len];
-        for (&i, k) in self.index.iter() {
-            let bytes = self
-                .store
-                .get(k)
-                .ok()
-                .flatten()
-                .expect("κ-disk: a sector's content resolves for its κ");
+        for (i, sector) in self.occupied().1 {
             let i = i as usize;
-            image[i * DISK_SECTOR..(i + 1) * DISK_SECTOR].copy_from_slice(bytes.as_ref());
+            image[i * DISK_SECTOR..(i + 1) * DISK_SECTOR].copy_from_slice(&sector);
         }
         image
     }
@@ -1006,23 +1521,82 @@ impl KappaBacking {
     /// the declared capacity. The dual of [`from_occupancy`](Self::from_occupancy);
     /// safe for a multi-GiB/TiB declared disk holding little content.
     fn occupied(&self) -> (u64, Vec<(u64, [u8; DISK_SECTOR])>) {
+        let mut occ = Vec::new();
+        self.each_occupied(|i, s| occ.push((i, *s)));
+        (self.len() / DISK_SECTOR as u64, occ)
+    }
+
+    /// Every populated sector, `(index, bytes)`, in index order, one at a time:
+    /// [`occupied`](Self::occupied) without holding them all. Every sector in
+    /// `index` is populated (absent ⇔ all-zero); a named block gives its
+    /// non-zero sectors that lie on the disk.
+    fn each_occupied(&self, mut f: impl FnMut(u64, &[u8; DISK_SECTOR])) {
         let sectors = self.len() / DISK_SECTOR as u64;
-        let occ = self
-            .index
-            .iter()
-            .map(|(&i, k)| {
-                let bytes = self
-                    .store
-                    .get(k)
-                    .ok()
-                    .flatten()
-                    .expect("κ-disk: a sector's content resolves for its κ");
-                let mut s = [0u8; DISK_SECTOR];
-                s.copy_from_slice(bytes.as_ref());
-                (i, s)
-            })
+        let sector = |k: &KappaLabel71| -> [u8; DISK_SECTOR] {
+            let bytes = self
+                .store
+                .get(k)
+                .ok()
+                .flatten()
+                .expect("κ-disk: a sector's content resolves for its κ");
+            bytes.as_ref().try_into().expect("a sector is 512 bytes")
+        };
+        let mut index = self.index.iter().peekable();
+        // Named and written blocks, in block order (no block is in both, and no
+        // sector of either is in `index`).
+        let mut whole: Vec<u64> = self
+            .blocks
+            .keys()
+            .chain(self.written.keys())
+            .copied()
             .collect();
-        (sectors, occ)
+        whole.sort_unstable();
+        for b in whole {
+            // Every indexed sector before this block comes before all of its sectors.
+            while let Some((&i, sk)) = index.next_if(|(&i, _)| i < b * SECTORS_PER_BLOCK) {
+                f(i, &sector(sk));
+            }
+            let block = self.block_bytes(b);
+            for (j, s) in block.chunks(DISK_SECTOR).enumerate() {
+                let si = b * SECTORS_PER_BLOCK + j as u64;
+                if si < sectors && s.iter().any(|x| *x != 0) {
+                    f(si, s.try_into().expect("a sector of a block"));
+                }
+            }
+        }
+        for (&i, sk) in index {
+            f(i, &sector(sk));
+        }
+    }
+
+    /// A named or written block's 4 KiB, read from the store (not the cache).
+    fn block_bytes(&self, b: u64) -> [u8; DISK_BLOCK] {
+        let k = match (self.blocks.get(&b), self.written.get(&b)) {
+            (_, Some(Written::Raw(block))) => return **block,
+            (_, Some(Written::Kept(k))) | (Some(k), None) => k,
+            (None, None) => return [0u8; DISK_BLOCK],
+        };
+        let bytes = self
+            .store
+            .get(k)
+            .ok()
+            .flatten()
+            .expect("κ-disk: a block's content resolves for its κ");
+        bytes.as_ref().try_into().expect("a block is 4 KiB")
+    }
+
+    /// How many sectors [`each_occupied`](Self::each_occupied) gives.
+    fn occupied_count(&self) -> u64 {
+        let sectors = self.len() / DISK_SECTOR as u64;
+        let mut n = self.index.len() as u64;
+        for &b in self.blocks.keys().chain(self.written.keys()) {
+            for (j, s) in self.block_bytes(b).chunks(DISK_SECTOR).enumerate() {
+                if b * SECTORS_PER_BLOCK + (j as u64) < sectors && s.iter().any(|x| *x != 0) {
+                    n += 1;
+                }
+            }
+        }
+        n
     }
 }
 
@@ -1064,9 +1638,140 @@ struct VirtioBlk {
 }
 
 impl VirtioBlk {
+    /// The device as snapshot bytes: its transport registers, then the disk as its
+    /// occupied sectors. Every machine that carries this device writes it the same
+    /// way (Law L4), so a suspended machine of any ISA resumes with its disk.
+    fn snapshot_into(&self, out: &mut Vec<u8>) {
+        let mut s = Spill::keep(core::mem::take(out));
+        self.snapshot_to(&mut s);
+        *out = s.buf;
+    }
+
+    /// [`snapshot_into`](Self::snapshot_into), its sectors handed on as they
+    /// are written: the disk is never whole in the snapshot's memory.
+    fn snapshot_to(&self, s: &mut Spill) {
+        self.registers_into(&mut s.buf);
+        s.buf.extend_from_slice(&u64::MAX.to_le_bytes()); // sparse-form sentinel
+        s.buf
+            .extend_from_slice(&(self.disk.len() / DISK_SECTOR as u64).to_le_bytes());
+        s.buf
+            .extend_from_slice(&self.disk.occupied_count().to_le_bytes());
+        self.disk.each_occupied(|i, sector| {
+            s.buf.extend_from_slice(&i.to_le_bytes());
+            s.buf.extend_from_slice(sector);
+            s.spill();
+        });
+    }
+
+    #[cfg(test)]
+    fn snapshot_into_whole(&self, out: &mut Vec<u8>) {
+        self.registers_into(out);
+        // The disk content (reconstructed from the κ-disk) — a self-contained
+        // snapshot so resume is faithful on any peer. Encoded SPARSELY (declared
+        // sector count + only the occupied sectors), bounded by CONTENT not by
+        // the declared capacity — so a multi-GiB/TiB build-capable (occupancy)
+        // disk snapshots without materializing its full size (which would OOM,
+        // and would truncate the length on a 32-bit target). The sentinel
+        // `u64::MAX` in the legacy length slot tags the sparse form, so an older
+        // dense snapshot still restores.
+        let (sectors, occ) = self.disk.occupied();
+        out.extend_from_slice(&u64::MAX.to_le_bytes()); // sparse-form sentinel
+        out.extend_from_slice(&sectors.to_le_bytes());
+        out.extend_from_slice(&(occ.len() as u64).to_le_bytes());
+        for (i, sector) in &occ {
+            out.extend_from_slice(&i.to_le_bytes());
+            out.extend_from_slice(sector);
+        }
+    }
+
+    /// The transport registers, without the disk.
+    fn registers_into(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.status.to_le_bytes());
+        out.extend_from_slice(&self.device_features_sel.to_le_bytes());
+        out.extend_from_slice(&self.driver_features_sel.to_le_bytes());
+        out.extend_from_slice(&self.driver_features[0].to_le_bytes());
+        out.extend_from_slice(&self.driver_features[1].to_le_bytes());
+        out.extend_from_slice(&self.queue_sel.to_le_bytes());
+        out.extend_from_slice(&self.queue_num.to_le_bytes());
+        out.extend_from_slice(&self.queue_ready.to_le_bytes());
+        out.extend_from_slice(&self.desc_addr.to_le_bytes());
+        out.extend_from_slice(&self.avail_addr.to_le_bytes());
+        out.extend_from_slice(&self.used_addr.to_le_bytes());
+        out.extend_from_slice(&self.last_avail.to_le_bytes());
+        out.extend_from_slice(&self.interrupt_status.to_le_bytes());
+        out.push(u8::from(self.irq_pending));
+    }
+
+    /// The device as names: its registers, then the disk as the name of each
+    /// occupied sector, with every such sector in `store`.
+    fn names_into(
+        &self,
+        store: &dyn KappaStore,
+        out: &mut Vec<u8>,
+    ) -> Result<(), hologram_space::StoreError> {
+        self.registers_into(out);
+        self.disk.names_into(store, out)
+    }
+
+    /// The device from the bytes [`VirtioBlk::snapshot_into`] wrote.
+    fn restore(r: &mut SnapshotReader) -> Result<Self, SnapshotError> {
+        Self::restore_with(r, KappaBacking::restore_content)
+    }
+
+    /// The device from the bytes [`VirtioBlk::names_into`] wrote, its disk
+    /// read from `store`, which must hold every sector the manifest names.
+    fn restore_named(
+        r: &mut SnapshotReader,
+        store: Box<dyn KappaStore>,
+    ) -> Result<Self, ResumeError> {
+        Self::restore_with(r, |r| KappaBacking::from_names(store, r))
+    }
+
+    /// The registers, then the disk as `disk` reads it.
+    fn restore_with<E: From<SnapshotError>>(
+        r: &mut SnapshotReader,
+        disk: impl FnOnce(&mut SnapshotReader) -> Result<KappaBacking, E>,
+    ) -> Result<Self, E> {
+        let status = r.u32()?;
+        let device_features_sel = r.u32()?;
+        let driver_features_sel = r.u32()?;
+        let driver_features = [r.u32()?, r.u32()?];
+        let queue_sel = r.u32()?;
+        let queue_num = r.u32()?;
+        let queue_ready = r.u32()?;
+        let desc_addr = r.u64()?;
+        let avail_addr = r.u64()?;
+        let used_addr = r.u64()?;
+        let last_avail = r.u16()?;
+        let interrupt_status = r.u32()?;
+        let irq_pending = r.u8()? != 0;
+        let disk = disk(r)?;
+        Ok(VirtioBlk {
+            disk,
+            status,
+            device_features_sel,
+            driver_features_sel,
+            driver_features,
+            queue_sel,
+            queue_num,
+            queue_ready,
+            desc_addr,
+            avail_addr,
+            used_addr,
+            last_avail,
+            interrupt_status,
+            irq_pending,
+        })
+    }
+
     /// Construct from a disk *image*, content-addressing it into the κ-disk.
     fn new(image: Vec<u8>) -> Self {
         Self::with_backing(KappaBacking::from_image(&image))
+    }
+
+    /// Construct over a disk image the host keeps ([`KappaBacking::over_image`]).
+    fn over_image(image: Box<dyn DiskImage>) -> Self {
+        Self::with_backing(KappaBacking::over_image(image))
     }
 
     /// Construct around an existing κ-disk backing (queue state freshly reset) —
@@ -1126,6 +1831,75 @@ struct Virtio9p {
 }
 
 impl Virtio9p {
+    /// The device as snapshot bytes: its transport registers, the fid table, the
+    /// mount tag, and the workspace filesystem itself.
+    fn snapshot_into(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.status.to_le_bytes());
+        out.extend_from_slice(&self.device_features_sel.to_le_bytes());
+        out.extend_from_slice(&self.driver_features_sel.to_le_bytes());
+        out.extend_from_slice(&self.driver_features[0].to_le_bytes());
+        out.extend_from_slice(&self.driver_features[1].to_le_bytes());
+        out.extend_from_slice(&self.queue_num.to_le_bytes());
+        out.extend_from_slice(&self.queue_ready.to_le_bytes());
+        out.extend_from_slice(&self.desc_addr.to_le_bytes());
+        out.extend_from_slice(&self.avail_addr.to_le_bytes());
+        out.extend_from_slice(&self.used_addr.to_le_bytes());
+        out.extend_from_slice(&self.last_avail.to_le_bytes());
+        out.extend_from_slice(&self.interrupt_status.to_le_bytes());
+        out.push(u8::from(self.irq_pending));
+        out.extend_from_slice(&(self.tag.len() as u64).to_le_bytes());
+        out.extend_from_slice(self.tag.as_bytes());
+        out.extend_from_slice(&(self.fids.len() as u64).to_le_bytes());
+        for (fid, ino) in &self.fids {
+            out.extend_from_slice(&fid.to_le_bytes());
+            out.extend_from_slice(&ino.to_le_bytes());
+        }
+        self.fs.snapshot_into(out);
+    }
+
+    /// The device from the bytes [`Virtio9p::snapshot_into`] wrote.
+    fn restore(r: &mut SnapshotReader) -> Result<Self, SnapshotError> {
+        let status = r.u32()?;
+        let device_features_sel = r.u32()?;
+        let driver_features_sel = r.u32()?;
+        let driver_features = [r.u32()?, r.u32()?];
+        let queue_num = r.u32()?;
+        let queue_ready = r.u32()?;
+        let desc_addr = r.u64()?;
+        let avail_addr = r.u64()?;
+        let used_addr = r.u64()?;
+        let last_avail = r.u16()?;
+        let interrupt_status = r.u32()?;
+        let irq_pending = r.u8()? != 0;
+        let tag_len = r.u64()? as usize;
+        let tag = alloc::string::String::from_utf8(r.bytes(tag_len)?.to_vec())
+            .map_err(|_| SnapshotError::Malformed)?;
+        let nfids = r.u64()?;
+        let mut fids = BTreeMap::new();
+        for _ in 0..nfids {
+            let fid = r.u32()?;
+            fids.insert(fid, r.u64()?);
+        }
+        let fs = ninep::Fs9p::restore(r)?;
+        Ok(Virtio9p {
+            fs,
+            fids,
+            tag,
+            status,
+            device_features_sel,
+            driver_features_sel,
+            driver_features,
+            queue_num,
+            queue_ready,
+            desc_addr,
+            avail_addr,
+            used_addr,
+            last_avail,
+            interrupt_status,
+            irq_pending,
+        })
+    }
+
     fn new(fs: ninep::Fs9p, tag: &str) -> Self {
         Virtio9p {
             fs,
@@ -1183,6 +1957,55 @@ struct VirtioNet {
 }
 
 impl VirtioNet {
+    /// The transport registers, as a snapshot carries them: what the guest's
+    /// driver set up (features, queues, where they are in RAM, how far it got).
+    /// The NAT's connections and the egress are not machine state; a resumed
+    /// machine gets an egress from its host ([`net::NoEgress`] until then).
+    fn registers_into(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.mac);
+        for v in [
+            self.status,
+            self.device_features_sel,
+            self.driver_features_sel,
+            self.driver_features[0],
+            self.driver_features[1],
+            self.queue_sel,
+        ] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for q in 0..2 {
+            out.extend_from_slice(&self.queue_num[q].to_le_bytes());
+            out.extend_from_slice(&self.queue_ready[q].to_le_bytes());
+            out.extend_from_slice(&self.desc_addr[q].to_le_bytes());
+            out.extend_from_slice(&self.avail_addr[q].to_le_bytes());
+            out.extend_from_slice(&self.used_addr[q].to_le_bytes());
+            out.extend_from_slice(&self.last_avail[q].to_le_bytes());
+        }
+        out.extend_from_slice(&self.interrupt_status.to_le_bytes());
+    }
+
+    /// The device from the registers [`VirtioNet::registers_into`] wrote, with no
+    /// egress yet.
+    fn restore(r: &mut SnapshotReader) -> Result<Self, SnapshotError> {
+        let mut dev = Self::new(Box::new(net::NoEgress), Box::new(net::NoIngress));
+        dev.mac.copy_from_slice(r.bytes(6)?);
+        dev.status = r.u32()?;
+        dev.device_features_sel = r.u32()?;
+        dev.driver_features_sel = r.u32()?;
+        dev.driver_features = [r.u32()?, r.u32()?];
+        dev.queue_sel = r.u32()?;
+        for q in 0..2 {
+            dev.queue_num[q] = r.u32()?;
+            dev.queue_ready[q] = r.u32()?;
+            dev.desc_addr[q] = r.u64()?;
+            dev.avail_addr[q] = r.u64()?;
+            dev.used_addr[q] = r.u64()?;
+            dev.last_avail[q] = r.u16()?;
+        }
+        dev.interrupt_status = r.u32()?;
+        Ok(dev)
+    }
+
     fn new(egress: Box<dyn net::Egress>, ingress: Box<dyn net::Ingress>) -> Self {
         VirtioNet {
             nat: net::Nat::new(),
@@ -1211,7 +2034,9 @@ impl VirtioNet {
 /// own 9p server). Only the messages a Linux 9p client issues to mount, stat,
 /// open, read, write, create, and read directories are implemented; anything
 /// else replies `Rlerror(EOPNOTSUPP)`.
-mod ninep {
+/// The shared workspace's 9P2000.L server, public so the native machine (`hologram-hv`)
+/// serves `/workspace` with the same code and the same snapshot bytes as the tab.
+pub mod ninep {
     use alloc::collections::BTreeMap;
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -1272,6 +2097,15 @@ mod ninep {
     pub struct Fs9p {
         inodes: BTreeMap<u64, Inode>,
         next: u64,
+        /// Bytes backing all file inodes, kept as they change, so a `Twrite`
+        /// checks the quota without walking every inode.
+        bytes: usize,
+    }
+
+    impl Default for Fs9p {
+        fn default() -> Self {
+            Self::new()
+        }
     }
 
     impl Fs9p {
@@ -1287,12 +2121,22 @@ mod ninep {
                     children: BTreeMap::new(),
                 },
             );
-            Fs9p { inodes, next: 2 }
+            Fs9p {
+                inodes,
+                next: 2,
+                bytes: 0,
+            }
         }
 
         /// Total bytes backing all file inodes — the live workspace footprint a
         /// guest `Twrite` is bounded against ([`WORKSPACE_QUOTA_BYTES`]).
         fn total_bytes(&self) -> usize {
+            self.bytes
+        }
+
+        /// The same total, counted inode by inode (what `bytes` must equal).
+        #[cfg(test)]
+        fn counted_bytes(&self) -> usize {
             self.inodes
                 .values()
                 .map(|n| n.data.len())
@@ -1302,6 +2146,7 @@ mod ninep {
         /// Seed a regular file `name` in the root with `data` — content
         /// holospaces places on the share for the guest to read.
         pub fn seed_file(&mut self, name: &str, data: &[u8]) {
+            self.bytes = self.bytes.saturating_add(data.len());
             let id = self.next;
             self.next += 1;
             self.inodes.insert(
@@ -1346,7 +2191,7 @@ mod ninep {
         /// Serialize the filesystem into a machine snapshot — every inode (the
         /// `BTreeMap` iterates in id order, and each inode's children in name
         /// order, so the bytes are deterministic and the snapshot κ reproducible,
-        /// Law L1). The dual of [`Fs9p::restore`].
+        /// Law L1). The dual of [`from_snapshot`].
         pub fn snapshot_into(&self, out: &mut Vec<u8>) {
             out.extend_from_slice(&self.next.to_le_bytes());
             out.extend_from_slice(&(self.inodes.len() as u64).to_le_bytes());
@@ -1372,7 +2217,7 @@ mod ninep {
         ///
         /// [`super::SnapshotError`] if the bytes are truncated or a path name is
         /// not valid UTF-8.
-        pub fn restore(r: &mut super::SnapshotReader) -> Result<Self, super::SnapshotError> {
+        pub(crate) fn restore(r: &mut super::SnapshotReader) -> Result<Self, super::SnapshotError> {
             let next = r.u64()?;
             let count = r.u64()?;
             let mut inodes = BTreeMap::new();
@@ -1400,7 +2245,15 @@ mod ninep {
                     },
                 );
             }
-            Ok(Fs9p { inodes, next })
+            let bytes = inodes
+                .values()
+                .map(|n: &Inode| n.data.len())
+                .fold(0usize, |a, b| a.saturating_add(b));
+            Ok(Fs9p {
+                inodes,
+                next,
+                bytes,
+            })
         }
 
         /// Write a root file (update in place, or create) — the editor saving
@@ -1412,6 +2265,7 @@ mod ninep {
             if let Some(&id) = self.inodes.get(&1).and_then(|r| r.children.get(name)) {
                 if let Some(n) = self.inodes.get_mut(&id) {
                     if !n.is_dir {
+                        self.bytes = self.bytes - n.data.len() + data.len();
                         n.data = data.to_vec();
                         return;
                     }
@@ -1419,6 +2273,7 @@ mod ninep {
             }
             let id = self.alloc(false, S_IFREG | 0o644);
             self.inodes.get_mut(&id).unwrap().data = data.to_vec();
+            self.bytes += data.len();
             self.inodes
                 .get_mut(&1)
                 .unwrap()
@@ -1445,6 +2300,7 @@ mod ninep {
         /// descendants), so an unlinked tree leaves no orphaned inodes.
         fn free_subtree(&mut self, id: u64) {
             if let Some(node) = self.inodes.remove(&id) {
+                self.bytes -= node.data.len();
                 for child in node.children.values() {
                     self.free_subtree(*child);
                 }
@@ -1624,7 +2480,9 @@ mod ninep {
                 .copied();
             match existing {
                 Some(cid) if self.inodes.get(&cid).is_some_and(|n| !n.is_dir) => {
-                    self.inodes.get_mut(&cid).unwrap().data = data.to_vec();
+                    let n = self.inodes.get_mut(&cid).unwrap();
+                    self.bytes = self.bytes - n.data.len() + data.len();
+                    n.data = data.to_vec();
                 }
                 other => {
                     if let Some(cid) = other {
@@ -1632,6 +2490,7 @@ mod ninep {
                     }
                     let nid = self.alloc(false, S_IFREG | 0o644);
                     self.inodes.get_mut(&nid).unwrap().data = data.to_vec();
+                    self.bytes += data.len();
                     self.inodes
                         .get_mut(&parent)
                         .unwrap()
@@ -1793,6 +2652,11 @@ mod ninep {
         let mut w = W::new();
         w.u32(ecode);
         envelope(RLERROR, tag, &w.0)
+    }
+
+    /// The dual of [`Fs9p::snapshot_into`] over plain bytes, for hosts outside this crate.
+    pub fn from_snapshot(bytes: &[u8]) -> Option<Fs9p> {
+        Fs9p::restore(&mut super::SnapshotReader::new(bytes)).ok()
     }
 
     /// Handle one T-message against `fs`/`fids`, returning the R-message bytes.
@@ -1975,6 +2839,7 @@ mod ninep {
                 }
                 if let Some(n) = fs.inodes.get_mut(&id) {
                     if n.data.len() < end {
+                        fs.bytes += end - n.data.len();
                         n.data.resize(end, 0);
                     }
                     n.data[offset..end].copy_from_slice(data);
@@ -2059,6 +2924,10 @@ mod ninep {
                         n.mode = (n.mode & S_IFMT) | (mode & 0o7777);
                     }
                     if valid & SETATTR_SIZE != 0 && !n.is_dir {
+                        fs.bytes = fs
+                            .bytes
+                            .saturating_sub(n.data.len())
+                            .saturating_add(size as usize);
                         n.data.resize(size as usize, 0);
                     }
                 }
@@ -2281,6 +3150,55 @@ mod ninep {
                 Some(&b""[..]),
                 "the inode was not resized to the quota"
             );
+        }
+
+        // The running byte total a Twrite is checked against stays what counting
+        // every inode gives, through writes, growth, truncation, removal and the
+        // host-side writes.
+        #[test]
+        fn the_running_byte_total_matches_a_count() {
+            let mut fs = Fs9p::new();
+            fs.seed_file("f", b"abc");
+            let mut fids = BTreeMap::new();
+            attach_and_walk(&mut fs, &mut fids, "f");
+            let mut b = W::new();
+            b.u32(2); // fid
+            b.u64(10); // offset: grows the file to 15
+            b.u32(5); // count
+            b.0.extend_from_slice(b"hello");
+            assert_eq!(
+                rtype(&handle(&mut fs, &mut fids, &msg(TWRITE, 0, &b.0))),
+                TWRITE + 1
+            );
+            assert_eq!((fs.total_bytes(), fs.counted_bytes()), (15, 15));
+            let mut t = W::new();
+            t.u32(2); // fid
+            t.u32(SETATTR_SIZE); // truncate
+            t.u32(0);
+            t.u32(0);
+            t.u32(0);
+            t.u64(4); // size
+            for _ in 0..4 {
+                t.u64(0);
+            }
+            assert_eq!(
+                rtype(&handle(&mut fs, &mut fids, &msg(TSETATTR, 0, &t.0))),
+                TSETATTR + 1
+            );
+            assert_eq!((fs.total_bytes(), fs.counted_bytes()), (4, 4));
+            fs.write_file("g", b"0123456789");
+            fs.write_file("g", b"01");
+            fs.write_path("d/e/h", b"xyz");
+            fs.write_path("d/e/h", b"x");
+            assert_eq!(fs.total_bytes(), fs.counted_bytes());
+            assert_eq!(fs.total_bytes(), 4 + 2 + 1);
+            assert!(fs.delete_file("d"));
+            assert!(fs.delete_file("f"));
+            assert_eq!((fs.total_bytes(), fs.counted_bytes()), (2, 2));
+            let mut snap = Vec::new();
+            fs.snapshot_into(&mut snap);
+            let back = Fs9p::restore(&mut super::super::SnapshotReader::new(&snap)).unwrap();
+            assert_eq!((back.total_bytes(), back.counted_bytes()), (2, 2));
         }
 
         #[test]
@@ -3024,36 +3942,7 @@ impl Emulator {
             None => out.push(0),
             Some(dev) => {
                 out.push(1);
-                out.extend_from_slice(&dev.status.to_le_bytes());
-                out.extend_from_slice(&dev.device_features_sel.to_le_bytes());
-                out.extend_from_slice(&dev.driver_features_sel.to_le_bytes());
-                out.extend_from_slice(&dev.driver_features[0].to_le_bytes());
-                out.extend_from_slice(&dev.driver_features[1].to_le_bytes());
-                out.extend_from_slice(&dev.queue_sel.to_le_bytes());
-                out.extend_from_slice(&dev.queue_num.to_le_bytes());
-                out.extend_from_slice(&dev.queue_ready.to_le_bytes());
-                out.extend_from_slice(&dev.desc_addr.to_le_bytes());
-                out.extend_from_slice(&dev.avail_addr.to_le_bytes());
-                out.extend_from_slice(&dev.used_addr.to_le_bytes());
-                out.extend_from_slice(&dev.last_avail.to_le_bytes());
-                out.extend_from_slice(&dev.interrupt_status.to_le_bytes());
-                out.push(u8::from(dev.irq_pending));
-                // The disk content (reconstructed from the κ-disk) — a self-contained
-                // snapshot so resume is faithful on any peer. Encoded SPARSELY (declared
-                // sector count + only the occupied sectors), bounded by CONTENT not by
-                // the declared capacity — so a multi-GiB/TiB build-capable (occupancy)
-                // disk snapshots without materializing its full size (which would OOM,
-                // and would truncate the length on a 32-bit target). The sentinel
-                // `u64::MAX` in the legacy length slot tags the sparse form, so an older
-                // dense snapshot still restores.
-                let (sectors, occ) = dev.disk.occupied();
-                out.extend_from_slice(&u64::MAX.to_le_bytes()); // sparse-form sentinel
-                out.extend_from_slice(&sectors.to_le_bytes());
-                out.extend_from_slice(&(occ.len() as u64).to_le_bytes());
-                for (i, sector) in &occ {
-                    out.extend_from_slice(&i.to_le_bytes());
-                    out.extend_from_slice(sector);
-                }
+                dev.snapshot_into(&mut out);
             }
         }
         // The VirtIO 9P device: its transport state, the fid table, the mount
@@ -3063,27 +3952,7 @@ impl Emulator {
             None => out.push(0),
             Some(dev) => {
                 out.push(1);
-                out.extend_from_slice(&dev.status.to_le_bytes());
-                out.extend_from_slice(&dev.device_features_sel.to_le_bytes());
-                out.extend_from_slice(&dev.driver_features_sel.to_le_bytes());
-                out.extend_from_slice(&dev.driver_features[0].to_le_bytes());
-                out.extend_from_slice(&dev.driver_features[1].to_le_bytes());
-                out.extend_from_slice(&dev.queue_num.to_le_bytes());
-                out.extend_from_slice(&dev.queue_ready.to_le_bytes());
-                out.extend_from_slice(&dev.desc_addr.to_le_bytes());
-                out.extend_from_slice(&dev.avail_addr.to_le_bytes());
-                out.extend_from_slice(&dev.used_addr.to_le_bytes());
-                out.extend_from_slice(&dev.last_avail.to_le_bytes());
-                out.extend_from_slice(&dev.interrupt_status.to_le_bytes());
-                out.push(u8::from(dev.irq_pending));
-                out.extend_from_slice(&(dev.tag.len() as u64).to_le_bytes());
-                out.extend_from_slice(dev.tag.as_bytes());
-                out.extend_from_slice(&(dev.fids.len() as u64).to_le_bytes());
-                for (fid, ino) in &dev.fids {
-                    out.extend_from_slice(&fid.to_le_bytes());
-                    out.extend_from_slice(&ino.to_le_bytes());
-                }
-                dev.fs.snapshot_into(&mut out);
+                dev.snapshot_into(&mut out);
             }
         }
         // VirtIO networking is deliberately *not* snapshotted: its egress/ingress
@@ -3144,108 +4013,11 @@ impl Emulator {
         }
         emu.virtio = match r.u8()? {
             0 => None,
-            _ => {
-                let status = r.u32()?;
-                let device_features_sel = r.u32()?;
-                let driver_features_sel = r.u32()?;
-                let driver_features = [r.u32()?, r.u32()?];
-                let queue_sel = r.u32()?;
-                let queue_num = r.u32()?;
-                let queue_ready = r.u32()?;
-                let desc_addr = r.u64()?;
-                let avail_addr = r.u64()?;
-                let used_addr = r.u64()?;
-                let last_avail = r.u16()?;
-                let interrupt_status = r.u32()?;
-                let irq_pending = r.u8()? != 0;
-                // Rebuild the κ-disk by content-addressing the snapshot back into a
-                // fresh store (the substrate; Law L3). `u64::MAX` tags the SPARSE form
-                // (declared sector count + only the occupied sectors), bounded by
-                // content; any other value is a legacy DENSE image length. The sparse
-                // count `n` is validated implicitly — each `(idx, sector)` is read with
-                // `r.bytes`, so a corrupt/oversized `n` fails as `Truncated` rather than
-                // pre-allocating (no `with_capacity(n)` on attacker-controlled `n`).
-                let disk_tag = r.u64()?;
-                let disk = if disk_tag == u64::MAX {
-                    let sectors = r.u64()?;
-                    let n = r.u64()?;
-                    let mut occ: Vec<(u64, [u8; DISK_SECTOR])> = Vec::new();
-                    for _ in 0..n {
-                        let i = r.u64()?;
-                        if i >= sectors {
-                            return Err(SnapshotError::Malformed); // sector outside the disk
-                        }
-                        let mut s = [0u8; DISK_SECTOR];
-                        s.copy_from_slice(r.bytes(DISK_SECTOR)?);
-                        occ.push((i, s));
-                    }
-                    KappaBacking::from_occupancy(Box::new(MemKappaStore::new()), sectors, occ)
-                } else {
-                    let disk_len =
-                        usize::try_from(disk_tag).map_err(|_| SnapshotError::Malformed)?;
-                    KappaBacking::from_image(r.bytes(disk_len)?)
-                };
-                Some(VirtioBlk {
-                    disk,
-                    status,
-                    device_features_sel,
-                    driver_features_sel,
-                    driver_features,
-                    queue_sel,
-                    queue_num,
-                    queue_ready,
-                    desc_addr,
-                    avail_addr,
-                    used_addr,
-                    last_avail,
-                    interrupt_status,
-                    irq_pending,
-                })
-            }
+            _ => Some(VirtioBlk::restore(&mut r)?),
         };
         emu.virtio9p = match r.u8()? {
             0 => None,
-            _ => {
-                let status = r.u32()?;
-                let device_features_sel = r.u32()?;
-                let driver_features_sel = r.u32()?;
-                let driver_features = [r.u32()?, r.u32()?];
-                let queue_num = r.u32()?;
-                let queue_ready = r.u32()?;
-                let desc_addr = r.u64()?;
-                let avail_addr = r.u64()?;
-                let used_addr = r.u64()?;
-                let last_avail = r.u16()?;
-                let interrupt_status = r.u32()?;
-                let irq_pending = r.u8()? != 0;
-                let tag_len = r.u64()? as usize;
-                let tag = alloc::string::String::from_utf8(r.bytes(tag_len)?.to_vec())
-                    .map_err(|_| SnapshotError::Malformed)?;
-                let nfids = r.u64()?;
-                let mut fids = BTreeMap::new();
-                for _ in 0..nfids {
-                    let fid = r.u32()?;
-                    fids.insert(fid, r.u64()?);
-                }
-                let fs = ninep::Fs9p::restore(&mut r)?;
-                Some(Virtio9p {
-                    fs,
-                    fids,
-                    tag,
-                    status,
-                    device_features_sel,
-                    driver_features_sel,
-                    driver_features,
-                    queue_num,
-                    queue_ready,
-                    desc_addr,
-                    avail_addr,
-                    used_addr,
-                    last_avail,
-                    interrupt_status,
-                    irq_pending,
-                })
-            }
+            _ => Some(Virtio9p::restore(&mut r)?),
         };
         emu.ram = r.rest().to_vec();
         Ok(emu)
@@ -3466,6 +4238,8 @@ impl Emulator {
         let mut mem = devbus::GuestRam {
             ram: &mut self.ram,
             base: self.base,
+            present: None,
+            watch: None,
         };
         let raise = devbus::blk_service_queue(&mut mem, &mut dev);
         self.virtio = Some(dev);
@@ -3494,6 +4268,8 @@ impl Emulator {
             let mut mem = devbus::GuestRam {
                 ram: &mut self.ram,
                 base: self.base,
+                present: None,
+                watch: None,
             };
             raise = devbus::p9_service_queue(&mut mem, &mut dev);
         }
@@ -3524,6 +4300,8 @@ impl Emulator {
                 let mut mem = devbus::GuestRam {
                     ram: &mut self.ram,
                     base: self.base,
+                    present: None,
+                    watch: None,
                 };
                 raise |= devbus::net_service_tx(&mut mem, &mut dev);
                 // The transmitted frames may have produced replies — deliver them.
@@ -3533,6 +4311,8 @@ impl Emulator {
                 let mut mem = devbus::GuestRam {
                     ram: &mut self.ram,
                     base: self.base,
+                    present: None,
+                    watch: None,
                 };
                 raise |= devbus::net_pump(&mut mem, &mut dev);
             }
@@ -3555,6 +4335,8 @@ impl Emulator {
         let mut mem = devbus::GuestRam {
             ram: &mut self.ram,
             base: self.base,
+            present: None,
+            watch: None,
         };
         let raise = devbus::net_pump(&mut mem, &mut dev);
         self.virtionet = Some(dev);
@@ -5569,6 +6351,75 @@ fn j_imm(inst: u32) -> u64 {
 mod tests {
     use super::*;
 
+    /// A disk named per 4 KiB block resumes as the same disk: reads come from
+    /// the named blocks, a write into a block keeps its other sectors, and the
+    /// disk's names do not depend on which blocks a write has split.
+    #[test]
+    fn a_disk_named_per_block_reads_writes_and_names_as_its_sectors() {
+        // 21 sectors (the last block short); block 1 all zero; block 2 holds sectors 17 and 20.
+        let mut image = vec![0u8; 21 * DISK_SECTOR];
+        for (i, b) in image.iter_mut().enumerate() {
+            let s = i / DISK_SECTOR;
+            if s < 8 || s == 17 || s == 20 {
+                *b = ((i * 7 + s) % 253) as u8 | 1;
+            }
+        }
+        let disk = KappaBacking::from_image(&image);
+        let store = MemKappaStore::new();
+        let mut names = Vec::new();
+        disk.names_into(&store, &mut names).expect("names");
+        // Two occupied blocks, 0 and 2: 16 bytes of counts, then 33 a block.
+        assert_eq!(names.len(), 16 + 2 * 33);
+        assert_eq!(
+            store.approximate_count(),
+            2,
+            "the store holds blocks, not sectors"
+        );
+
+        let named = || {
+            let mut r = SnapshotReader::new(&names);
+            let copy = MemKappaStore::new();
+            for k in store.iterate() {
+                copy.put("blake3", store.get(&k).unwrap().unwrap().as_ref())
+                    .unwrap();
+            }
+            KappaBacking::from_names(Box::new(copy), &mut r).expect("from names")
+        };
+        let mut lazy = named();
+        assert!(lazy.index.is_empty() && lazy.blocks.len() == 2);
+        assert_eq!(lazy.to_image(), image, "the named disk reads as the disk");
+        let mut again = Vec::new();
+        lazy.names_into(&MemKappaStore::new(), &mut again)
+            .expect("names");
+        assert_eq!(again, names, "an unsplit disk names itself as it was named");
+
+        // A write of two bytes across sectors 16 and 17: block 2 splits, the rest stay named.
+        lazy.write_from(17 * DISK_SECTOR as u64 - 1, &[0xAA, 0xBB]);
+        image[17 * DISK_SECTOR - 1] = 0xAA;
+        image[17 * DISK_SECTOR] = 0xBB;
+        assert_eq!(lazy.blocks.len(), 1);
+        assert_eq!(lazy.to_image(), image);
+        let mut buf = vec![0u8; 3 * DISK_SECTOR];
+        lazy.read_into(15 * DISK_SECTOR as u64, &mut buf);
+        assert_eq!(buf, image[15 * DISK_SECTOR..18 * DISK_SECTOR]);
+
+        // Its names are those of the same content written whole.
+        let mut split = Vec::new();
+        lazy.names_into(&MemKappaStore::new(), &mut split)
+            .expect("names");
+        let mut whole = Vec::new();
+        KappaBacking::from_image(&image)
+            .names_into(&MemKappaStore::new(), &mut whole)
+            .expect("names");
+        assert_eq!(split, whole);
+
+        // A block past the disk's end is refused.
+        let mut bad = names.clone();
+        bad[16] = 9;
+        let mut r = SnapshotReader::new(&bad);
+        assert!(KappaBacking::from_names(Box::new(MemKappaStore::new()), &mut r).is_err());
+    }
+
     /// The κ-disk backing (`CC-7` over the substrate store) round-trips byte
     /// ranges faithfully, keeps all-zero sectors sparse, and dedups identical
     /// sectors to one κ — every read/write goes through the owned `KappaStore`.
@@ -5605,15 +6456,96 @@ mod tests {
         let mut got = vec![0u8; patch.len()];
         disk.read_into(off, &mut got);
         assert_eq!(&got, patch, "a straddling partial-sector write round-trips");
-        // Sector 1 is no longer fully zero (it received the tail of the patch).
+        // Sector 1 is no longer fully zero (it received the tail of the patch):
+        // its block is held as written, and content-addressed once it is kept.
         assert!(
-            disk.index.contains_key(&1),
-            "the written sector is now content-addressed"
+            matches!(disk.written.get(&0), Some(Written::Raw(_))),
+            "the written block is held raw"
+        );
+        disk.keep_written();
+        assert!(
+            matches!(disk.written.get(&0), Some(Written::Kept(_))),
+            "the written block is now content-addressed"
         );
         // Sector 2 (untouched) still shares sector 0's original κ.
         assert_eq!(
             disk.to_image()[2 * DISK_SECTOR..3 * DISK_SECTOR],
             image[0..DISK_SECTOR]
+        );
+    }
+
+    /// Writes are held as raw blocks and hashed only when the disk is named or
+    /// kept: whatever the mix of sector, block and straddling writes (and a block
+    /// written back to zeros), the disk reads, snapshots and names as a dense
+    /// image with the same writes, and keeping its raw blocks changes none of it.
+    #[test]
+    fn written_blocks_read_snapshot_and_name_as_the_dense_image() {
+        let blocks = 12usize;
+        let mut model = vec![0u8; blocks * DISK_BLOCK + 3 * DISK_SECTOR];
+        for (i, b) in model.iter_mut().enumerate().take(6 * DISK_BLOCK) {
+            *b = (i % 253 + 1) as u8;
+        }
+        let mut disk = KappaBacking::from_image(&model);
+        let write = |disk: &mut KappaBacking, model: &mut Vec<u8>, off: usize, data: &[u8]| {
+            disk.write_from(off as u64, data);
+            model[off..off + data.len()].copy_from_slice(data);
+        };
+        write(&mut disk, &mut model, 7, b"into the first sector");
+        write(&mut disk, &mut model, DISK_BLOCK - 5, b"across two blocks");
+        write(&mut disk, &mut model, 3 * DISK_BLOCK, &[0u8; DISK_BLOCK]); // a block back to zeros
+        write(&mut disk, &mut model, 8 * DISK_BLOCK + 100, b"into a hole");
+        write(
+            &mut disk,
+            &mut model,
+            blocks * DISK_BLOCK + 2 * DISK_SECTOR,
+            b"the tail",
+        );
+        let long: Vec<u8> = (0..3 * DISK_BLOCK + 77)
+            .map(|i| (i * 7 % 255) as u8)
+            .collect();
+        write(&mut disk, &mut model, 4 * DISK_BLOCK + 300, &long);
+        let same = |disk: &KappaBacking, model: &[u8]| {
+            let mut got = vec![0u8; model.len()];
+            disk.read_into(0, &mut got);
+            assert!(got == model, "the disk reads as the dense image");
+            assert!(
+                disk.to_image() == model,
+                "the disk snapshots as the dense image"
+            );
+            let dense = KappaBacking::from_image(model);
+            assert_eq!(disk.occupied_count(), dense.occupied_count());
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            disk.names_into(&MemKappaStore::new(), &mut a).unwrap();
+            dense.names_into(&MemKappaStore::new(), &mut b).unwrap();
+            assert_eq!(a, b, "the disk names as the dense image");
+        };
+        assert!(disk.written.values().all(|w| matches!(w, Written::Raw(_))));
+        same(&disk, &model);
+        disk.keep_written();
+        assert!(disk.written.values().all(|w| matches!(w, Written::Kept(_))));
+        assert!(
+            !disk.written.contains_key(&3),
+            "a block of zeros is not kept"
+        );
+        same(&disk, &model);
+        write(
+            &mut disk,
+            &mut model,
+            4 * DISK_BLOCK + 1,
+            b"again, into a kept block",
+        );
+        same(&disk, &model);
+        // Named, then resumed from those names over the store they went to.
+        let into = MemKappaStore::new();
+        let mut names = Vec::new();
+        disk.names_into(&into, &mut names).unwrap();
+        let back = KappaBacking::from_names(Box::new(into), &mut SnapshotReader::new(&names))
+            .unwrap_or_else(|_| panic!("resumes from its names"));
+        let mut got = vec![0u8; model.len()];
+        back.read_into(0, &mut got);
+        assert!(
+            got == model,
+            "the disk resumed from its names reads as the dense image"
         );
     }
 

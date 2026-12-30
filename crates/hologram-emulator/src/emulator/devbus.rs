@@ -33,9 +33,31 @@ const VIRTQ_DESC_F_WRITE: u16 = 2;
 pub(super) struct GuestRam<'a> {
     pub ram: &'a mut [u8],
     pub base: u64,
+    /// For a machine whose RAM arrives by name: makes pages present before a
+    /// device reads or writes them. `None` when all of RAM is there.
+    pub present: Option<&'a mut dyn Present>,
+    /// A core that compiles guest code watches its code pages: one byte a
+    /// 4 KiB page of `ram`, and a generation that moves when a device writes
+    /// a page whose byte is set (the byte is then cleared). `None` otherwise.
+    pub watch: Option<(&'a mut [u8], &'a mut u64)>,
+}
+
+/// Makes RAM present before a device reaches it (the x86-64 pager).
+pub(super) trait Present {
+    /// Make every page of `[at, at + len)`, offsets into `ram`, present.
+    fn ensure_range(&mut self, ram: &mut [u8], at: u64, len: u64);
 }
 
 impl GuestRam<'_> {
+    /// Make `[pa, pa + len)` present, when pages arrive by name.
+    #[inline]
+    fn ensure(&mut self, pa: u64, len: usize) {
+        if let Some(p) = self.present.as_deref_mut() {
+            if let Some(at) = pa.checked_sub(self.base) {
+                p.ensure_range(self.ram, at, len as u64);
+            }
+        }
+    }
     #[inline]
     fn off(&self, pa: u64, len: usize) -> Option<usize> {
         let o = pa.checked_sub(self.base)?;
@@ -46,7 +68,8 @@ impl GuestRam<'_> {
             None
         }
     }
-    fn rd(&self, pa: u64, width: usize) -> u64 {
+    fn rd(&mut self, pa: u64, width: usize) -> u64 {
+        self.ensure(pa, width);
         match self.off(pa, width) {
             Some(o) => {
                 let mut v = 0u64;
@@ -58,23 +81,42 @@ impl GuestRam<'_> {
             None => 0,
         }
     }
+    /// Bytes `o..o + len` of `ram` are about to be written.
+    #[inline]
+    fn touch(&mut self, o: usize, len: usize) {
+        if let Some((bits, gen)) = self.watch.as_mut() {
+            if len == 0 {
+                return;
+            }
+            for page in o >> 12..=(o + len - 1) >> 12 {
+                if let Some(b) = bits.get_mut(page) {
+                    if *b != 0 {
+                        *b = 0;
+                        **gen = gen.wrapping_add(1);
+                    }
+                }
+            }
+        }
+    }
     fn wr(&mut self, pa: u64, width: usize, v: u64) {
+        self.ensure(pa, width);
         if let Some(o) = self.off(pa, width) {
+            self.touch(o, width);
             for i in 0..width {
                 self.ram[o + i] = (v >> (8 * i)) as u8;
             }
         }
     }
-    pub(super) fn rd8(&self, a: u64) -> u8 {
+    pub(super) fn rd8(&mut self, a: u64) -> u8 {
         self.rd(a, 1) as u8
     }
-    pub(super) fn rd16(&self, a: u64) -> u16 {
+    pub(super) fn rd16(&mut self, a: u64) -> u16 {
         self.rd(a, 2) as u16
     }
-    pub(super) fn rd32(&self, a: u64) -> u32 {
+    pub(super) fn rd32(&mut self, a: u64) -> u32 {
         self.rd(a, 4) as u32
     }
-    pub(super) fn rd64(&self, a: u64) -> u64 {
+    pub(super) fn rd64(&mut self, a: u64) -> u64 {
         self.rd(a, 8)
     }
     pub(super) fn wr8(&mut self, a: u64, v: u8) {
@@ -86,7 +128,8 @@ impl GuestRam<'_> {
     pub(super) fn wr32(&mut self, a: u64, v: u32) {
         self.wr(a, 4, u64::from(v));
     }
-    pub(super) fn read_bytes(&self, pa: u64, dst: &mut [u8]) {
+    pub(super) fn read_bytes(&mut self, pa: u64, dst: &mut [u8]) {
+        self.ensure(pa, dst.len());
         match self.off(pa, dst.len()) {
             Some(o) => dst.copy_from_slice(&self.ram[o..o + dst.len()]),
             None => {
@@ -97,8 +140,12 @@ impl GuestRam<'_> {
         }
     }
     pub(super) fn write_bytes(&mut self, pa: u64, src: &[u8]) {
+        self.ensure(pa, src.len());
         match self.off(pa, src.len()) {
-            Some(o) => self.ram[o..o + src.len()].copy_from_slice(src),
+            Some(o) => {
+                self.touch(o, src.len());
+                self.ram[o..o + src.len()].copy_from_slice(src);
+            }
             None => {
                 for (i, b) in src.iter().enumerate() {
                     self.wr(pa + i as u64, 1, u64::from(*b));
@@ -110,7 +157,7 @@ impl GuestRam<'_> {
     /// Walk a descriptor chain from `head`, collecting `(addr, len, flags)` —
     /// shared by every device's queue servicing. `qsz` bounds a malformed loop.
     pub(super) fn collect_chain(
-        &self,
+        &mut self,
         desc_addr: u64,
         head: u16,
         qsz: usize,
@@ -197,6 +244,17 @@ pub(super) fn blk_mmio_write(dev: &mut VirtioBlk, off: u64, value: u32) -> bool 
 /// the κ-disk (VirtIO v1.2 §5.2). Returns `true` if the device IRQ must be
 /// raised (a used-ring update the driver should be notified of).
 pub(super) fn blk_service_queue(mem: &mut GuestRam, dev: &mut VirtioBlk) -> bool {
+    blk_service_queue_traced(mem, dev, None)
+}
+
+/// [`blk_service_queue`], and each request it answers appended to `trace`: what
+/// was asked, where, how much, the BLAKE3 name of the bytes that crossed, and the
+/// status. A lockstep run compares two machines by these records.
+pub(super) fn blk_service_queue_traced(
+    mem: &mut GuestRam,
+    dev: &mut VirtioBlk,
+    mut trace: Option<&mut Vec<super::BlkRecord>>,
+) -> bool {
     let qsz = dev.queue_num as u16;
     if dev.queue_ready == 0 || qsz == 0 {
         return false;
@@ -206,7 +264,7 @@ pub(super) fn blk_service_queue(mem: &mut GuestRam, dev: &mut VirtioBlk) -> bool
     while dev.last_avail != avail_idx {
         let slot = dev.last_avail % qsz;
         let head = mem.rd16(dev.avail_addr + 4 + 2 * u64::from(slot));
-        let written = blk_service_chain(mem, dev, head);
+        let written = blk_service_chain(mem, dev, head, trace.as_deref_mut());
         let used_idx = mem.rd16(dev.used_addr + 2);
         let ring = dev.used_addr + 4 + 8 * u64::from(used_idx % qsz);
         mem.wr32(ring, u32::from(head));
@@ -221,7 +279,12 @@ pub(super) fn blk_service_queue(mem: &mut GuestRam, dev: &mut VirtioBlk) -> bool
 
 /// Service one block request descriptor chain (header → data → status) against
 /// the κ-disk; returns the used-ring length (bytes written + the status byte).
-fn blk_service_chain(mem: &mut GuestRam, dev: &mut VirtioBlk, head: u16) -> u32 {
+fn blk_service_chain(
+    mem: &mut GuestRam,
+    dev: &mut VirtioBlk,
+    head: u16,
+    trace: Option<&mut Vec<super::BlkRecord>>,
+) -> u32 {
     let chain = mem.collect_chain(dev.desc_addr, head, dev.queue_num as usize);
     if chain.is_empty() {
         return 0;
@@ -254,6 +317,8 @@ fn blk_service_chain(mem: &mut GuestRam, dev: &mut VirtioBlk, head: u16) -> u32 
         return 1; // just the status byte
     };
     let mut status = VIRTIO_BLK_S_OK;
+    let mut crossed = trace.is_some().then(blake3::Hasher::new);
+    let mut bytes = 0u64;
     match req_type {
         VIRTIO_BLK_T_IN => {
             for (addr, len, _flags) in data {
@@ -268,6 +333,10 @@ fn blk_service_chain(mem: &mut GuestRam, dev: &mut VirtioBlk, head: u16) -> u32 
                 }
                 let mut buf = vec![0u8; n];
                 dev.disk.read_into(disk_off, &mut buf);
+                if let Some(h) = crossed.as_mut() {
+                    h.update(&buf);
+                    bytes += n as u64;
+                }
                 mem.write_bytes(*addr, &buf);
                 disk_off = end;
                 written += *len;
@@ -286,6 +355,10 @@ fn blk_service_chain(mem: &mut GuestRam, dev: &mut VirtioBlk, head: u16) -> u32 
                 }
                 let mut buf = vec![0u8; n];
                 mem.read_bytes(*addr, &mut buf);
+                if let Some(h) = crossed.as_mut() {
+                    h.update(&buf);
+                    bytes += n as u64;
+                }
                 dev.disk.write_from(disk_off, &buf);
                 disk_off = end;
             }
@@ -303,6 +376,15 @@ fn blk_service_chain(mem: &mut GuestRam, dev: &mut VirtioBlk, head: u16) -> u32 
     }
     let _ = VIRTQ_DESC_F_WRITE;
     mem.wr8(status_desc.0, status);
+    if let (Some(trace), Some(h)) = (trace, crossed) {
+        trace.push(super::BlkRecord {
+            kind: req_type,
+            sector,
+            bytes,
+            data: *h.finalize().as_bytes(),
+            status,
+        });
+    }
     written + 1
 }
 
@@ -408,9 +490,10 @@ fn p9_service_chain(mem: &mut GuestRam, dev: &mut Virtio9p, head: u16) -> u32 {
         if flags & VIRTQ_DESC_F_WRITE != 0 {
             writable.push((addr, len));
         } else {
-            for i in 0..u64::from(len) {
-                readable.push(mem.rd8(addr + i));
-            }
+            // One bulk copy a descriptor (and one pager check), not one a byte.
+            let at = readable.len();
+            readable.resize(at + len as usize, 0);
+            mem.read_bytes(addr, &mut readable[at..]);
         }
         guard += 1;
         if flags & VIRTQ_DESC_F_NEXT == 0 || guard > dev.queue_num {
@@ -427,12 +510,10 @@ fn p9_service_chain(mem: &mut GuestRam, dev: &mut Virtio9p, head: u16) -> u32 {
         if pos >= reply.len() {
             break;
         }
-        let n = ((*len as usize).min(reply.len() - pos)) as u32;
-        for i in 0..n {
-            mem.wr8(addr + u64::from(i), reply[pos + i as usize]);
-        }
-        pos += n as usize;
-        written += n;
+        let n = (*len as usize).min(reply.len() - pos);
+        mem.write_bytes(*addr, &reply[pos..pos + n]);
+        pos += n;
+        written += n as u32;
     }
     written
 }
@@ -583,7 +664,7 @@ pub(super) fn net_pump(mem: &mut GuestRam, dev: &mut VirtioNet) -> bool {
 
 /// Gather the bytes of a transmit descriptor chain (all descriptors carry
 /// guest-provided data: the `virtio_net_hdr` followed by the frame).
-fn net_gather(mem: &GuestRam, dev: &VirtioNet, q: usize, head: u16) -> Vec<u8> {
+fn net_gather(mem: &mut GuestRam, dev: &VirtioNet, q: usize, head: u16) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();
     let mut idx = head;
     let mut guard = 0u32;

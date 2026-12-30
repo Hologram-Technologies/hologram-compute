@@ -1,0 +1,34 @@
+# Guest flush: a save must complete, and synced files must survive a host SIGKILL.
+name: hv, guest flush
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/hologram-hv/**"
+      - ".github/workflows/hv-flush.yml"
+      - ".github/hv-guest.sh"
+  workflow_dispatch: {}
+
+concurrency:
+  group: hv-flush-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guest:
+    name: synced files survive a host kill
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - name: Open /dev/kvm
+        run: |
+          set -eu
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build a small guest and run the flush test
+        run: bash .github/hv-guest.sh synced
+        env:
+          HV_KVM_FLUSH: "1"

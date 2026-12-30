@@ -1,0 +1,13 @@
+[package]
+name = "hologram-hv-policy"
+description = "hologram-hv's policy: LexLean words proved in Lean and projected to Rust by `lexlean production build`, unedited."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+include = ["src/**/*.rs", "provenance/*.json", "Cargo.toml", "README.md"]
+
+[dev-dependencies]
+blake3 = { version = ">=1.8, <2" }

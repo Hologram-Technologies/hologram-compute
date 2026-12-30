@@ -92,6 +92,9 @@ node cc50-streaming-boot-test.mjs
 echo "==> running the amd64 (x86-64) devcontainer boot test in Chromium (CC-45: a stock linux/amd64 devcontainer assembled sparse into OPFS BOOTS on the x86-64 system core via the shipped X64Workspace paged-κ-disk path — the deployed amd64 boot)"
 node cc45-x64-boot-test.mjs
 
+echo "==> running the amd64 suspend/resume test in Chromium (a devcontainer suspended in one worker resumes in a fresh one, state intact)"
+node cc45-x64-resume-test.mjs
+
 echo "==> running the DEPLOYED provision->boot test in Chromium (a registry image pulled via DevcontainerProvision, assembled SPARSE into OPFS via the deployed assembleIntoOpfs, and BOOTED to userspace — the exact deployed provisioning path no other witness exercised; the regression guard for 'the deploy can't boot a real image')"
 node provision-boot-test.mjs
 

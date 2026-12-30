@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Legacy PC</title>
+<style>
+  body { margin: 0; background: #111; color: #ccc; font: 13px system-ui, sans-serif; display: grid; place-items: center; min-height: 100vh; }
+  canvas { image-rendering: pixelated; width: 800px; outline: none; background: #000; }
+  pre { margin: 8px 0 0; }
+</style>
+</head>
+<body>
+<div>
+  <canvas id="screen" tabindex="0" width="640" height="400"></canvas>
+  <pre id="stat">loading…</pre>
+</div>
+<script type="module">
+// The legacy PC in a tab: ?img=<url>&drive=fda|hda|cdrom[&vgabios=<url>].
+// Each animation frame advances the machine by the real time that passed, so the
+// guest's clock follows the wall clock while the machine itself stays deterministic.
+import init, { LegacyPc } from "./pkg/holospaces_web.js";
+await init();
+const q = new URLSearchParams(location.search);
+const drive = q.get("drive") || "fda";
+const get = async (u) => new Uint8Array(await (await fetch(u)).arrayBuffer());
+const pc = new LegacyPc(32);
+const vgabios = q.get("vgabios");
+if (vgabios) {
+  const rom = await get(vgabios);
+  const find = (pat) => { for (let i = 0; i < rom.length - pat.length; i++) if (pat.every((b, j) => rom[i + j] === b)) return i; return -1; };
+  const s16 = find([0, 0, 0x7e, 0x81, 0xa5, 0x81, 0x81, 0xbd, 0x99, 0x81, 0x81, 0x7e]) - 16;
+  const s8 = find([0x7e, 0x81, 0xa5, 0x81, 0xbd, 0x99, 0x81, 0x7e]) - 8;
+  pc.setFonts(rom.slice(s8, s8 + 2048), rom.slice(s16, s16 + 4096));
+}
+const t0 = performance.now();
+pc.attachImage(drive, await get(q.get("img")));
+pc.setEpoch(Date.now() / 1000);
+pc.powerOn(drive);
+
+// KeyboardEvent.code to scan code set 1 (0xE0-prefixed keys carry 0x100).
+const SC = {
+  Escape: 1, Digit1: 2, Digit2: 3, Digit3: 4, Digit4: 5, Digit5: 6, Digit6: 7, Digit7: 8, Digit8: 9, Digit9: 10, Digit0: 11,
+  Minus: 12, Equal: 13, Backspace: 14, Tab: 15, KeyQ: 16, KeyW: 17, KeyE: 18, KeyR: 19, KeyT: 20, KeyY: 21, KeyU: 22,
+  KeyI: 23, KeyO: 24, KeyP: 25, BracketLeft: 26, BracketRight: 27, Enter: 28, ControlLeft: 29, KeyA: 30, KeyS: 31,
+  KeyD: 32, KeyF: 33, KeyG: 34, KeyH: 35, KeyJ: 36, KeyK: 37, KeyL: 38, Semicolon: 39, Quote: 40, Backquote: 41,
+  ShiftLeft: 42, Backslash: 43, KeyZ: 44, KeyX: 45, KeyC: 46, KeyV: 47, KeyB: 48, KeyN: 49, KeyM: 50, Comma: 51,
+  Period: 52, Slash: 53, ShiftRight: 54, NumpadMultiply: 55, AltLeft: 56, Space: 57, CapsLock: 58,
+  F1: 59, F2: 60, F3: 61, F4: 62, F5: 63, F6: 64, F7: 65, F8: 66, F9: 67, F10: 68, F11: 87, F12: 88,
+  ArrowUp: 0x148, ArrowLeft: 0x14b, ArrowRight: 0x14d, ArrowDown: 0x150, Home: 0x147, End: 0x14f,
+  PageUp: 0x149, PageDown: 0x151, Insert: 0x152, Delete: 0x153, ControlRight: 0x11d, AltRight: 0x138,
+};
+const canvas = document.getElementById("screen");
+const key = (e, down) => {
+  const sc = SC[e.code];
+  if (sc === undefined) return;
+  e.preventDefault();
+  if (sc & 0x100) pc.key(0xe0, true);
+  pc.key(sc & 0xff, down);
+};
+canvas.addEventListener("keydown", (e) => key(e, true));
+canvas.addEventListener("keyup", (e) => key(e, false));
+canvas.focus();
+
+const ctx = canvas.getContext("2d");
+const stat = document.getElementById("stat");
+let last = performance.now(), insns = 0, firstFrame = 0, wall = 0;
+const tick = (t) => {
+  const dt = Math.min(t - last, 100);
+  last = t;
+  const a = performance.now();
+  pc.runFor(dt, 4e6);
+  wall += performance.now() - a;
+  const [w, h] = pc.frame();
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(pc.frameRgba().buffer), w, h), 0, 0);
+  if (!firstFrame) firstFrame = performance.now() - t0;
+  const n = pc.instructions();
+  stat.textContent = `first frame ${firstFrame.toFixed(0)} ms · virtual ${(pc.virtualMs() / 1000).toFixed(1)} s · ` +
+    `${(n / 1e6).toFixed(1)} M instructions · ${(n / wall / 1e3).toFixed(1)} MIPS while running`;
+  window.pcState = { text: pc.screenText(), insns: n, virtualMs: pc.virtualMs(), mips: n / wall / 1e3, firstFrame };
+  requestAnimationFrame(tick);
+};
+requestAnimationFrame(tick);
+window.pc = pc;
+</script>
+</body>
+</html>

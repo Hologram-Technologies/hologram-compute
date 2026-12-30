@@ -28,7 +28,7 @@ stored once; no serialize/deserialize seam.
 ## ADR-003: Everything through the substrate — compose hologram’s executor and runtime
 
 **Status:** Accepted. **Context:** Compute is the
-[hologram](https://github.com/Hologram-Technologies/hologram) `.holo`
+[hologram](https://github.com/Hologram-Technologies/hologram-compute) `.holo`
 executor; deployment is hologram’s ContainerRuntime. Bypassing the
 substrate would create a parallel medium. **Decision:** holospaces runs
 a tensor `.holo` via hologram’s executor and a Wasm code module through
@@ -157,7 +157,7 @@ reasoning conflated the **image** with its **reference**: a recompiled
 userland runs only what was recompiled — it cannot run an arbitrary OS —
 whereas an emulator can, and an emulator over κ-addressed content
 reintroduces no location. The
-[hologram](https://github.com/Hologram-Technologies/hologram) substrate
+[hologram](https://github.com/Hologram-Technologies/hologram-compute) substrate
 already provides the mechanism (ADR-006): **code is κ-addressed, and
 arbitrary code is imported by κ, verified by re-derivation, and
 instantiated** (hologram’s driver-import witnesses — real Wasm drivers

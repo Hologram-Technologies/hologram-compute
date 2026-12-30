@@ -1,6 +1,6 @@
 name: Publish · PyPI
 
-# Publishes the Python SDK (dist `uor-hologram`, import `hologram`) to PyPI via OIDC TRUSTED
+# Publishes the Python SDK (dist `hologram-sdk`, import `hologram`) to PyPI via OIDC TRUSTED
 # PUBLISHING — there is NO PYPI_API_TOKEN. It is a NATIVE package: setup.py compiles `hologram-ffi`
 # and bundles `_hologram_ffi.<ext>`, loaded via ctypes. ctypes has no CPython ABI, so one
 # `py3-none-<platform>` wheel serves every Python 3.x — hence a per-OS/arch wheel MATRIX (like the
@@ -8,7 +8,7 @@ name: Publish · PyPI
 # workspace isn't in it), so shipping one would make `pip install` fail wherever no wheel matches.
 #
 # Trusted publisher (or a "pending publisher" before the first release — PyPI allows pre-config) on
-# pypi.org: project uor-hologram · owner Hologram-Technologies · repo hologram · workflow
+# pypi.org: project hologram-sdk · owner Hologram-Technologies · repo hologram-compute · workflow
 # publish-pypi.yml · environment (blank). No token `gate` job — OIDC can't be probed from a secret,
 # so an unconfigured publisher just fails the publish step loudly. If the trusted publisher requires
 # a GitHub Environment, add `environment: <name>` to the publish job to match.

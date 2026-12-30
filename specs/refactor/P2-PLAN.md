@@ -42,7 +42,7 @@ Source-import churn is small and mechanical — total ~76 references:
    chore/hologram-head-sync` (or a `git read-tree` merge). Preserves holospaces' commit
    history under `spaces/`. One-time, deliberate — brings another repo's history in.
 2. **Repoint Cargo** — replace holospaces' `[workspace.dependencies]` git pins (all on
-   `Hologram-Technologies/hologram` rev `22b0ce1`) with **path deps** on the consolidated
+   `Hologram-Technologies/hologram-compute` rev `22b0ce1`) with **path deps** on the consolidated
    crates + the right feature flags (`hologram-net` `live`/`tcp`, `hologram-runtime`
    `engine-wasmtime`/`engine-wasmi`). Fold holospaces' members into the root workspace (or
    keep a nested workspace — decide at import; root membership gives one lockfile + one RZ gate).

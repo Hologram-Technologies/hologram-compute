@@ -37,6 +37,9 @@ members = [
     "crates/hologram-store",
     "crates/hologram-runtime",
     "crates/hologram-emulator",
+    "crates/hologram-hv",
+    "crates/hologram-hv-policy",
+    "crates/hologram-hv/agent",
     "spaces/holospaces",
     "spaces/holospaces-node",
 ]
@@ -91,7 +94,7 @@ edition = "2021"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 authors = ["UOR Foundation"]
-repository = "https://github.com/Hologram-Technologies/hologram"
+repository = "https://github.com/Hologram-Technologies/hologram-compute"
 
 [workspace.dependencies]
 hologram-types    = { version = "=0.14.0", path = "crates/hologram-types", default-features = false }
@@ -112,6 +115,7 @@ hologram-net            = { version = "=0.14.0", path = "crates/hologram-net", d
 hologram-store          = { version = "=0.14.0", path = "crates/hologram-store", default-features = false }
 hologram-runtime        = { version = "=0.14.0", path = "crates/hologram-runtime", default-features = false }
 hologram-emulator       = { version = "=0.14.0", path = "crates/hologram-emulator", default-features = false }
+hologram-hv-policy      = { version = "=0.14.0", path = "crates/hologram-hv-policy" }
 
 async-trait        = "0.1"
 spin               = { version = "0.9", default-features = false, features = ["spin_mutex"] }
@@ -120,7 +124,7 @@ redb               = "4"
 # second, non-κ naming surface (SPINE-1 violation) — we replaced it with a pure-κ TCP
 # transport: `hologram-net-tcp` (κ-XOR Kademlia, peers identified by `address_bytes(PeerEndpoint)`,
 # verify-on-receipt at every hop). See architecture §11.1.
-wasmtime           = { version = "=48.0.10", default-features = false, features = ["cranelift", "runtime"] }
+wasmtime           = { version = "=48.0.12", default-features = false, features = ["cranelift", "runtime"] }
 
 uor-foundation     = "0.5.2"
 uor-foundation-sdk = "0.5.2"

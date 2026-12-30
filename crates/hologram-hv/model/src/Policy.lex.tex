@@ -1,0 +1,437 @@
+\begin{lexlean}{Policy}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\title{Native machine policy}
+\begin{semanticmodule}
+definition{name: engineNative, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: engineEmulator, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{
+  name: hvEngine,
+  parameters: [app : Nat, hypervisor : Nat, permitted : Nat],
+  result: Nat,
+  body: (if ((app =? 1) && ((hypervisor =? 1) && (permitted =? 1))) then (engineNative) else (engineEmulator)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: stateAsleep, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: stateWaking, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: stateAwake, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: stateSleeping, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: stateRunning, parameters: [], result: Nat, body: 4, executable: true}
+
+definition{name: stateSleepingAlone, parameters: [], result: Nat, body: 5, executable: true}
+
+definition{name: callWake, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: callSleep, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: callRun, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: callType, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: callConsole, parameters: [], result: Nat, body: 4, executable: true}
+
+definition{name: callFiles, parameters: [], result: Nat, body: 5, executable: true}
+
+definition{name: callStop, parameters: [], result: Nat, body: 6, executable: true}
+
+definition{name: callLook, parameters: [], result: Nat, body: 7, executable: true}
+
+definition{name: callInput, parameters: [], result: Nat, body: 8, executable: true}
+
+definition{name: callForward, parameters: [], result: Nat, body: 9, executable: true}
+
+definition{name: callScreen, parameters: [], result: Nat, body: 10, executable: true}
+
+definition{name: answerAllow, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: answerBusy, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: answerUnknownCall, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: answerNoGrant, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: answerWakeFirst, parameters: [], result: Nat, body: 4, executable: true}
+
+definition{name: answerNoHelper, parameters: [], result: Nat, body: 5, executable: true}
+
+definition{name: windowOwn, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{
+  name: hvGrant,
+  parameters: [window : Nat, call : Nat],
+  result: Bool,
+  body: ((window =? (windowOwn)) && (call <? 11)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: withoutHelper,
+  parameters: [state : Nat, helper : Nat],
+  result: Bool,
+  body: ((state =? (stateRunning)) || ((state =? (stateSleepingAlone)) || (not (helper =? 1)))),
+  executable: true
+}
+
+definition{
+  name: hvCall,
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  result: Nat,
+  body: (if (10 <? call) then (answerUnknownCall) else (if (not (window =? (windowOwn))) then (answerNoGrant) else (if (((call =? (callRun)) || (call =? (callFiles))) && (withoutHelper state helper)) then (answerNoHelper) else (if (call =? (callConsole)) then (answerAllow) else (if ((4 <? state) || ((state =? (stateWaking)) || (state =? (stateSleeping)))) then (answerBusy) else (if ((call =? (callRun)) || ((call =? (callType)) || (6 <? call))) then (if ((state =? (stateAwake)) || (state =? (stateRunning))) then (answerAllow) else (answerWakeFirst)) else (answerAllow))))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: eventWake, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: eventReady, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: eventSleep, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: eventSlept, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: eventFailed, parameters: [], result: Nat, body: 4, executable: true}
+
+definition{name: eventHalted, parameters: [], result: Nat, body: 5, executable: true}
+
+definition{name: eventRunning, parameters: [], result: Nat, body: 6, executable: true}
+
+definition{name: eventNone, parameters: [], result: Nat, body: 7, executable: true}
+
+definition{
+  name: hvNext,
+  parameters: [state : Nat, event : Nat],
+  result: Nat,
+  body: (if (5 <? state) then (stateAsleep) else (if ((state =? (stateAsleep)) && (event =? (eventWake))) then (stateWaking) else (if ((state =? (stateWaking)) && (event =? (eventReady))) then (stateAwake) else (if ((state =? (stateWaking)) && (event =? (eventRunning))) then (stateRunning) else (if ((state =? (stateWaking)) && (event =? (eventFailed))) then (stateAsleep) else (if ((state =? (stateAwake)) && (event =? (eventSleep))) then (stateSleeping) else (if ((state =? (stateRunning)) && (event =? (eventSleep))) then (stateSleepingAlone) else (if (((state =? (stateAwake)) || (state =? (stateRunning))) && (event =? (eventHalted))) then (stateAsleep) else (if (((state =? (stateSleeping)) || (state =? (stateSleepingAlone))) && (event =? (eventSlept))) then (stateAsleep) else (if ((state =? (stateSleeping)) && (event =? (eventFailed))) then (stateAwake) else (if ((state =? (stateSleepingAlone)) && (event =? (eventFailed))) then (stateRunning) else state))))))))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: egressAllow, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: egressNotListed, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: egressPrivate, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: egressPort, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{
+  name: privateV4,
+  parameters: [a : Nat, b : Nat, c : Nat, d : Nat],
+  result: Bool,
+  body: ((255 <? a) || ((255 <? b) || ((255 <? c) || ((255 <? d) || ((a =? 0) || ((a =? 10) || ((a =? 127) || ((223 <? a) || (((a =? 100) && ((63 <? b) && (b <? 128))) || (((a =? 169) && (b =? 254)) || (((a =? 172) && ((15 <? b) && (b <? 32))) || (((a =? 192) && (b =? 168)) || (((a =? 192) && ((b =? 0) && ((c =? 0) || (c =? 2)))) || (((a =? 198) && ((b =? 18) || (b =? 19))) || (((a =? 198) && ((b =? 51) && (c =? 100))) || ((a =? 203) && ((b =? 0) && (c =? 113)))))))))))))))))),
+  executable: true
+}
+
+definition{
+  name: webPort,
+  parameters: [port : Nat],
+  result: Bool,
+  body: ((port =? 80) || (port =? 443)),
+  executable: true
+}
+
+definition{
+  name: hvEgress4,
+  parameters: [a : Nat, b : Nat, c : Nat, d : Nat, port : Nat, listed : Nat],
+  result: Nat,
+  body: (if (privateV4 a b c d) then (egressPrivate) else (if (not (listed =? 1)) then (egressNotListed) else (if (webPort port) then (egressAllow) else (egressPort)))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: globalV6,
+  parameters: [g0 : Nat, g1 : Nat],
+  result: Bool,
+  body: ((8191 <? g0) && ((g0 <? 16384) && ((not (g0 =? 8194)) && (not ((g0 =? 8193) && ((g1 <? 512) || (g1 =? 3512))))))),
+  executable: true
+}
+
+definition{
+  name: hvEgress6,
+  parameters: [g0 : Nat, g1 : Nat, port : Nat, listed : Nat],
+  result: Nat,
+  body: (if (not (globalV6 g0 g1)) then (egressPrivate) else (if (not (listed =? 1)) then (egressNotListed) else (if (webPort port) then (egressAllow) else (egressPort)))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: foldByte,
+  parameters: [b : Nat],
+  result: Nat,
+  body: (if ((64 <? b) && (b <? 91)) then (b + 32) else b),
+  executable: true
+}
+
+definition{
+  name: byteOr,
+  parameters: [s : Bytes, i : Nat],
+  result: Nat,
+  body: (match (prim index s i : (Option UInt8))
+    | Option.none => 256
+    | Option.some b => (prim to_nat b : Nat)),
+  axioms: [Quot.sound, propext],
+  executable: true
+}
+
+definition{
+  name: nameByte,
+  parameters: [b : Nat],
+  result: Bool,
+  body: (((96 <? b) && (b <? 123)) || (((47 <? b) && (b <? 58)) || ((b =? 45) || (b =? 46)))),
+  executable: true
+}
+
+definition{
+  name: nameFrom,
+  parameters: [s : Bytes, i : Nat, fuel : Nat],
+  result: Bool,
+  body: (match fuel
+    | Nat.zero => true
+    | Nat.succ rest => ((nameByte (foldByte (byteOr s i))) && (nameFrom s (i + 1) rest))),
+  axioms: [Quot.sound, propext],
+  executable: true,
+  recursive_argument: fuel
+}
+
+definition{
+  name: sameFrom,
+  parameters: [h : Bytes, hi : Nat, e : Bytes, ei : Nat, fuel : Nat],
+  result: Bool,
+  body: (match fuel
+    | Nat.zero => true
+    | Nat.succ rest => (((foldByte (byteOr h hi)) =? (foldByte (byteOr e ei))) && (sameFrom h (hi + 1) e (ei + 1) rest))),
+  axioms: [Quot.sound, propext],
+  executable: true,
+  recursive_argument: fuel
+}
+
+definition{
+  name: nameMatches,
+  parameters: [host : Bytes, entry : Bytes],
+  result: Bool,
+  body: (let hl : Nat := (prim length host : Nat); (let el : Nat := (prim length entry : Nat); ((0 <? el) && (if (hl =? el) then (sameFrom host 0 entry 0 el) else ((el <? hl) && (((byteOr host (prim subtract (prim subtract hl el : Nat) 1 : Nat)) =? 46) && (sameFrom host (prim subtract hl el : Nat) entry 0 el))))))),
+  axioms: [Quot.sound, propext],
+  executable: true
+}
+
+definition{
+  name: anyMatches,
+  parameters: [host : Bytes, allow : (List Bytes)],
+  result: Bool,
+  body: (match allow
+    | List.nil => false
+    | List.cons entry rest => ((nameMatches host entry) || (anyMatches host rest))),
+  axioms: [Quot.sound, propext],
+  executable: true,
+  recursive_argument: allow
+}
+
+definition{
+  name: hvListed,
+  parameters: [host : Bytes, allow : (List Bytes)],
+  result: Bool,
+  body: (let hl : Nat := (prim length host : Nat); ((0 <? hl) && ((hl <? 254) && ((nameFrom host 0 hl) && (anyMatches host allow))))),
+  axioms: [Quot.sound, propext],
+  executable: true,
+  production: {effects: [allocation, overflow, recursion], targets: [rust-std]}
+}
+
+definition{
+  name: hvScreen,
+  parameters: [width : Nat, height : Nat],
+  result: Bool,
+  body: ((319 <? width) && ((width <? 7681) && ((199 <? height) && (height <? 4321)))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: inputKey, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: inputMove, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: inputButton, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: inputWheel, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{
+  name: hvInput,
+  parameters: [kind : Nat, a : Nat, b : Nat],
+  result: Bool,
+  body: (if (kind =? (inputKey)) then ((0 <? a) && ((a <? 248) && (b <? 2))) else (if (kind =? (inputMove)) then ((a <? 32768) && (b <? 32768)) else (if (kind =? (inputButton)) then ((271 <? a) && ((a <? 277) && (b <? 2))) else ((kind =? (inputWheel)) && ((a <? 12001) && (b <? 12001)))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: forwardAllow, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: forwardGuestPort, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: forwardHostPort, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: hvForward,
+  parameters: [guest : Nat, host : Nat],
+  result: Nat,
+  body: (if ((guest =? 0) || (65535 <? guest)) then (forwardGuestPort) else (if ((65535 <? host) || ((0 <? host) && (host <? 1024))) then (forwardHostPort) else (forwardAllow))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: drawSoftware, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: drawGpu, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{
+  name: hvGpu,
+  parameters: [window : Nat, gpu : Nat, renderer : Nat],
+  result: Nat,
+  body: (if ((window =? (windowOwn)) && ((gpu =? 1) && (renderer =? 1))) then (drawGpu) else (drawSoftware)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: gpuAdmit, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: gpuNoContext, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: gpuNoResource, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: gpuNoCommand, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: gpuContextMake, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: gpuContextUse, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: gpuContextResource, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: gpuResourceMake, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: gpuResourceUse, parameters: [], result: Nat, body: 4, executable: true}
+
+definition{
+  name: hvGpuAdmit,
+  parameters: [kind : Nat, context : Nat, contextKnown : Nat, resourceKnown : Nat, contexts : Nat, resources : Nat],
+  result: Nat,
+  body: (if (kind =? (gpuContextMake)) then (if ((0 <? context) && ((contextKnown =? 0) && (contexts <? 256))) then (gpuAdmit) else (gpuNoContext)) else (if (kind =? (gpuContextUse)) then (if (contextKnown =? 1) then (gpuAdmit) else (gpuNoContext)) else (if (kind =? (gpuContextResource)) then (if (contextKnown =? 1) then (if (resourceKnown =? 1) then (gpuAdmit) else (gpuNoResource)) else (gpuNoContext)) else (if (kind =? (gpuResourceMake)) then (if ((resourceKnown =? 0) && (resources <? 65536)) then (gpuAdmit) else (gpuNoResource)) else (if (kind =? (gpuResourceUse)) then (if (resourceKnown =? 1) then (gpuAdmit) else (gpuNoResource)) else (gpuNoCommand)))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: pageFill, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: pageZero, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: pageStop, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: hvPage,
+  parameters: [named : Nat, read : Nat, matches : Nat],
+  result: Nat,
+  body: (if (named =? 0) then (pageZero) else (if ((named =? 1) && ((read =? 1) && (matches =? 1))) then (pageFill) else (pageStop))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: fillDone, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: fillThere, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: fillOther, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: hvFilled,
+  parameters: [answer : Nat],
+  result: Bool,
+  body: ((answer =? (fillDone)) || (answer =? (fillThere))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvAppend,
+  parameters: [locked : Nat, same : Nat],
+  result: Bool,
+  body: ((locked =? 1) && (same =? 1)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: fillAgain, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{
+  name: hvAgain,
+  parameters: [answer : Nat],
+  result: Bool,
+  body: (answer =? (fillAgain)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvRelease,
+  parameters: [halted : Nat, running : Nat],
+  result: Bool,
+  body: ((halted =? 1) && (running =? 0)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: phaseRun, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: phaseStop, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: phaseSave, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: allStopped,
+  parameters: [stopped : Nat, vcpus : Nat, ended : Nat],
+  result: Bool,
+  body: ((0 <? vcpus) && ((stopped =? vcpus) && (ended =? 1))),
+  executable: true
+}
+
+definition{
+  name: hvPhase,
+  parameters: [asked : Nat, stopped : Nat, vcpus : Nat, ended : Nat],
+  result: Nat,
+  body: (if (asked =? 0) then (phaseRun) else (if (allStopped stopped vcpus ended) then (phaseSave) else (phaseStop))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: recordGood, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: recordSkip, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: recordTail, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: recordUnreadable, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: afterAtEnd, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: afterGood, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: afterUnknown, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: hvRecord,
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  result: Nat,
+  body: (if ((read =? 1) && (matches =? 1)) then (recordGood) else (if (read =? 0) then (if ((damaged =? 0) && (alone =? 1)) then (recordTail) else (recordUnreadable)) else (if ((read =? 1) && ((after =? (afterAtEnd)) || (after =? (afterGood)))) then (recordSkip) else (recordUnreadable)))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+\end{semanticmodule}
+\end{lexlean}

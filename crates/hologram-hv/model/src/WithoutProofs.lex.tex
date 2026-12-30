@@ -1,0 +1,375 @@
+\begin{lexlean}{WithoutProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\importmodule{Without}
+\title{Native machine policy proofs}
+\begin{semanticmodule}
+definition{
+  name: differ,
+  parameters: [one : Bool, other : Bool],
+  result: Bool,
+  body: ((one && (not other)) || ((not one) && other))
+}
+
+definition{
+  name: breaksStartsWithoutExactly,
+  parameters: [code : Nat, tries : Nat, image : Nat],
+  result: Bool,
+  body: (differ ((Without::hvStartWithout code tries image) =? 0) ((image =? 0) && ((code =? 12) || ((code =? 13) || ((code =? 17) || ((code =? 15) && (1 <? tries)))))))
+}
+
+theorem{
+  name: startsWithoutExactly,
+  parameters: [code : Nat, tries : Nat, image : Nat],
+  statement: ((breaksStartsWithoutExactly code tries image) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Without::codeDiskBlock,
+      Without::codeSleepLost,
+      Without::codeSleepPart,
+      Without::codeSleepRead,
+      Without::hvStartWithout,
+      Without::imageSame,
+      Without::withoutNotOffered,
+      Without::withoutOffered,
+      Without::withoutOtherImage,
+      Without::withoutStart,
+      breaksStartsWithoutExactly,
+      differ
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksTryAgainComesFirst,
+  parameters: [tries : Nat, image : Nat],
+  result: Bool,
+  body: ((tries <? 2) && (not ((Without::hvStartWithout 15 tries image) =? 1)))
+}
+
+theorem{
+  name: tryAgainComesFirst,
+  parameters: [tries : Nat, image : Nat],
+  statement: ((breaksTryAgainComesFirst tries image) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Without::codeDiskBlock,
+      Without::codeSleepLost,
+      Without::codeSleepPart,
+      Without::codeSleepRead,
+      Without::hvStartWithout,
+      Without::imageSame,
+      Without::withoutNotOffered,
+      Without::withoutOffered,
+      Without::withoutOtherImage,
+      Without::withoutStart,
+      breaksTryAgainComesFirst
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksNeverOverAnotherImage,
+  parameters: [code : Nat, tries : Nat, image : Nat],
+  result: Bool,
+  body: ((image =? 1) && ((Without::hvStartWithout code tries image) =? 0))
+}
+
+theorem{
+  name: neverOverAnotherImage,
+  parameters: [code : Nat, tries : Nat, image : Nat],
+  statement: ((breaksNeverOverAnotherImage code tries image) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Without::codeDiskBlock,
+      Without::codeSleepLost,
+      Without::codeSleepPart,
+      Without::codeSleepRead,
+      Without::hvStartWithout,
+      Without::imageSame,
+      Without::withoutNotOffered,
+      Without::withoutOffered,
+      Without::withoutOtherImage,
+      Without::withoutStart,
+      breaksNeverOverAnotherImage
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksNotKnownNeverStarts,
+  parameters: [code : Nat, tries : Nat, marked : Nat, markSame : Nat, listed : Nat, listSame : Nat],
+  result: Bool,
+  body: (((not (marked =? 1)) && (not (listed =? 1))) && ((Without::hvStartWithout code tries (Without::hvImage marked markSame listed listSame)) =? 0))
+}
+
+theorem{
+  name: notKnownNeverStarts,
+  parameters: [code : Nat, tries : Nat, marked : Nat, markSame : Nat, listed : Nat, listSame : Nat],
+  statement: ((breaksNotKnownNeverStarts code tries marked markSame listed listSame) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Without::codeDiskBlock,
+      Without::codeSleepLost,
+      Without::codeSleepPart,
+      Without::codeSleepRead,
+      Without::hvImage,
+      Without::hvStartWithout,
+      Without::imageAnother,
+      Without::imageNotKnown,
+      Without::imageSame,
+      Without::withoutNotOffered,
+      Without::withoutOffered,
+      Without::withoutOtherImage,
+      Without::withoutStart,
+      breaksNotKnownNeverStarts
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksNoDeadEnd,
+  parameters: [code : Nat, tries : Nat],
+  result: Bool,
+  body: ((((code =? 12) || (code =? 13)) || ((code =? 15) || (code =? 17))) && ((1 <? tries) && (not ((Without::hvStartWithout code tries 0) =? 0))))
+}
+
+theorem{
+  name: noDeadEnd,
+  parameters: [code : Nat, tries : Nat],
+  statement: ((breaksNoDeadEnd code tries) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Without::codeDiskBlock,
+      Without::codeSleepLost,
+      Without::codeSleepPart,
+      Without::codeSleepRead,
+      Without::hvStartWithout,
+      Without::imageSame,
+      Without::withoutNotOffered,
+      Without::withoutOffered,
+      Without::withoutOtherImage,
+      Without::withoutStart,
+      breaksNoDeadEnd
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksTheMarkDecides,
+  parameters: [markSame : Nat, listed : Nat, listSame : Nat],
+  result: Bool,
+  body: (differ ((Without::hvImage 1 markSame listed listSame) =? 0) (markSame =? 1))
+}
+
+theorem{
+  name: theMarkDecides,
+  parameters: [markSame : Nat, listed : Nat, listSame : Nat],
+  statement: ((breaksTheMarkDecides markSame listed listSame) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Without::hvImage,
+      Without::imageAnother,
+      Without::imageNotKnown,
+      Without::imageSame,
+      breaksTheMarkDecides,
+      differ
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksAnUnknownCodeSaysAnythingElse,
+  parameters: [code : Nat, ran : Nat, tries : Nat],
+  result: Bool,
+  body: (differ ((Without::hvSay code ran tries) =? 0) ((code =? 0) || ((code =? 14) || ((code =? 16) || (22 <? code)))))
+}
+
+theorem{
+  name: anUnknownCodeSaysAnythingElse,
+  parameters: [code : Nat, ran : Nat, tries : Nat],
+  statement: ((breaksAnUnknownCodeSaysAnythingElse code ran tries) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Without::codeLast,
+      Without::codeSleepPart,
+      Without::codeSleepRead,
+      Without::hvSay,
+      Without::sayAnythingElse,
+      Without::sayPartWhileRunning,
+      Without::sayReadAgain,
+      breaksAnUnknownCodeSaysAnythingElse,
+      differ
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksEverySentenceExists,
+  parameters: [code : Nat, ran : Nat, tries : Nat],
+  result: Bool,
+  body: (22 <? (Without::hvSay code ran tries))
+}
+
+theorem{
+  name: everySentenceExists,
+  parameters: [code : Nat, ran : Nat, tries : Nat],
+  statement: ((breaksEverySentenceExists code ran tries) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Without::codeLast,
+      Without::codeSleepPart,
+      Without::codeSleepRead,
+      Without::hvSay,
+      Without::sayAnythingElse,
+      Without::sayPartWhileRunning,
+      Without::sayReadAgain,
+      breaksEverySentenceExists
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: stepOffers,
+  parameters: [step : Nat],
+  result: Bool,
+  body: ((step =? 2) || (step =? 4))
+}
+
+definition{
+  name: breaksAnOfferIsAlwaysKept,
+  parameters: [code : Nat, ran : Nat, tries : Nat, image : Nat],
+  result: Bool,
+  body: (differ (stepOffers (Without::hvSayStep (Without::hvSay code ran tries) image)) ((Without::hvStartWithout code tries image) =? 0))
+}
+
+theorem{
+  name: anOfferIsAlwaysKept,
+  parameters: [code : Nat, ran : Nat, tries : Nat, image : Nat],
+  statement: ((breaksAnOfferIsAlwaysKept code ran tries image) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Without::codeDiskBlock,
+      Without::codeLast,
+      Without::codeLastWithStep,
+      Without::codeSleepLost,
+      Without::codeSleepPart,
+      Without::codeSleepRead,
+      Without::hvSay,
+      Without::hvSayStep,
+      Without::hvStartWithout,
+      Without::imageAnother,
+      Without::imageSame,
+      Without::sayAnythingElse,
+      Without::sayPartWhileRunning,
+      Without::sayReadAgain,
+      Without::stepAgain,
+      Without::stepAgainOrWithout,
+      Without::stepAnother,
+      Without::stepNone,
+      Without::stepWithout,
+      Without::withoutNotOffered,
+      Without::withoutOffered,
+      Without::withoutOtherImage,
+      Without::withoutStart,
+      breaksAnOfferIsAlwaysKept,
+      differ,
+      stepOffers
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: withoutByExample,
+  parameters: [],
+  statement: ((cons (Without::hvStartWithout 0 0 0) (cons (Without::hvStartWithout 12 1 2) (cons (Without::hvStartWithout 13 1 0) (cons (Without::hvStartWithout 13 1 2) (cons (Without::hvStartWithout 15 1 0) (cons (Without::hvStartWithout 15 2 0) (cons (Without::hvStartWithout 17 1 0) (cons (Without::hvStartWithout 13 1 1) (nil Nat))))))))) = (cons 1 (cons 2 (cons 0 (cons 2 (cons 1 (cons 0 (cons 0 (cons 2 (nil Nat)))))))))),
+  proof: reflexivity{},
+  axioms: []
+}
+
+theorem{
+  name: sayByExample,
+  parameters: [],
+  statement: ((cons (Without::hvSay 13 0 1) (cons (Without::hvSay 13 1 1) (cons (Without::hvSay 15 0 1) (cons (Without::hvSay 15 0 2) (cons (Without::hvSay 9 0 1) (cons (Without::hvSay 99 0 1) (nil Nat))))))) = (cons 13 (cons 14 (cons 15 (cons 16 (cons 9 (cons 0 (nil Nat)))))))),
+  proof: reflexivity{},
+  axioms: []
+}
+
+theorem{
+  name: stepsOnAnotherOrUnknownImage,
+  parameters: [],
+  statement: ((cons (Without::hvSayStep 12 2) (cons (Without::hvSayStep 13 2) (cons (Without::hvSayStep 14 2) (cons (Without::hvSayStep 16 2) (cons (Without::hvSayStep 17 2) (cons (Without::hvSayStep 12 1) (cons (Without::hvSayStep 17 1) (nil Nat)))))))) = (cons 1 (cons 1 (cons 1 (cons 1 (cons 3 (cons 3 (cons 3 (nil Nat))))))))),
+  proof: reflexivity{},
+  axioms: []
+}
+
+definition{
+  name: breaksNotNowIsNeverGone,
+  parameters: [what : Nat, image : Nat],
+  result: Bool,
+  body: ((Without::hvStartWithout (Without::hvReadCode what 2) 1 image) =? 0)
+}
+
+theorem{
+  name: notNowIsNeverGone,
+  parameters: [what : Nat, image : Nat],
+  statement: ((breaksNotNowIsNeverGone what image) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Without::codeDiskBlock,
+      Without::codeDiskMissing,
+      Without::codeSleepLost,
+      Without::codeSleepPart,
+      Without::codeSleepRead,
+      Without::hvReadCode,
+      Without::hvStartWithout,
+      Without::imageSame,
+      Without::readNotNow,
+      Without::readPage,
+      Without::readRecord,
+      Without::readWhole,
+      Without::withoutNotOffered,
+      Without::withoutOffered,
+      Without::withoutOtherImage,
+      Without::withoutStart,
+      breaksNotNowIsNeverGone
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: everyReadCode,
+  parameters: [],
+  statement: ((cons (Without::hvReadCode 1 0) (cons (Without::hvReadCode 1 1) (cons (Without::hvReadCode 1 2) (cons (Without::hvReadCode 2 0) (cons (Without::hvReadCode 2 1) (cons (Without::hvReadCode 2 2) (cons (Without::hvReadCode 3 0) (cons (Without::hvReadCode 3 1) (cons (Without::hvReadCode 3 2) (nil Nat)))))))))) = (cons 100 (cons 12 (cons 15 (cons 100 (cons 13 (cons 15 (cons 100 (cons 8(cons 0 (nil Nat))))))))))),
+  proof: reflexivity{},
+  axioms: []
+}
+
+theorem{
+  name: aNewerMarkHasNoStep,
+  parameters: [],
+  statement: ((cons (Without::hvSay 19 0 1) (cons (Without::hvSayStep 19 0) (cons (Without::hvStartWithout 19 2 0) (cons (Without::hvSayStep 20 0) (cons (Without::hvSayStep 21 0) (cons (Without::hvSayStep 22 0) (nil Nat))))))) = (cons 19 (cons 0 (cons 1 (cons 0 (cons 0 (cons 0 (nil Nat)))))))),
+  proof: reflexivity{},
+  axioms: []
+}
+
+theorem{
+  name: everyStepOfTheTable,
+  parameters: [],
+  statement: ((cons (Without::hvSayStep 0 0) (cons (Without::hvSayStep 1 0) (cons (Without::hvSayStep 2 0) (cons (Without::hvSayStep 3 0) (cons (Without::hvSayStep 4 0) (cons (Without::hvSayStep 5 0) (cons (Without::hvSayStep 6 0) (cons (Without::hvSayStep 7 0) (cons (Without::hvSayStep 8 0) (cons (Without::hvSayStep 9 0) (cons (Without::hvSayStep 10 0) (cons (Without::hvSayStep 11 0) (cons (Without::hvSayStep 12 0) (cons (Without::hvSayStep 13 0) (cons (Without::hvSayStep 14 0) (cons (Without::hvSayStep 15 0) (cons (Without::hvSayStep 16 0) (cons (Without::hvSayStep 17 0) (cons (Without::hvSayStep 18 0) (nil Nat)))))))))))))))))))) = (cons 1 (cons 0 (cons 1 (cons 1 (cons 1 (cons 1 (cons 1 (cons 0 (cons 3 (cons 3 (cons 1 (cons 3 (cons 2 (cons 2 (cons 2 (cons 1 (cons 2 (cons 4 (cons 1 (nil Nat))))))))))))))))))))),
+  proof: reflexivity{},
+  axioms: []
+}
+\end{semanticmodule}
+\end{lexlean}

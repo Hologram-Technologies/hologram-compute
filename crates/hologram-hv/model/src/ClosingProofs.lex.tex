@@ -1,0 +1,126 @@
+\begin{lexlean}{ClosingProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\importmodule{Closing}
+\title{Native machine policy proofs}
+\begin{semanticmodule}
+definition{
+  name: breaksNothingAwakeCloses,
+  parameters: [late : Nat, again : Nat, early : Nat],
+  result: Bool,
+  body: (not ((Closing::hvClosing 0 late again early) =? 0))
+}
+
+theorem{
+  name: nothingAwakeCloses,
+  parameters: [late : Nat, again : Nat, early : Nat],
+  statement: ((breaksNothingAwakeCloses late again early) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Closing::closingEnd,
+      Closing::closingHold,
+      Closing::hvClosing,
+      breaksNothingAwakeCloses
+    ]
+  },
+  axioms: [propext]
+}
+
+definition{
+  name: breaksLateAlwaysCloses,
+  parameters: [awake : Nat, late : Nat, again : Nat, early : Nat],
+  result: Bool,
+  body: ((0 <? late) && (not ((Closing::hvClosing awake late again early) =? 0)))
+}
+
+theorem{
+  name: lateAlwaysCloses,
+  parameters: [awake : Nat, late : Nat, again : Nat, early : Nat],
+  statement: ((breaksLateAlwaysCloses awake late again early) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Closing::closingEnd,
+      Closing::closingHold,
+      Closing::hvClosing,
+      breaksLateAlwaysCloses
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksALaterSecondRequestCloses,
+  parameters: [awake : Nat, late : Nat, again : Nat],
+  result: Bool,
+  body: ((0 <? again) && (not ((Closing::hvClosing awake late again 0) =? 0)))
+}
+
+theorem{
+  name: aLaterSecondRequestCloses,
+  parameters: [awake : Nat, late : Nat, again : Nat],
+  statement: ((breaksALaterSecondRequestCloses awake late again) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Closing::closingEnd,
+      Closing::closingHold,
+      Closing::hvClosing,
+      breaksALaterSecondRequestCloses
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksAnEarlySecondRequestIsIgnored,
+  parameters: [awake : Nat, late : Nat, again : Nat, early : Nat],
+  result: Bool,
+  body: ((0 <? early) && (not ((Closing::hvClosing awake late again early) =? (Closing::hvClosing awake late 0 early))))
+}
+
+theorem{
+  name: anEarlySecondRequestIsIgnored,
+  parameters: [awake : Nat, late : Nat, again : Nat, early : Nat],
+  statement: ((breaksAnEarlySecondRequestIsIgnored awake late again early) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Closing::closingEnd,
+      Closing::closingHold,
+      Closing::hvClosing,
+      breaksAnEarlySecondRequestIsIgnored
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksNeverEndsUnasked,
+  parameters: [awake : Nat, late : Nat, again : Nat, early : Nat],
+  result: Bool,
+  body: (((0 <? awake) && ((late =? 0) && ((again =? 0) || (0 <? early)))) && (not ((Closing::hvClosing awake late again early) =? 1)))
+}
+
+theorem{
+  name: neverEndsUnasked,
+  parameters: [awake : Nat, late : Nat, again : Nat, early : Nat],
+  statement: ((breaksNeverEndsUnasked awake late again early) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Closing::closingEnd,
+      Closing::closingHold,
+      Closing::hvClosing,
+      breaksNeverEndsUnasked
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: closingByExample,
+  parameters: [],
+  statement: ((cons (Closing::hvClosing 0 0 0 1) (cons (Closing::hvClosing 0 1 0 0) (cons (Closing::hvClosing 1 0 0 1) (cons (Closing::hvClosing 3 0 0 0) (cons (Closing::hvClosing 3 0 1 1) (cons (Closing::hvClosing 3 0 1 0) (cons (Closing::hvClosing 3 1 0 0) (cons (Closing::hvClosing 3 1 1 1) (nil Nat))))))))) = (cons 0 (cons 0 (cons 1 (cons 1 (cons 1 (cons 0 (cons 0 (cons 0 (nil Nat)))))))))),
+  proof: reflexivity{},
+  axioms: []
+}
+\end{semanticmodule}
+\end{lexlean}

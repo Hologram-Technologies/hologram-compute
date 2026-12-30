@@ -1,0 +1,3 @@
+# The machine loads its units and then the speed module, which prints its lines; nothing is typed.
+expect SPEED-DONE
+stop

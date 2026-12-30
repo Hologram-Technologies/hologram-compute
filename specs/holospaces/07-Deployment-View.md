@@ -23,7 +23,7 @@ environment-specific:
 All backends — storage, network, both container engines
 (`hologram-runtime-wasmtime`, `hologram-runtime-bare`), and the `.holo`
 executor — are defined and implemented in
-[hologram](https://github.com/Hologram-Technologies/hologram) (the
+[hologram](https://github.com/Hologram-Technologies/hologram-compute) (the
 `substrate/` family); holospaces composes them per environment, never
 re-implementing them (ADR-003, ADR-006). The same holospace κ boots on
 any of these engines (Q6) — witnessed for the native (Wasmtime) and
@@ -40,7 +40,7 @@ mechanisms:
 
 - **Network** — content-addressed routing between peers (no host/peer-id
   naming, Law L1); the rendezvous/routing mechanism is hologram’s (see
-  [hologram](https://github.com/Hologram-Technologies/hologram)). A
+  [hologram](https://github.com/Hologram-Technologies/hologram-compute)). A
   *sandboxed* peer (a browser tab) has no NIC, so a guest’s arbitrary
   internet (`curl`/`apt`, a `git` clone, an outbound socket) exits through
   one of three surfaces, all speaking the same egress protocol (CC-16) and
