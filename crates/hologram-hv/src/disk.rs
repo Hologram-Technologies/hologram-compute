@@ -3316,6 +3316,7 @@ mod tests {
             let mut got = vec![0u8; 512];
             d.read(0, &mut got).unwrap();
             assert_eq!(got, vec![0x5a; 512]);
+            d.flush().unwrap();
         }
         let mut e = reopened(&p, None).unwrap();
         let mut got = vec![0u8; 512];
