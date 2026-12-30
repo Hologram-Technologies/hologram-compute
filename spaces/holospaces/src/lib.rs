@@ -1,6 +1,6 @@
 //! # holospaces
 //!
-//! UOR-native boot layer over the [hologram](https://github.com/Hologram-Technologies/hologram)
+//! UOR-native boot layer over the [hologram](https://github.com/Hologram-Technologies/hologram-compute)
 //! substrate. holospaces provisions and runs *holospaces* — bootable,
 //! content-addressed environments — and ships the Hologram Platform Manager.
 //!
@@ -103,7 +103,7 @@ pub mod compose;
 /// substrate and applied by the instance (ADR-018; `CC-28`).
 pub mod config;
 /// The uor-native content network (`CC-38`): the substrate's `BareNetSync` over a
-/// portable [`NetworkInterface`](hologram_space::NetworkInterface), so a
+/// portable [`NetworkInterface`], so a
 /// browser peer and a bare-metal peer fetch each other's content the same
 /// content-addressed way (the "browser as a router" model). Part of the portable
 /// peer core (no_std + alloc).
@@ -138,7 +138,7 @@ pub mod surface;
 pub mod wasm;
 
 /// The substrate contracts holospaces drives, re-exported from
-/// [hologram](https://github.com/Hologram-Technologies/hologram)
+/// [hologram](https://github.com/Hologram-Technologies/hologram-compute)
 /// (`hologram_space`) — defined there, consumed here by reference
 /// (ADR-006). `CC-3` validates a peer's store against hologram's conformance
 /// battery; `CC-2` validates the `.holo` engine against the native executor.

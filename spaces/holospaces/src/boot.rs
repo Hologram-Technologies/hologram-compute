@@ -7,7 +7,7 @@
 //! (Law L5), and a [`Session`] that drives the lifecycle (boot → suspend to a
 //! κ snapshot → resume → migrate → terminate).
 //!
-//! The Boot Layer composes the [hologram](https://github.com/Hologram-Technologies/hologram)
+//! The Boot Layer composes the [hologram](https://github.com/Hologram-Technologies/hologram-compute)
 //! substrate (ADR-003, ADR-006): it resolves through
 //! [`KappaStore`]/[`KappaSync`] (`get_with_fetch`, verify-on-receipt) and runs
 //! through [`ContainerRuntime`]. It never re-implements them.

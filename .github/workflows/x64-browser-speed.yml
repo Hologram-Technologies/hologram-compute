@@ -1,0 +1,71 @@
+name: x86-64 speed in browsers
+# How fast the x86-64 core runs a guest in each browser: Alpine resumed at root's shell, the same commands timed in
+# a worker, on the interpreter and with compiled blocks. Chromium and Firefox as Playwright drives them, and the
+# runner's own Firefox started as a visitor starts it (Playwright's Firefox compiles WebAssembly with its baseline
+# compiler only, so it is not what a visitor runs). Run by hand, or by a push to a perf/x64-* branch that changes the
+# emulator; the figures are in the run's summary.
+on:
+  workflow_dispatch:
+    inputs:
+      commands:
+        description: "How many of the bench's commands to run (1-5)"
+        default: "2"
+  push:
+    branches: ["perf/x64-**"]
+    paths: ["crates/hologram-emulator/**", "spaces/holospaces-browser/**", ".github/workflows/x64-browser-speed.yml"]
+permissions:
+  contents: read
+jobs:
+  speed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      N: ${{ inputs.commands || '2' }}
+      ISO_URL: https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-virt-3.24.4-x86_64.iso
+      ISO_SHA256: 157d353f8e54252cad2d9812a0d56bb7fa2231fc154a110e1d180d7480ef8b4f
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The emulator, as the page loads it
+        run: |
+          curl -sSf https://rustwasm.github.io/wasm-pack/installer/init.sh | sh
+          wasm-pack build spaces/holospaces-browser --release --target web --out-dir web/pkg
+          sha256sum spaces/holospaces-browser/web/pkg/holospaces_web_bg.wasm
+      - name: Alpine at root's shell
+        working-directory: spaces/holospaces-browser/bench
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/alpine.iso" "$ISO_URL"
+          echo "$ISO_SHA256  $RUNNER_TEMP/alpine.iso" | sha256sum -c
+          node make-alpine.mjs ../web/pkg "$RUNNER_TEMP/alpine.iso" alpine.snap.gz
+      - name: The browsers
+        run: |
+          npm install -g playwright@1.56.1
+          npx playwright install --with-deps chromium firefox
+          firefox --version || true
+      - name: Timed in each browser
+        working-directory: spaces/holospaces-browser/bench
+        run: |
+          node serve.mjs 8765 "pkg=$PWD/../web/pkg" > serve.log 2>&1 &
+          sleep 1
+          {
+            echo '| browser | mode | M instr/s | per command (M/s, % compiled) |'
+            echo '|---|---|---|---|'
+          } >> "$GITHUB_STEP_SUMMARY"
+          row() { node -e 'const r = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(`| ${r.browser ?? r.ua} | ${r.mode ?? new URLSearchParams(r.search).get("mode")} | ${r.mips ?? r.error} | ${(r.rows ?? []).map((x) => `${x.name} ${x.mips} (${x.compiled}%)`).join(", ")} |`)'; }
+          for mode in interp jit; do
+            for b in chromium firefox; do
+              node drive.mjs 8765 "$b" "$mode" | tee -a results.jsonl | tail -1 | row >> "$GITHUB_STEP_SUMMARY"
+            done
+            sh direct.sh "$(command -v firefox)" 8765 "$mode" serve.log | sed 's/^RESULT //' | tee -a results.jsonl | node -e 'const r = JSON.parse(require("fs").readFileSync(0, "utf8")); r.browser = "stock " + r.ua.split(" ").pop(); r.mode = "'"$mode"'"; console.log(JSON.stringify(r))' | row >> "$GITHUB_STEP_SUMMARY"
+          done
+          cat results.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: x64-browser-speed
+          path: spaces/holospaces-browser/bench/results.jsonl

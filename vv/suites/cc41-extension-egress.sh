@@ -29,6 +29,9 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 
 node "$ROOT/spaces/holospaces-browser/extension/egress-test.mjs" || exit 1
+# The content role: a whole request in, head + streamed body out, abort, private hosts refused, and credentials
+# "omit" on every fetch it makes for a page. Witness: spaces/holospaces-browser/extension/content-test.mjs.
+node "$ROOT/spaces/holospaces-browser/extension/content-test.mjs" || exit 1
 
 # The extension must build into a publishable upload zip containing EXACTLY the
 # runtime files (the build script validates the manifest is MV3 + minimal-

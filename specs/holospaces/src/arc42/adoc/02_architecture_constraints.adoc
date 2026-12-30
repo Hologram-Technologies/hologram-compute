@@ -10,7 +10,7 @@ These invariants hold everywhere in holospaces. They are constraints, not aspira
 | # | Law | Constraint it imposes
 | L1 | *Content, not location* | No servers; nothing is identified by host, path, or URL. Identity is the κ-label.
 | L2 | *Canonical forms only* | Operate on canonical forms; hold κ-labels, not objects; canonicalize at the ingest boundary and never leave canonical form.
-| L3 | *The store is the memory* | The https://github.com/Hologram-Technologies/hologram[hologram] content-addressed store is the address space; RAM is a cache; a "page fault" is a κ-resolve, "eviction" is garbage collection.
+| L3 | *The store is the memory* | The https://github.com/Hologram-Technologies/hologram-compute[hologram] content-addressed store is the address space; RAM is a cache; a "page fault" is a κ-resolve, "eviction" is garbage collection.
 | L4 | *Everything through the substrate* | No parallel memory, storage, network, or runtime; holospaces is a thin layer of operations over the substrate.
 | L5 | *Verify by re-derivation* | Re-derive every received byte against its κ before accepting it.
 |===
@@ -20,7 +20,7 @@ These invariants hold everywhere in holospaces. They are constraints, not aspira
 [options="header"]
 |===
 | # | Constraint
-| T1 | Built on the https://github.com/UOR-Foundation/UOR-Framework[UOR Framework] stack: https://github.com/UOR-Foundation/uor-addr[UOR-ADDR] content addressing, https://github.com/UOR-Foundation/prism[Prism], and the https://github.com/Hologram-Technologies/hologram[hologram] substrate (compute + storage/network/runtime).
+| T1 | Built on the https://github.com/UOR-Foundation/UOR-Framework[UOR Framework] stack: https://github.com/UOR-Foundation/uor-addr[UOR-ADDR] content addressing, https://github.com/UOR-Foundation/prism[Prism], and the https://github.com/Hologram-Technologies/hologram-compute[hologram] substrate (compute + storage/network/runtime).
 | T2 | hologram is a *private* repository, consumed as git dependencies (its member crates); `uor-addr` and `uor-foundation` come from crates.io; Prism arrives transitively. Cargo fetches the private dependency via credentialed git.
 | T3 | The browser peer is delivered cold-start from *GitHub Pages*, which acts only as an untrusted, content-addressed gateway (verified on receipt, per L5).
 | T4 | Toolchain: Rust (+ `wasm-pack`), Lean 4, and the documentation pipeline (see below). Defined in the devcontainer.

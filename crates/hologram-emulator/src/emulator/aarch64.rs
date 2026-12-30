@@ -4116,6 +4116,8 @@ impl Cpu {
             let mut mem = super::devbus::GuestRam {
                 ram: &mut self.ram,
                 base: self.base,
+                present: None,
+                watch: None,
             };
             raise = super::devbus::blk_service_queue(&mut mem, &mut dev);
         }
@@ -4138,6 +4140,8 @@ impl Cpu {
             let mut mem = super::devbus::GuestRam {
                 ram: &mut self.ram,
                 base: self.base,
+                present: None,
+                watch: None,
             };
             raise = super::devbus::p9_service_queue(&mut mem, &mut dev);
         }
@@ -4161,6 +4165,8 @@ impl Cpu {
                 let mut mem = super::devbus::GuestRam {
                     ram: &mut self.ram,
                     base: self.base,
+                    present: None,
+                    watch: None,
                 };
                 raise |= super::devbus::net_service_tx(&mut mem, &mut dev);
                 raise |= super::devbus::net_pump(&mut mem, &mut dev);
@@ -4169,6 +4175,8 @@ impl Cpu {
                 let mut mem = super::devbus::GuestRam {
                     ram: &mut self.ram,
                     base: self.base,
+                    present: None,
+                    watch: None,
                 };
                 raise |= super::devbus::net_pump(&mut mem, &mut dev);
             }
@@ -4191,6 +4199,8 @@ impl Cpu {
         let mut mem = super::devbus::GuestRam {
             ram: &mut self.ram,
             base: self.base,
+            present: None,
+            watch: None,
         };
         let raise = super::devbus::net_pump(&mut mem, &mut dev);
         self.sys_mut().virtionet = Some(dev);

@@ -1,7 +1,7 @@
 [[section-introduction-and-goals]]
 == Introduction and Goals
 
-holospaces is a UOR-native _workload control plane_ over the https://github.com/Hologram-Technologies/hologram[hologram] substrate. It provisions, places, and runs _holospaces_ — bootable, content-addressed *workloads* that range from a single compute artifact to a full Linux development environment — across every compute substrate hologram supports, and it treats the *browser as a first-class compute substrate, alongside local (native) and remote infrastructure*. A workload that boots in the browser is not a degraded preview: it runs the same κ, through the same substrate runtime, as on a native or remote peer (Q6). The control plane is *not a server*: it is realized as a peer-local console — the first-party holospace _Hologram_, the _Platform Manager_ — and every participant is a content-addressed peer (Law L1). For the development-environment use case it is, in effect, a UOR-native, serverless https://www.gitpod.io[Gitpod] / https://github.com/features/codespaces[Codespaces] that can run the environment *in the browser itself*.
+holospaces is a UOR-native _workload control plane_ over the https://github.com/Hologram-Technologies/hologram-compute[hologram] substrate. It provisions, places, and runs _holospaces_ — bootable, content-addressed *workloads* that range from a single compute artifact to a full Linux development environment — across every compute substrate hologram supports, and it treats the *browser as a first-class compute substrate, alongside local (native) and remote infrastructure*. A workload that boots in the browser is not a degraded preview: it runs the same κ, through the same substrate runtime, as on a native or remote peer (Q6). The control plane is *not a server*: it is realized as a peer-local console — the first-party holospace _Hologram_, the _Platform Manager_ — and every participant is a content-addressed peer (Law L1). For the development-environment use case it is, in effect, a UOR-native, serverless https://www.gitpod.io[Gitpod] / https://github.com/features/codespaces[Codespaces] that can run the environment *in the browser itself*.
 
 === Motivating scenario
 
@@ -48,5 +48,5 @@ The top quality goals are the project's invariants (the "laws"); they constrain 
 | Role | Expectation
 | *Operator* | Provision and manage holospaces from a familiar console; sign in once and find their holospaces on every instance.
 | *Contributors / agents* | A single authoritative specification (this documentation) with no gaps, inconsistencies, or assumptions; every implemented feature links back to it.
-| *Upstream projects* (https://github.com/Hologram-Technologies/hologram[hologram], https://github.com/UOR-Foundation[UOR-Foundation]) | holospaces consumes their published interfaces and describes them by reference, never forking or restating their internals.
+| *Upstream projects* (https://github.com/Hologram-Technologies/hologram-compute[hologram], https://github.com/UOR-Foundation[UOR-Foundation]) | holospaces consumes their published interfaces and describes them by reference, never forking or restating their internals.
 |===

@@ -80,7 +80,7 @@ registry_checksum() {
   local crate="$1" out="$2" code
   code="$(curl --silent --show-error --output "$out" --write-out '%{http_code}' \
     --connect-timeout 10 --max-time 30 --retry 2 \
-    --user-agent 'hologram-release/0.13 (+https://github.com/Hologram-Technologies/hologram)' \
+    --user-agent 'hologram-release/0.13 (+https://github.com/Hologram-Technologies/hologram-compute)' \
     "https://crates.io/api/v1/crates/${crate}/${version}")"
   case "$code" in
     200) python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"]["checksum"])' "$out" ;;
@@ -121,12 +121,20 @@ printf 'header = "Authorization: %s"\n' "$CARGO_REGISTRY_TOKEN" > "$stage/curl-a
 auth_code="$(curl --config "$stage/curl-auth.conf" \
   --silent --show-error --output "$stage/me.json" --write-out '%{http_code}' \
   --connect-timeout 10 --max-time 30 --retry 2 \
-  --user-agent 'hologram-release/0.13 (+https://github.com/Hologram-Technologies/hologram)' \
+  --user-agent 'hologram-release/0.13 (+https://github.com/Hologram-Technologies/hologram-compute)' \
   https://crates.io/api/v1/me)"
-if [ "$auth_code" != 200 ]; then
-  echo "crates.io credential preflight failed: HTTP ${auth_code}" >&2
-  exit 1
-fi
+# crates.io refuses scoped API tokens (the kind it issues now: publish-new, publish-update, yank)
+# on its account endpoint with 403, so a 403 here cannot tell a good scoped token from a bad one.
+# It is not fatal: the first `cargo publish` below authenticates for real, and an invalid token
+# fails there, before any crate of the run is published. Any other answer stays fatal.
+case "$auth_code" in
+  200) ;;
+  403) echo "crates.io credential preflight: HTTP 403 (a scoped token cannot read /me); the first publish verifies it" >&2 ;;
+  *)
+    echo "crates.io credential preflight failed: HTTP ${auth_code}" >&2
+    exit 1
+    ;;
+esac
 
 for crate in $order; do
   if [ "${remote_checksum[$crate]}" = "${local_checksum[$crate]}" ]; then

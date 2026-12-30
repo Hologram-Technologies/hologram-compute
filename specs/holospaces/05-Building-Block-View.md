@@ -3,7 +3,7 @@
 ## Whitebox Overall System
 
 holospaces, opened, is a thin set of building blocks over the
-[hologram](https://github.com/Hologram-Technologies/hologram) substrate.
+[hologram](https://github.com/Hologram-Technologies/hologram-compute) substrate.
 None of them re-implement substrate functionality; they compose it.
 
 <figure>
@@ -15,7 +15,7 @@ alt="Level 2: Containers" />
 |--------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | **Realizations**         | holospaces' canonical-form types — chiefly the **holospace** (the κ-addressed bootable unit). Each is IRI-tagged canonical bytes, κ-addressed and verified by re-derivation, using [UOR-ADDR](https://github.com/UOR-Foundation/uor-addr).                                                                                                                                                          |
 | **Boot Layer**           | The environment-agnostic core: resolve a holospace κ, fetch and verify its parts, and spawn it through hologram’s ContainerRuntime with its capabilities; drive the lifecycle.                                                                                                                                                                                                                      |
-| **.holo Engine**         | Runs `.holo` (tensor) compute artifacts via the [hologram](https://github.com/Hologram-Technologies/hologram) executor (`hologram-exec`) — a compute path distinct from the container runtime. Native, and compiled to Wasm for the browser peer.                                                                                                                                                   |
+| **.holo Engine**         | Runs `.holo` (tensor) compute artifacts via the [hologram](https://github.com/Hologram-Technologies/hologram-compute) executor (`hologram-exec`) — a compute path distinct from the container runtime. Native, and compiled to Wasm for the browser peer.                                                                                                                                                   |
 | **Execution Surface**    | The κ-addressed Wasm code-module contract a holospace’s code binds — the `hologram` host ABI and the container ABI — defined and enforced here; the substrate’s `ContainerRuntime` (over a per-environment `ContainerEngine`) boots it. (ADR-008’s contract, generalized by ADR-009.)                                                                                                               |
 | **System Emulator**      | The execution codemodule for a general operating system (ADR-009): a system emulator compiled to Wasm and bound to the host ABI, computing an **arbitrary** OS from κ-addressed content — the OS image as content-addressed blocks, console/input/network as hologram channels, running state as a κ snapshot. Imported and verified like any κ. Starts with Linux; generalizes to any OS it boots. |
 | **Identity**             | Self-sovereign sign-in key and the multi-instance sync keying (an operator’s instances discover and synchronise their holospaces over the substrate).                                                                                                                                                                                                                                               |
@@ -36,7 +36,7 @@ the operator’s instances share and sync. The substrate’s contracts —
 KappaStore, KappaSync, ContainerRuntime + its `ContainerEngine`
 backends, the content-addressed import (`get_with_fetch`), and the
 `.holo` executor — are defined in
-[hologram](https://github.com/Hologram-Technologies/hologram) and
+[hologram](https://github.com/Hologram-Technologies/hologram-compute) and
 consumed here by reference.
 
 ## Level 3
@@ -86,7 +86,7 @@ no out-of-substrate registry client):
 content-address its outputs. This is a distinct compute path, **not**
 the runtime’s `ContainerEngine` (hologram’s runtime does not link the
 tensor engine); see
-[hologram](https://github.com/Hologram-Technologies/hologram) for the
+[hologram](https://github.com/Hologram-Technologies/hologram-compute) for the
 executor contract. In the browser peer this binding is the executor
 compiled to Wasm.
 

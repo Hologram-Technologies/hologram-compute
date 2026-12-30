@@ -1,0 +1,29 @@
+# The first whole-file batch on configuration B (the smallest kernel Hologram's engine could boot):
+# files in which every function fits the census's shape 1. PATH, then the census's count of its
+# functions (run 48402016989). Names and counts only; this text is not kernel text.
+kernel/sys_ni.c 237
+kernel/time/timeconv.c 1
+lib/dim/dim.c 5
+lib/zstd/common/error_private.c 1
+arch/x86/kernel/x86_init.c 17
+include/linux/pci.h 1
+arch/x86/lib/cpu.c 5
+include/linux/bpf.h 3
+fs/fs_dirent.c 3
+arch/x86/kernel/apic/apic_flat_64.c 3
+lib/bcd.c 2
+arch/x86/include/asm/syscall.h 2
+arch/x86/include/asm/nospec-branch.h 6
+drivers/virtio/virtio_anchor.c 2
+fs/ext4/extents_status.h 2
+lib/zstd/common/zstd_common.c 6
+arch/x86/kernel/ioport.c 3
+include/linux/btf.h 1
+include/linux/filelock.h 1
+include/linux/io_uring/net.h 1
+arch/x86/include/asm/e820/api.h 1
+include/linux/hrtimer.h 1
+kernel/static_call.c 1
+drivers/pci/pci.h 1
+include/asm-generic/mshyperv.h 1
+include/linux/dmi.h 1

@@ -7,7 +7,7 @@
 //!
 //! * the [WebAssembly](https://webassembly.org) specification — the userland is
 //!   spec-valid and binds only the substrate host ABI (`surface::validate_userland`);
-//! * the [hologram](https://github.com/Hologram-Technologies/hologram)
+//! * the [hologram](https://github.com/Hologram-Technologies/hologram-compute)
 //!   `ContainerRuntime` contract — for a trivial (no-op) userland, the real
 //!   `Runtime` drives the lifecycle state machine (boot → suspend → κ-snapshot →
 //!   resume → adopt-on-peer-B), over **both** the native `WasmtimeEngine` (JIT)

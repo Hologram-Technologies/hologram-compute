@@ -11,7 +11,7 @@ description: Install the crates, run the pipeline example, and compile + execute
 ## Clone and Build
 
 ```bash
-git clone https://github.com/Hologram-Technologies/hologram
+git clone https://github.com/Hologram-Technologies/hologram-compute
 cd hologram
 just ci   # fmt check + clippy + full test suite
 ```
@@ -22,9 +22,9 @@ There is no umbrella crate. Add the individual crates you need to `Cargo.toml`:
 
 ```toml
 [dependencies]
-hologram-compiler = { git = "https://github.com/Hologram-Technologies/hologram" }
-hologram-exec     = { git = "https://github.com/Hologram-Technologies/hologram" }
-hologram-backend  = { git = "https://github.com/Hologram-Technologies/hologram" }
+hologram-compiler = { git = "https://github.com/Hologram-Technologies/hologram-compute" }
+hologram-exec     = { git = "https://github.com/Hologram-Technologies/hologram-compute" }
+hologram-backend  = { git = "https://github.com/Hologram-Technologies/hologram-compute" }
 ```
 
 Enable source frontend features when you want to parse Hologram graph functions
@@ -33,7 +33,7 @@ embedded in host-language files:
 ```toml
 [dependencies]
 hologram-compiler = {
-  git = "https://github.com/Hologram-Technologies/hologram",
+  git = "https://github.com/Hologram-Technologies/hologram-compute",
   features = ["frontend-python", "frontend-typescript", "frontend-rust"],
 }
 ```

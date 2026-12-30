@@ -1,0 +1,289 @@
+\begin{lexlean}{StartProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\importmodule{Policy}
+\importmodule{Start}
+\title{Native machine policy proofs}
+\begin{semanticmodule}
+definition{
+  name: differ,
+  parameters: [one : Bool, other : Bool],
+  result: Bool,
+  body: ((one && (not other)) || ((not one) && other))
+}
+
+definition{
+  name: breaksFirstFormExactly,
+  parameters: [ownLine : Nat, helper : Nat],
+  result: Bool,
+  body: (differ ((Start::hvForm ownLine helper) =? 1) ((ownLine =? 0) && (helper =? 1)))
+}
+
+theorem{
+  name: firstFormExactly,
+  parameters: [ownLine : Nat, helper : Nat],
+  statement: ((breaksFirstFormExactly ownLine helper) = false),
+  proof: linear_arithmetic{definitions: [Start::formFirst, Start::formSecond, Start::hvForm, breaksFirstFormExactly, differ]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksFormIsOneOfTwo,
+  parameters: [ownLine : Nat, helper : Nat],
+  result: Bool,
+  body: (not (((Start::hvForm ownLine helper) =? 1) || ((Start::hvForm ownLine helper) =? 2)))
+}
+
+theorem{
+  name: formIsOneOfTwo,
+  parameters: [ownLine : Nat, helper : Nat],
+  statement: ((breaksFormIsOneOfTwo ownLine helper) = false),
+  proof: linear_arithmetic{definitions: [Start::formFirst, Start::formSecond, Start::hvForm, breaksFormIsOneOfTwo]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: todaysMachineKeepsTheFirstForm,
+  parameters: [],
+  statement: ((Start::hvForm 0 1) = 1),
+  proof: reflexivity{},
+  axioms: []
+}
+
+definition{
+  name: breaksDirectExactly,
+  parameters: [form : Nat, word : Nat],
+  result: Bool,
+  body: (differ ((Start::hvStart form word) =? 1) (((form =? 1) && (word =? 0)) || ((form =? 2) && (word =? 1))))
+}
+
+theorem{
+  name: directExactly,
+  parameters: [form : Nat, word : Nat],
+  statement: ((breaksDirectExactly form word) = false),
+  proof: linear_arithmetic{definitions: [Start::formFirst, Start::formSecond, Start::hvStart, Start::startDirect, Start::startRefused, Start::wordDirect, Start::wordNone, breaksDirectExactly, differ]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksStartIsOneOfTwo,
+  parameters: [form : Nat, word : Nat],
+  result: Bool,
+  body: (not (((Start::hvStart form word) =? 0) || ((Start::hvStart form word) =? 1)))
+}
+
+theorem{
+  name: startIsOneOfTwo,
+  parameters: [form : Nat, word : Nat],
+  statement: ((breaksStartIsOneOfTwo form word) = false),
+  proof: linear_arithmetic{definitions: [Start::formFirst, Start::formSecond, Start::hvStart, Start::startDirect, Start::startRefused, Start::wordDirect, Start::wordNone, breaksStartIsOneOfTwo]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: startWordsByExample,
+  parameters: [],
+  statement: ((cons (Start::hvStart 1 0) (cons (Start::hvStart 2 1) (cons (Start::hvStart 1 1) (cons (Start::hvStart 2 0) (cons (Start::hvStart 2 9) (cons (Start::hvStart 3 1) (nil Nat))))))) = (cons 1 (cons 1 (cons 0 (cons 0 (cons 0 (cons 0 (nil Nat)))))))),
+  proof: reflexivity{},
+  axioms: []
+}
+
+definition{
+  name: breaksPlainExactly,
+  parameters: [byte : Nat],
+  result: Bool,
+  body: (differ (Start::hvByte byte) (not ((byte <? 32) || (126 <? byte))))
+}
+
+theorem{
+  name: plainExactly,
+  parameters: [byte : Nat],
+  statement: ((breaksPlainExactly byte) = false),
+  proof: linear_arithmetic{definitions: [Start::hvByte, breaksPlainExactly, differ]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: lineBreaksAreNotPlain,
+  parameters: [],
+  statement: (((Start::hvByte 10) || (Start::hvByte 13)) = false),
+  proof: reflexivity{},
+  axioms: []
+}
+
+definition{
+  name: breaksLineAllowedExactly,
+  parameters: [length : Nat, limit : Nat, notPlain : Nat],
+  result: Bool,
+  body: (differ (Start::hvLine length limit notPlain) (not ((length =? 0) || ((limit <? length) || (0 <? notPlain)))))
+}
+
+theorem{
+  name: lineAllowedExactly,
+  parameters: [length : Nat, limit : Nat, notPlain : Nat],
+  statement: ((breaksLineAllowedExactly length limit notPlain) = false),
+  proof: linear_arithmetic{definitions: [Start::hvLine, breaksLineAllowedExactly, differ]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksEmptyLineNever,
+  parameters: [length : Nat, limit : Nat, notPlain : Nat],
+  result: Bool,
+  body: ((length =? 0) && (Start::hvLine length limit notPlain))
+}
+
+theorem{
+  name: emptyLineNever,
+  parameters: [length : Nat, limit : Nat, notPlain : Nat],
+  statement: ((breaksEmptyLineNever length limit notPlain) = false),
+  proof: linear_arithmetic{definitions: [Start::hvLine, breaksEmptyLineNever]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksReadyExactlyWhenItsHelperAnswered,
+  parameters: [helper : Nat, ready : Nat, running : Nat],
+  result: Bool,
+  body: (differ ((Start::hvStarted helper ready running) =? 1) ((helper =? 1) && (ready =? 1)))
+}
+
+theorem{
+  name: readyExactlyWhenItsHelperAnswered,
+  parameters: [helper : Nat, ready : Nat, running : Nat],
+  statement: ((breaksReadyExactlyWhenItsHelperAnswered helper ready running) = false),
+  proof: linear_arithmetic{definitions: [Policy::eventNone, Policy::eventReady, Policy::eventRunning, Start::hvStarted, breaksReadyExactlyWhenItsHelperAnswered, differ]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksRunningExactlyWithoutAHelper,
+  parameters: [helper : Nat, ready : Nat, running : Nat],
+  result: Bool,
+  body: (differ ((Start::hvStarted helper ready running) =? 6) ((not (helper =? 1)) && (running =? 1)))
+}
+
+theorem{
+  name: runningExactlyWithoutAHelper,
+  parameters: [helper : Nat, ready : Nat, running : Nat],
+  statement: ((breaksRunningExactlyWithoutAHelper helper ready running) = false),
+  proof: linear_arithmetic{definitions: [Policy::eventNone, Policy::eventReady, Policy::eventRunning, Start::hvStarted, breaksRunningExactlyWithoutAHelper, differ]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: aStartMovesByItsEvent,
+  parameters: [],
+  statement: ((cons (Policy::hvNext 1 1) (cons (Policy::hvNext 1 6) (cons (Policy::hvNext 1 7) (nil Nat)))) = (cons 2 (cons 4 (cons 1 (nil Nat))))),
+  proof: reflexivity{},
+  axioms: []
+}
+
+definition{
+  name: breaksStartedIsOneOfThree,
+  parameters: [helper : Nat, ready : Nat, running : Nat],
+  result: Bool,
+  body: (not (((Start::hvStarted helper ready running) =? 1) || (((Start::hvStarted helper ready running) =? 6) || ((Start::hvStarted helper ready running) =? 7))))
+}
+
+theorem{
+  name: startedIsOneOfThree,
+  parameters: [helper : Nat, ready : Nat, running : Nat],
+  statement: ((breaksStartedIsOneOfThree helper ready running) = false),
+  proof: linear_arithmetic{definitions: [Policy::eventNone, Policy::eventReady, Policy::eventRunning, Start::hvStarted, breaksStartedIsOneOfThree]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: nothingYetMovesNothing,
+  parameters: [],
+  statement: ((cons (Policy::hvNext 0 7) (cons (Policy::hvNext 1 7) (cons (Policy::hvNext 2 7) (cons (Policy::hvNext 3 7) (cons (Policy::hvNext 4 7) (cons (Policy::hvNext 5 7) (nil Nat))))))) = (cons 0 (cons 1 (cons 2 (cons 3 (cons 4 (cons 5 (nil Nat)))))))),
+  proof: reflexivity{},
+  axioms: []
+}
+
+definition{
+  name: breaksTodaysSleepKeepsItsForm,
+  parameters: [helper : Nat, block : Nat],
+  result: Bool,
+  body: (differ ((Start::hvSleepForm helper block) =? 1) ((helper =? 1) && (block =? 4096)))
+}
+
+theorem{
+  name: todaysSleepKeepsItsForm,
+  parameters: [helper : Nat, block : Nat],
+  statement: ((breaksTodaysSleepKeepsItsForm helper block) = false),
+  proof: linear_arithmetic{definitions: [Start::formFirst, Start::formSecond, Start::hvSleepForm, breaksTodaysSleepKeepsItsForm, differ]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksASleepWakesOnlyWithItsOwnHelper,
+  parameters: [helper : Nat, block : Nat, now : Nat],
+  result: Bool,
+  body: ((helper <? 2) && (differ (Start::hvSleepHelper now (Start::hvSleepForm helper block) helper) (now =? helper)))
+}
+
+theorem{
+  name: aSleepWakesOnlyWithItsOwnHelper,
+  parameters: [helper : Nat, block : Nat, now : Nat],
+  statement: ((breaksASleepWakesOnlyWithItsOwnHelper helper block now) = false),
+  proof: linear_arithmetic{definitions: [Start::formFirst, Start::formSecond, Start::hvSleepForm, Start::hvSleepHelper, breaksASleepWakesOnlyWithItsOwnHelper, differ]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksAnUnknownSleepNeverWakes,
+  parameters: [helper : Nat, sleptForm : Nat, sleptHelper : Nat],
+  result: Bool,
+  body: (((sleptForm =? 0) || (2 <? sleptForm)) && (Start::hvSleepHelper helper sleptForm sleptHelper))
+}
+
+theorem{
+  name: anUnknownSleepNeverWakes,
+  parameters: [helper : Nat, sleptForm : Nat, sleptHelper : Nat],
+  statement: ((breaksAnUnknownSleepNeverWakes helper sleptForm sleptHelper) = false),
+  proof: linear_arithmetic{definitions: [Start::formFirst, Start::formSecond, Start::hvSleepHelper, breaksAnUnknownSleepNeverWakes]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksTheDiskIsTheWayInExactly,
+  parameters: [without : Nat, saved : Nat, slept : Nat],
+  result: Bool,
+  body: (differ ((Start::hvWayIn without saved slept) =? 1) ((without =? 1) && ((saved =? 1) && (slept =? 0))))
+}
+
+theorem{
+  name: theDiskIsTheWayInExactly,
+  parameters: [without : Nat, saved : Nat, slept : Nat],
+  statement: ((breaksTheDiskIsTheWayInExactly without saved slept) = false),
+  proof: linear_arithmetic{definitions: [Start::hvWayIn, Start::wayDisk, Start::wayLastSleep, breaksTheDiskIsTheWayInExactly, differ]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksTheSleepStaysTheWayIn,
+  parameters: [without : Nat, saved : Nat, slept : Nat],
+  result: Bool,
+  body: (((not (without =? 1)) || ((saved =? 0) || (0 <? slept))) && (not ((Start::hvWayIn without saved slept) =? 0)))
+}
+
+theorem{
+  name: theSleepStaysTheWayIn,
+  parameters: [without : Nat, saved : Nat, slept : Nat],
+  statement: ((breaksTheSleepStaysTheWayIn without saved slept) = false),
+  proof: linear_arithmetic{definitions: [Start::hvWayIn, Start::wayDisk, Start::wayLastSleep, breaksTheSleepStaysTheWayIn]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: sleepsByExample,
+  parameters: [],
+  statement: ((cons (Start::hvSleepForm 1 4096) (cons (Start::hvSleepForm 1 512) (cons (Start::hvSleepForm 0 512) (cons (Start::hvWayIn 0 1 0) (cons (Start::hvWayIn 1 0 0) (cons (Start::hvWayIn 1 1 0) (cons (Start::hvWayIn 1 1 1) (nil Nat)))))))) = (cons 1 (cons 2 (cons 2 (cons 0 (cons 0 (cons 1 (cons 0 (nil Nat))))))))),
+  proof: reflexivity{},
+  axioms: []
+}
+\end{semanticmodule}
+\end{lexlean}

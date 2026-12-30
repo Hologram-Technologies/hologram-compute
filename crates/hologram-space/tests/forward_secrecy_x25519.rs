@@ -337,3 +337,36 @@ fn malformed_key_epoch_bytes_are_rejected_never_panic() {
     bytes.truncate(bytes.len().saturating_sub(2));
     assert!(KeyEpoch::decode(&bytes).is_err());
 }
+
+fn hex32(s: &str) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap();
+    }
+    out
+}
+
+#[test]
+fn rfc7748_known_answer_pins_keys_and_shared_secret_byte_for_byte() {
+    // RFC 7748 §6.1. Pins the reference wrapper's public-key derivation and ECDH output across
+    // `x25519-dalek` major versions: a member's enrollment κ and every existing wrap stay valid.
+    let alice = StaticSecret::from(hex32(
+        "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+    ));
+    let bob = StaticSecret::from(hex32(
+        "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",
+    ));
+    let alice_pub = PublicKey::from(&alice);
+    let bob_pub = PublicKey::from(&bob);
+    assert_eq!(
+        *alice_pub.as_bytes(),
+        hex32("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+    );
+    assert_eq!(
+        *bob_pub.as_bytes(),
+        hex32("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
+    );
+    let shared = hex32("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+    assert_eq!(*alice.diffie_hellman(&bob_pub).as_bytes(), shared);
+    assert_eq!(*bob.diffie_hellman(&alice_pub).as_bytes(), shared);
+}

@@ -20,9 +20,14 @@ const check = (ok, msg) => { console.log((ok ? "  ✓ " : "  ✗ ") + msg); if (
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ── Direct Sockets (TCPSocket) polyfill, backed by node:net ──────────────────
+// The "internet" here is a local echo server: a public documentation address (TEST-NET-3, 203.0.113.0/24) is taken
+// to it, since the extension refuses loopback itself.
+const PUBLIC = "203.0.113.7";
+const opened = [];
 globalThis.TCPSocket = class {
   constructor(host, port) {
-    const sock = net.connect(port, host);
+    opened.push(host);
+    const sock = net.connect(port, host === PUBLIC ? "127.0.0.1" : host);
     this._sock = sock;
     this.opened = new Promise((resolve, reject) => {
       sock.once("connect", () => resolve(Duplex.toWeb(sock))); // {readable, writable}
@@ -39,7 +44,10 @@ globalThis.chrome = {
   runtime: {
     onConnectExternal: { addListener: (h) => connectHandlers.push(h) },
     onMessageExternal: { addListener: (h) => messageHandlers.push(h) },
+    onInstalled: { addListener: () => {} },
+    onStartup: { addListener: () => {} },
   },
+  declarativeNetRequest: { updateSessionRules: async () => {} },
   permissions: { request: async () => true },
 };
 
@@ -75,7 +83,7 @@ const echoPort = echo.address().port;
 
 try {
   // OPEN → the extension opens a real socket and reports OPENED.
-  sendToExt(openFrame(7, [127, 0, 0, 1], echoPort));
+  sendToExt(openFrame(7, [203, 0, 113, 7], echoPort));
   check(!!(await waitFor((f) => f[0] === OP_OPENED && f[4] === 7)),
     "OPEN → the extension opens a raw socket (Direct Sockets) and reports OPENED");
 
@@ -96,9 +104,17 @@ try {
     "DATA is forwarded to the host and the reply framed back as RDATA (egress works)");
 
   // An unreachable host reports FAILED — no silent drop (matches the node, SEC-7).
-  sendToExt(openFrame(9, [127, 0, 0, 1], 1)); // port 1: nothing listens
+  sendToExt(openFrame(9, [203, 0, 113, 7], 1)); // port 1: nothing listens
   check(!!(await waitFor((f) => f[0] === OP_FAILED && f[4] === 9)),
     "an unreachable host reports FAILED (no silent drop)");
+
+  // The visitor's own network: no socket is opened, and the tab is told FAILED.
+  const privates = [[127, 0, 0, 1], [10, 0, 0, 1], [192, 168, 1, 1], [172, 20, 0, 1], [169, 254, 169, 254], [100, 64, 0, 1], [0, 0, 0, 0], [224, 0, 0, 1]];
+  const before = opened.length;
+  privates.forEach((ip, i) => sendToExt(openFrame(20 + i, ip, echoPort)));
+  const refused = await Promise.all(privates.map((_, i) => waitFor((f) => f[0] === OP_FAILED && f[4] === 20 + i)));
+  check(refused.every(Boolean) && opened.length === before,
+    "OPEN to a loopback, private, link-local, CGNAT, this-network or multicast address fails with no socket opened");
 } finally {
   echo.close();
 }

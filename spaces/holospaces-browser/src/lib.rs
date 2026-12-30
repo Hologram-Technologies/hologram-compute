@@ -28,6 +28,7 @@
 //! reads and edits environment content by κ — the documented launch experience,
 //! realized on the browser peer.
 
+mod pc;
 mod webrtc;
 mod wsnet;
 
@@ -58,6 +59,20 @@ use holospaces::projection::{Intent, Workspace as Projection};
 use holospaces::realizations::{address, verify, Holospace, Kappa, Source};
 use holospaces::surface;
 use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console, js_name = error)]
+    fn console_error(text: &str);
+}
+
+/// A panic's message and where it happened, written to the console before the
+/// module aborts (`panic = "abort"`): without it a page sees only
+/// "unreachable executed" and a stack of function numbers.
+#[wasm_bindgen(start)]
+pub fn report_panics() {
+    std::panic::set_hook(Box::new(|info| console_error(&format!("holospaces: {info}"))));
+}
 
 fn js_err<E: core::fmt::Debug>(e: E) -> JsValue {
     JsValue::from_str(&format!("{e:?}"))
@@ -2217,6 +2232,190 @@ impl Aarch64Workspace {
     }
 }
 
+// ── Compiled blocks for the x86-64 core ─────────────────────────────────────
+//
+// The x86-64 core can turn runs of guest instructions into WebAssembly
+// (`x64::BlockHost`). Here the page makes each one a function of its own and
+// puts it in this module's function table, so the core calls it as it calls
+// any function pointer: no JavaScript runs between the interpreter and a block,
+// or between a block and the memory helpers it imports.
+
+#[wasm_bindgen(inline_js = r#"
+let env = null;
+// A module of many blocks (b0, b1, …), compiled by the page: instantiated, and
+// its blocks put in the table one after another. The place of b0, or 0.
+export function hx64_install_module(module, memory, table, rd, wr, count) {
+  try {
+    if (!env) env = { memory, rd: table.get(rd), wr: table.get(wr), table };
+    const exports = new WebAssembly.Instance(module, { env }).exports;
+    const first = table.grow(count);
+    for (let i = 0; i < count; i++) table.set(first + i, exports["b" + i]);
+    return first;
+  } catch (e) {
+    console.warn("x86-64 compiled code could not be installed:", e);
+    return 0;
+  }
+}
+// A block, put in the table at `at` (a place an earlier block left) or, when
+// `at` is 0, at a new place. The place, or 0.
+export function hx64_install_block(bytes, memory, table, rd, wr, at) {
+  try {
+    if (!env) env = { memory, rd: table.get(rd), wr: table.get(wr), table };
+    const block = new WebAssembly.Instance(new WebAssembly.Module(bytes), { env }).exports.block;
+    if (at === 0) at = table.grow(1);
+    table.set(at, block);
+    return at;
+  } catch (e) {
+    console.warn("x86-64 compiled blocks are off: a block could not be installed:", e);
+    return 0;
+  }
+}
+// Whether compiled blocks go on into one another by tail calls
+// (`return_call_indirect` through the table): only when the page asks
+// (`globalThis.hx64TailCalls`) and the engine takes them (Chrome 112+, Firefox
+// 121+, Safari 18.2+). Not by default: each block's instance then imports the
+// table, and V8 12.4 (Node 22) makes every instance that imports a table cost
+// time and memory in proportion to the table and to the instances already
+// importing it (0.5-2 ms and a copy each, out of memory at 12k instances), which
+// outweighs what the tail calls save. Engines that share a table's dispatch
+// between instances may not; measure there before asking for them.
+export function hx64_tail_calls() {
+  if (!globalThis.hx64TailCalls) return false;
+  try {
+    // (type () -> i32) (table 1 funcref) f0: return_call_indirect 0 0 ; f1: i32.const 7
+    return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127,
+      3, 3, 2, 0, 0, 4, 4, 1, 112, 0, 1, 10, 14, 2, 7, 0, 65, 0, 19, 0, 0, 11, 4, 0, 65, 7, 11]));
+  } catch (e) {
+    return false;
+  }
+}
+// The blocks at these places are let go, so their modules can be collected.
+export function hx64_clear_blocks(table, places) {
+  for (const at of places) table.set(at, null);
+}
+"#)]
+extern "C" {
+    fn hx64_install_block(
+        bytes: &[u8],
+        memory: &JsValue,
+        table: &JsValue,
+        rd: u32,
+        wr: u32,
+        at: u32,
+    ) -> u32;
+    fn hx64_clear_blocks(table: &JsValue, places: &[u32]);
+    fn hx64_tail_calls() -> bool;
+    fn hx64_install_module(
+        module: &JsValue,
+        memory: &JsValue,
+        table: &JsValue,
+        rd: u32,
+        wr: u32,
+        count: u32,
+    ) -> u32;
+}
+
+/// A block's `env.rd`.
+extern "C" fn hx64_rd(cpu: *mut x64::Cpu, addr: u64, size: u32) -> u32 {
+    // SAFETY: a block is only ever called with the `Cpu` it runs for.
+    u32::from(unsafe { &mut *cpu }.block_read(addr, size).is_some())
+}
+
+/// A block's `env.wr`.
+extern "C" fn hx64_wr(cpu: *mut x64::Cpu, addr: u64, value: u64, size: u32) -> u32 {
+    // SAFETY: as for `hx64_rd`.
+    u32::from(unsafe { &mut *cpu }.block_write(addr, size, value))
+}
+
+/// Compiled blocks, instantiated by the page and called through the function
+/// table. A block is named by the BLAKE3 label of its module, so the same code
+/// compiled again is the block already made. Places in the table that blocks
+/// were let go from ([`x64::BlockHost::forget_all`]) are used again, so the
+/// table, and the code it keeps alive, stays as large as the core's budget.
+struct PageBlocks {
+    memory: JsValue,
+    table: JsValue,
+    known: std::collections::HashMap<Kappa, u32>,
+    free: Vec<u32>,
+    /// The engine takes tail calls ([`hx64_tail_calls`]).
+    tail: bool,
+}
+
+thread_local! {
+    /// Blocks the page installed, and the milliseconds it spent doing so
+    /// (WebAssembly compile and instantiate). Counters only.
+    static BLOCK_INSTALLS: core::cell::Cell<(u64, f64)> = const { core::cell::Cell::new((0, 0.0)) };
+}
+
+fn now_ms() -> f64 {
+    js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("performance"))
+        .ok()
+        .and_then(|p| {
+            let now = js_sys::Reflect::get(&p, &JsValue::from_str("now")).ok()?;
+            js_sys::Function::from(now).call0(&p).ok()?.as_f64()
+        })
+        .unwrap_or(0.0)
+}
+
+impl x64::BlockHost for PageBlocks {
+    fn tail_calls(&self) -> bool {
+        self.tail
+    }
+
+    fn install(&mut self, module: &[u8]) -> Option<u32> {
+        let label = address(module);
+        if let Some(&at) = self.known.get(&label) {
+            return Some(at);
+        }
+        let started = now_ms();
+        let _timer = Defer(move || {
+            let took = now_ms() - started;
+            BLOCK_INSTALLS.with(|c| {
+                let (n, ms) = c.get();
+                c.set((n + 1, ms + took));
+            });
+        });
+        // On wasm32 a function pointer is its index in the function table.
+        let reuse = self.free.pop();
+        let at = hx64_install_block(
+            module,
+            &self.memory,
+            &self.table,
+            hx64_rd as *const () as usize as u32,
+            hx64_wr as *const () as usize as u32,
+            reuse.unwrap_or(0),
+        );
+        if at == 0 {
+            self.free.extend(reuse);
+            return None;
+        }
+        self.known.insert(label, at);
+        Some(at)
+    }
+
+    fn run(&mut self, block: u32, cpu: &mut x64::Cpu, room: u32, entry: u32, before: u32) -> u32 {
+        // SAFETY: `block` is a table index `install` returned, where the page put
+        // a function of exactly this type.
+        let f: extern "C" fn(*mut x64::Cpu, u32, u32, u32) -> u32 =
+            unsafe { core::mem::transmute(block as usize) };
+        f(cpu, room, entry, before)
+    }
+
+    fn forget_all(&mut self) {
+        let places: Vec<u32> = self.known.drain().map(|(_, at)| at).collect();
+        hx64_clear_blocks(&self.table, &places);
+        self.free.extend(places);
+    }
+}
+
+/// Runs its closure when dropped.
+struct Defer<F: FnMut()>(F);
+impl<F: FnMut()> Drop for Defer<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
 /// A booted **x86-64** (amd64) devcontainer on the holospaces x64 core
 /// (`CC-43`/`CC-44`/`CC-45`) — the ubiquitous registry/Codespaces architecture,
 /// so a launched x64 holospace runs the ecosystem's stock `linux/amd64` images and
@@ -2229,6 +2428,8 @@ impl Aarch64Workspace {
 pub struct X64Workspace {
     cpu: x64::Cpu,
     halted: bool,
+    /// Why it stopped, once it has.
+    halt: Option<x64::Halt>,
     console_cursor: usize,
     /// The router seam, present when the guest's egress is carried by an external
     /// router (the extension / a node) over the egress protocol (net parity with
@@ -2240,6 +2441,203 @@ pub struct X64Workspace {
 
 #[wasm_bindgen]
 impl X64Workspace {
+    /// Suspend the running machine to its snapshot bytes: the processor, RAM as
+    /// its non-zero pages, the platform devices, the rootfs disk and the workspace
+    /// files. The x64 analogue of [`Workspace::suspend`]. The same machine state
+    /// always gives the same bytes, so the bytes can be named by their content.
+    /// A machine resumed by name first fetches the pages it has not reached.
+    pub fn suspend(&mut self) -> Result<Vec<u8>, JsValue> {
+        if !self.cpu.materialize() {
+            return Err(JsValue::from_str(
+                "the machine's RAM could not all be fetched, so it cannot be suspended",
+            ));
+        }
+        Ok(self.cpu.snapshot())
+    }
+
+    /// Suspend to names: `[manifest, labels, pieces]`, where the manifest holds
+    /// the machine's state and, in place of RAM and the disk, the BLAKE3 name of
+    /// every non-zero 4 KiB page and every occupied 4 KiB disk block; `labels[i]` names
+    /// `pieces[i]`. A build publishes the pieces by name; [`resume_lazy`] takes
+    /// them back one by one as the machine reaches them.
+    ///
+    /// [`resume_lazy`]: X64Workspace::resume_lazy
+    #[wasm_bindgen(js_name = suspendNamed)]
+    pub fn suspend_named(&mut self) -> Result<js_sys::Array, JsValue> {
+        if !self.cpu.materialize() {
+            return Err(JsValue::from_str(
+                "the machine's RAM could not all be fetched",
+            ));
+        }
+        // Each piece goes to JavaScript as it is reached, so none is held here
+        // twice; the pieces are then put in the order of their names.
+        let mut named = Held(Vec::new());
+        let manifest = self
+            .cpu
+            .suspend_named_to(|k, bytes| {
+                named.push(*k, js_sys::Uint8Array::from(bytes));
+                Ok(())
+            })
+            .map_err(js_err)?;
+        let mut named = named.0;
+        named.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        let labels = js_sys::Array::new();
+        let pieces = js_sys::Array::new();
+        for (label, bytes) in named {
+            labels.push(&JsValue::from_str(label.as_str()));
+            pieces.push(&bytes);
+        }
+        Ok(js_sys::Array::of3(
+            &js_sys::Uint8Array::from(&manifest[..]),
+            &labels,
+            &pieces,
+        ))
+    }
+
+    /// [`suspend_named`], each piece handed to `emit(label, bytes)` the first
+    /// time the suspend reaches it, instead of all of them returned at once;
+    /// it returns the manifest, the same bytes [`suspend_named`] gives. Every
+    /// piece [`suspend_named`] would return is emitted once, in the order the
+    /// manifest names them (the same order every time for the same machine).
+    /// Nothing of RAM or the disk is copied in this module's memory on the
+    /// way, so a machine whose RAM and disk fill most of it can be suspended.
+    /// An exception `emit` throws stops the suspend and is thrown again.
+    ///
+    /// `has(label)`, when given, says whether the place the pieces go already
+    /// holds the piece of that label (truthy if it does). A piece it holds is
+    /// not emitted, and a disk block the guest has not written since
+    /// [`resume_lazy`] is named from its label alone, never fetched through
+    /// the `disk` function given there: a page that keeps every piece of the
+    /// manifest it resumed from suspends without reading the disk. The
+    /// manifest is the same bytes with or without `has`. An exception `has`
+    /// throws stops the suspend and is thrown again.
+    ///
+    /// [`suspend_named`]: X64Workspace::suspend_named
+    /// [`resume_lazy`]: X64Workspace::resume_lazy
+    #[wasm_bindgen(js_name = suspendNamedTo)]
+    pub fn suspend_named_to(
+        &mut self,
+        emit: js_sys::Function,
+        has: Option<js_sys::Function>,
+    ) -> Result<Vec<u8>, JsValue> {
+        if !self.cpu.materialize() {
+            return Err(JsValue::from_str(
+                "the machine's RAM could not all be fetched",
+            ));
+        }
+        let mut to = Emit { emit, thrown: None };
+        let mut held = Has { has, thrown: None };
+        let out = self
+            .cpu
+            .suspend_named_missing_to(|k, bytes| to.emit(k, bytes), |k| held.has(k));
+        if let Some(e) = to.thrown.or(held.thrown) {
+            return Err(e);
+        }
+        out.map_err(js_err)
+    }
+
+    /// [`suspend`](X64Workspace::suspend), its bytes handed to `write` (a
+    /// `Uint8Array` a mebibyte or so at a time, in order) as they are made,
+    /// instead of returned whole: the same bytes, never all in this module's
+    /// memory at once. An exception `write` throws stops the suspend and is
+    /// thrown again.
+    #[wasm_bindgen(js_name = suspendTo)]
+    pub fn suspend_to(&mut self, write: js_sys::Function) -> Result<(), JsValue> {
+        if !self.cpu.materialize() {
+            return Err(JsValue::from_str(
+                "the machine's RAM could not all be fetched, so it cannot be suspended",
+            ));
+        }
+        let mut thrown = None;
+        self.cpu.snapshot_to(&mut |bytes| {
+            if thrown.is_none() {
+                if let Err(e) = write.call1(&JsValue::NULL, &js_sys::Uint8Array::from(bytes)) {
+                    thrown = Some(e);
+                }
+            }
+        });
+        thrown.map_or(Ok(()), Err)
+    }
+
+    /// Resume from a manifest [`suspend_named`] gave, with nothing of RAM or the
+    /// disk read now. `disk(label)` and `page(index, label)` are the page's own
+    /// functions, called synchronously when the machine first reaches a sector or
+    /// a RAM page, giving its bytes (a `Uint8Array`) or `undefined`; every piece
+    /// is taken only if it is what its name names. The worker usually answers
+    /// from what it already fetched, and pushes pages ahead of need with
+    /// [`provide_page`].
+    ///
+    /// [`suspend_named`]: X64Workspace::suspend_named
+    /// [`provide_page`]: X64Workspace::provide_page
+    #[wasm_bindgen(js_name = resumeLazy)]
+    pub fn resume_lazy(
+        manifest: &[u8],
+        disk: js_sys::Function,
+        page: js_sys::Function,
+    ) -> Result<X64Workspace, JsValue> {
+        let store = Box::new(PageStore {
+            held: MemKappaStore::new(),
+            fetch: disk,
+        });
+        let cpu = x64::Cpu::resume_lazy(manifest, store, Box::new(PagePages { fetch: page }))
+            .map_err(js_err)?;
+        Ok(X64Workspace::routed(cpu))
+    }
+
+    /// Install RAM page `index` ahead of need; `false` when it is present already
+    /// or the bytes are not what its name names.
+    #[wasm_bindgen(js_name = providePage)]
+    pub fn provide_page(&mut self, index: f64, bytes: &[u8]) -> bool {
+        self.cpu.provide_page(index as u64, bytes)
+    }
+
+    /// Every piece a machine resumed by name may still fetch, 37 bytes each: a
+    /// kind (0 a RAM page, 1 a disk block, both 4 KiB), its index (u32,
+    /// little-endian) and its BLAKE3 digest. RAM pages first, in index order,
+    /// then blocks in block order: one canonical order a build and a page
+    /// both derive, so packs of pieces need no index of their own.
+    #[must_use]
+    pub fn names(&self) -> Vec<u8> {
+        let pages = self.cpu.absent_page_names();
+        let mut blocks = self.cpu.disk_block_names();
+        // A legacy PC's disks, after any virtio disk.
+        blocks.extend(self.cpu.pc_block_names());
+        let mut out = Vec::with_capacity((pages.len() + blocks.len()) * 37);
+        for (kind, list) in [(0u8, pages), (1u8, blocks)] {
+            for (i, d) in list {
+                out.push(kind);
+                out.extend_from_slice(&(i as u32).to_le_bytes());
+                out.extend_from_slice(&d);
+            }
+        }
+        out
+    }
+
+    /// How many RAM pages the machine is still waiting for.
+    #[wasm_bindgen(js_name = absentPages)]
+    #[must_use]
+    pub fn absent_pages(&self) -> f64 {
+        self.cpu.absent_pages() as f64
+    }
+
+    /// The RAM page the machine stopped for, having been unable to get it.
+    #[wasm_bindgen(js_name = missingPage)]
+    #[must_use]
+    pub fn missing_page(&self) -> Option<f64> {
+        self.cpu.missing_page().map(|p| p as f64)
+    }
+
+    /// Resume a machine from the bytes [`suspend`](X64Workspace::suspend) gave,
+    /// instead of booting it: it continues exactly where the suspended machine
+    /// stopped. Its network card, if it has one, is carried by the page's router
+    /// (connections open at the suspend are gone); its disk is held in memory. The caller checks the bytes against the
+    /// name it trusts before calling this (Law L5): a snapshot is a whole machine.
+    pub fn resume(snapshot: &[u8]) -> Result<X64Workspace, JsValue> {
+        let cpu = x64::Cpu::restore(snapshot).map_err(js_err)?;
+        // The terminal is drawn again from the start of the console.
+        Ok(X64Workspace::routed(cpu))
+    }
+
     /// Boot a provisioned amd64 image, **streaming** its κ-disk from OPFS (no full
     /// image in RAM): `rootfs_handle` is the provisioned rootfs (read
     /// sector-by-sector into the OPFS-backed store on `disk_handle`). Drive with
@@ -2289,6 +2687,7 @@ impl X64Workspace {
         Ok(X64Workspace {
             cpu,
             halted: false,
+            halt: None,
             console_cursor: 0,
             router: Some(router),
         })
@@ -2338,7 +2737,8 @@ impl X64Workspace {
             ));
         }
         let occupied_blocks: Vec<u64> = payload
-            .windows(8).step_by(8)
+            .windows(8)
+            .step_by(8)
             .map(|c| u64::from_le_bytes(c.try_into().unwrap()))
             .collect();
         // Every named block must lie within the declared disk (a stray index would map
@@ -2398,9 +2798,217 @@ impl X64Workspace {
         Ok(X64Workspace {
             cpu,
             halted: false,
+            halt: None,
             console_cursor: 0,
             router: Some(router),
         })
+    }
+
+    /// Boot a distribution as it ships: its own `kernel` (the uncompressed ELF
+    /// inside its bzImage), its own `initrd`, and `disk` attached as `/dev/vda`
+    /// as it is — Alpine's official ISO, say, whose init finds its boot media,
+    /// installs its base packages and starts OpenRC. Nothing of holospaces' is
+    /// put between it and the guest; `cmdline` is the distribution's own plus
+    /// this machine's console and the disk's `virtio_mmio.device=`.
+    /// The shared workspace (tag `hsworkspace`) is attached too; a guest that
+    /// declares its device (`virtio_mmio.device=0x200@0xd0000200:10`) can mount it.
+    ///
+    /// `disk` (a `Uint8Array`) is not copied: the machine names its 4 KiB
+    /// blocks once and reads a block from it again when the guest does, so the
+    /// image is not held in this module's memory, and what the guest writes is.
+    /// The page must leave the array as it is (not change, transfer or reuse
+    /// its buffer) for as long as the machine runs.
+    #[wasm_bindgen(js_name = bootWithInitrd)]
+    pub fn boot_with_initrd(
+        kernel: &[u8],
+        initrd: &[u8],
+        disk: JsValue,
+        cmdline: &str,
+    ) -> Result<X64Workspace, JsValue> {
+        let disk = JsImage::of(disk)?;
+        let mut cpu =
+            x64::Cpu::boot_linux_initrd_image(512 * 1024 * 1024, kernel, initrd, disk, cmdline);
+        cpu.attach_workspace(&[]);
+        // The network card: a guest that declares `virtio_mmio.device=0x200@0xd0000400:12` drives it.
+        cpu.attach_net(Box::new(net::NoEgress));
+        Ok(X64Workspace::routed(cpu))
+    }
+
+    /// [`bootWithInitrd`](X64Workspace::boot_with_initrd), with a display: a
+    /// bochs-display PCI device (Linux's `bochs` driver), its framebuffer the top
+    /// `fb_bytes` of RAM below the device window. [`displayMode`] and
+    /// [`framebuffer`] give the page what to draw; [`setDisplayPreferred`] the
+    /// mode the guest should prefer.
+    ///
+    /// [`displayMode`]: X64Workspace::display_mode
+    /// [`framebuffer`]: X64Workspace::framebuffer
+    /// [`setDisplayPreferred`]: X64Workspace::set_display_preferred
+    /// `ram_bytes` is the machine's RAM, 512 MiB when left out. `fb_bytes` is
+    /// the framebuffer, a power of two from 8 MiB (when left out) to 64 MiB; a
+    /// mode the guest may prefer is at most half of it at 4 bytes a pixel, so
+    /// 1920x1080 wants 32 MiB and 3840x2160 64 MiB. Throws on another size.
+    #[wasm_bindgen(js_name = bootWithInitrdDisplay)]
+    pub fn boot_with_initrd_display(
+        kernel: &[u8],
+        initrd: &[u8],
+        disk: JsValue,
+        cmdline: &str,
+        ram_bytes: Option<f64>,
+        fb_bytes: Option<f64>,
+    ) -> Result<X64Workspace, JsValue> {
+        let disk = JsImage::of(disk)?;
+        let ram = ram_bytes.map_or(512 * 1024 * 1024, |b| b as usize);
+        let fb = fb_bytes.map(|b| b as usize);
+        if let Some(b) = fb {
+            if !x64::fb_size_ok(b) {
+                return Err(JsValue::from_str(
+                    "fb_bytes is a power of two from 8 MiB to 64 MiB",
+                ));
+            }
+        }
+        let mut cpu =
+            x64::Cpu::boot_linux_initrd_display_image(ram, kernel, initrd, disk, cmdline, fb);
+        cpu.attach_workspace(&[]);
+        cpu.attach_net(Box::new(net::NoEgress));
+        Ok(X64Workspace::routed(cpu))
+    }
+
+    /// A legacy PC on this core: `image` booted from `drive` ("fda", "hda" or
+    /// "cdrom"), `ram_mib` MiB of RAM (16 or more gives it a display), the
+    /// clock starting at `epoch` (Unix seconds), and the 8x8 and 8x16 fonts of
+    /// a VGA BIOS when the page has one. The BIOS is the host's; there is
+    /// nothing else to fetch.
+    #[wasm_bindgen(js_name = bootPc)]
+    pub fn boot_pc(
+        image: Vec<u8>,
+        drive: &str,
+        ram_mib: u32,
+        epoch: f64,
+        font8: Option<Vec<u8>>,
+        font16: Option<Vec<u8>>,
+    ) -> Result<X64Workspace, JsValue> {
+        use holospaces::emulator::pc::{BootDrive, Machine};
+        let drive = pc_drive(drive)?;
+        let mut m = Machine::new(ram_mib);
+        if let (Some(f8), Some(f16)) = (font8, font16) {
+            let f8: [u8; 2048] = f8
+                .try_into()
+                .map_err(|_| JsValue::from_str("font8 is 2048 bytes"))?;
+            let f16: [u8; 4096] = f16
+                .try_into()
+                .map_err(|_| JsValue::from_str("font16 is 4096 bytes"))?;
+            m.set_fonts(&f8, &f16);
+        }
+        m.set_epoch(epoch as u64);
+        let len = image.len() as u64;
+        match drive {
+            BootDrive::Floppy => m.attach_floppy(len, Box::new(image)),
+            BootDrive::Hard => m.attach_hard(len, Box::new(image)),
+            BootDrive::Cdrom => m.attach_cdrom(len, Box::new(image)),
+        }
+        Ok(X64Workspace::routed(x64::Cpu::from_pc(m, drive)))
+    }
+
+    /// Attach a legacy PC's disk image again after a resume: the blocks the
+    /// snapshot changed are put back on it.
+    #[wasm_bindgen(js_name = pcAttach)]
+    pub fn pc_attach(&mut self, drive: &str, image: Vec<u8>) -> Result<(), JsValue> {
+        let len = image.len() as u64;
+        self.cpu.pc_attach(pc_drive(drive)?, len, Box::new(image));
+        Ok(())
+    }
+
+    /// A legacy PC's text screen, its lines joined by newlines; empty in a
+    /// graphics mode or on another machine.
+    #[wasm_bindgen(js_name = pcScreenText)]
+    pub fn pc_screen_text(&mut self) -> String {
+        if !self.cpu.is_legacy() {
+            return String::new();
+        }
+        self.cpu.pc_screen_text()
+    }
+
+    /// Draw the screen of a legacy PC in a mode with no 32-bit frame in RAM
+    /// (text, VGA, a VBE mode of fewer bits), so that
+    /// [`displayMode`](X64Workspace::display_mode) and
+    /// [`framebuffer`](X64Workspace::framebuffer) give it. Call it before each
+    /// frame; it does nothing on other machines and nothing the guest can see.
+    #[wasm_bindgen(js_name = refreshDisplay)]
+    pub fn refresh_display(&mut self) {
+        self.cpu.refresh_display();
+    }
+
+    /// Describe the machine's virtio-mmio devices in ACPI (a FADT and a DSDT of
+    /// `LNRO0005` devices), for a distribution's own kernel that ignores
+    /// `virtio_mmio.device=` on its command line (Debian's). Call it once, right
+    /// after a `bootWithInitrd*` and before the first `run`; boot such a guest with
+    /// `pci=noacpi`.
+    #[wasm_bindgen(js_name = describeDevicesInAcpi)]
+    pub fn describe_devices_in_acpi(&mut self) {
+        self.cpu.describe_devices_in_acpi();
+    }
+
+    /// Describe the display's monitor as preferring `width` x `height` (the
+    /// canvas's size in device pixels, say): the display's EDID names that mode
+    /// as its preferred timing. The guest sees it when its `bochs` driver reads
+    /// the EDID: Linux 6.12 reads it once, when the driver loads, so call this
+    /// right after `bootWithInitrdDisplay` and before the first `run`; from
+    /// 6.13 every probe of the connector reads it again (`xrandr`, say).
+    /// `false`, and the EDID as it was, without a display or for a mode below
+    /// 640x480, not multiples of 8, over 4095 either way, or more than half the
+    /// framebuffer at 4 bytes a pixel.
+    #[wasm_bindgen(js_name = setDisplayPreferred)]
+    pub fn set_display_preferred(&mut self, width: u32, height: u32) -> bool {
+        self.cpu.set_display_preferred(width, height)
+    }
+
+    /// The mode the guest set on its display, `[width, height, bits per pixel,
+    /// pixels a line, first line shown]`; `undefined` without a display or while
+    /// it is off.
+    #[wasm_bindgen(js_name = displayMode)]
+    #[must_use]
+    pub fn display_mode(&self) -> Option<Vec<u32>> {
+        let (w, h, bpp, line, first) = self.cpu.display_mode()?;
+        Some(vec![w, h, bpp, line, first])
+    }
+
+    /// An input event for the machine's keyboard (`device` 0) or tablet (1), as
+    /// Linux's evdev has them: `kind` EV_KEY 1, EV_REL 2, EV_ABS 3, EV_SYN 0;
+    /// a report ends with EV_SYN. The tablet's axes run 0 to 32767. `false`
+    /// without a display's input.
+    #[wasm_bindgen(js_name = inputEvent)]
+    pub fn input_event(&mut self, device: u32, kind: u16, code: u16, value: i32) -> bool {
+        self.cpu
+            .input_event(device as usize, kind, code, value as u32)
+    }
+
+    /// The display's framebuffer, as a view of this module's memory (not a
+    /// copy): B, G, R and an unused byte a pixel. Read it at once: memory that
+    /// grows leaves an old view empty. `undefined` without a display.
+    #[must_use]
+    pub fn framebuffer(&self) -> Option<js_sys::Uint8Array> {
+        let fb = self.cpu.framebuffer()?;
+        // SAFETY: the view is handed straight to the caller, who reads it before
+        // any allocation can move or grow this memory.
+        Some(unsafe { js_sys::Uint8Array::view(fb) })
+    }
+
+    /// The machine with its network card, if it has one, carried by the page's
+    /// router: the page drains [`egress_outbound`](X64Workspace::egress_outbound)
+    /// and feeds [`egress_inbound`](X64Workspace::egress_inbound).
+    fn routed(mut cpu: x64::Cpu) -> X64Workspace {
+        let router = cpu.has_net().then(|| {
+            let (egress, router) = net::ChannelEgress::new();
+            cpu.attach_net(Box::new(egress));
+            router
+        });
+        X64Workspace {
+            cpu,
+            halted: false,
+            halt: None,
+            console_cursor: 0,
+            router,
+        }
     }
 
     /// Boot a devcontainer from an **in-RAM** assembled rootfs (`rootfs`) — the
@@ -2424,9 +3032,90 @@ impl X64Workspace {
         Ok(X64Workspace {
             cpu,
             halted: false,
+            halt: None,
             console_cursor: 0,
             router: Some(router),
         })
+    }
+
+    /// Turn on the compiler tier: code reached `heat` times is compiled to
+    /// WebAssembly and run as such. The machine does the same either way.
+    #[wasm_bindgen(js_name = enableCompiledBlocks)]
+    pub fn enable_compiled_blocks(&mut self, heat: u32) {
+        self.cpu.set_block_heat(heat);
+        self.cpu.set_block_host(Some(Box::new(PageBlocks {
+            memory: wasm_bindgen::memory(),
+            table: wasm_bindgen::function_table(),
+            known: std::collections::HashMap::new(),
+            free: Vec::new(),
+            tail: hx64_tail_calls(),
+        })));
+    }
+
+    /// Everything this machine has compiled, as `[module, index]` (two
+    /// `Uint8Array`s): one WebAssembly module of all its compiled pages, and
+    /// what each is. A build publishes them by BLAKE3 name; a page that resumes
+    /// the same machine installs them ([`installCompiled`]) and starts with its
+    /// hot code compiled. `undefined` when nothing is compiled.
+    ///
+    /// [`installCompiled`]: X64Workspace::install_compiled
+    #[wasm_bindgen(js_name = compiledModule)]
+    #[must_use]
+    pub fn compiled_module(&self) -> Option<js_sys::Array> {
+        let (module, index) = self.cpu.compiled_module()?;
+        Some(js_sys::Array::of2(
+            &js_sys::Uint8Array::from(&module[..]),
+            &js_sys::Uint8Array::from(&index[..]),
+        ))
+    }
+
+    /// Install compiled code another machine made of the same state
+    /// ([`compiledModule`]): `module` is that module, compiled by the page (a
+    /// `WebAssembly.Module`), `index` its index. Compiled blocks must be on
+    /// ([`enableCompiledBlocks`]). Each function is used only once the code it
+    /// was compiled from is found in memory, byte for byte. `false` when
+    /// nothing could be installed.
+    ///
+    /// [`compiledModule`]: X64Workspace::compiled_module
+    /// [`enableCompiledBlocks`]: X64Workspace::enable_compiled_blocks
+    #[wasm_bindgen(js_name = installCompiled)]
+    pub fn install_compiled(&mut self, module: &JsValue, index: &[u8]) -> bool {
+        let Some(count) = index
+            .get(..4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        else {
+            return false;
+        };
+        let first = hx64_install_module(
+            module,
+            &wasm_bindgen::memory(),
+            &wasm_bindgen::function_table(),
+            hx64_rd as *const () as usize as u32,
+            hx64_wr as *const () as usize as u32,
+            count,
+        );
+        first != 0 && self.cpu.install_compiled(index, first)
+    }
+
+    /// Guest instructions run so far.
+    #[must_use]
+    pub fn insns(&self) -> f64 {
+        self.cpu.insns() as f64
+    }
+
+    /// The guest's own clock, in milliseconds since it booted (its TSC at its
+    /// calibrated rate): what a page compares with its own clock to pace an idle guest.
+    #[wasm_bindgen(js_name = guestMillis)]
+    #[must_use]
+    pub fn guest_millis(&self) -> f64 {
+        self.cpu.guest_nanos() as f64 / 1e6
+    }
+
+    /// How many of them compiled blocks ran.
+    #[wasm_bindgen(js_name = blockInsns)]
+    #[must_use]
+    pub fn block_insns(&self) -> f64 {
+        self.cpu.block_insns() as f64
     }
 
     /// Run a chunk of guest execution; returns `true` once the machine halts.
@@ -2434,10 +3123,120 @@ impl X64Workspace {
         if self.halted {
             return true;
         }
-        if !matches!(self.cpu.run(budget as u64), x64::Halt::OutOfBudget) {
+        let halt = self.cpu.run(budget as u64);
+        if !matches!(halt, x64::Halt::OutOfBudget) {
             self.halted = true;
+            self.halt = Some(halt);
         }
         self.halted
+    }
+
+    /// Why the machine stopped, once it has: `"halted"` (a `hlt` with
+    /// interrupts off), `"undefined <rip> <bytes>"` (an instruction this core
+    /// does not have, and the 16 bytes there), or `"page-missing <index>"`.
+    /// `undefined` while it runs.
+    #[wasm_bindgen(js_name = haltReason)]
+    #[must_use]
+    pub fn halt_reason(&self) -> Option<String> {
+        Some(match self.halt? {
+            x64::Halt::OutOfBudget => return None,
+            x64::Halt::Halted => "halted".into(),
+            x64::Halt::Undefined(rip) => {
+                let bytes: String = self
+                    .cpu
+                    .peek(rip, 16)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                format!("undefined {rip:#x} {bytes}")
+            }
+            x64::Halt::PageMissing(index) => format!("page-missing {index}"),
+        })
+    }
+
+    /// [`run`](X64Workspace::run), but it also stops early when the guest goes
+    /// idle: it halted with interrupts on and no input waiting, so it has
+    /// nothing to do until time passes or input arrives. Returns 0 when the
+    /// budget ran out with the guest busy, 1 when the guest went idle, 2 once
+    /// the machine has halted. A page runs a busy guest back to back and lets
+    /// an idle one rest. The machine is the same either way.
+    #[wasm_bindgen(js_name = runUntilIdle)]
+    pub fn run_until_idle(&mut self, budget: f64) -> u32 {
+        if self.halted {
+            return 2;
+        }
+        let (halt, idle) = self.cpu.run_until_idle(budget as u64);
+        if !matches!(halt, x64::Halt::OutOfBudget) {
+            self.halted = true;
+            self.halt = Some(halt);
+            return 2;
+        }
+        u32::from(idle)
+    }
+
+    /// Start or stop counting the instructions run outside compiled blocks,
+    /// by opcode and why no block took them. For measuring; not machine state.
+    #[wasm_bindgen(js_name = setBlockCensus)]
+    pub fn set_block_census(&mut self, on: bool) {
+        self.cpu.set_block_census(on);
+    }
+
+    /// The census [`set_block_census`](X64Workspace::set_block_census) keeps,
+    /// as JSON: `[why, opcode, times]` rows, most frequent first (see
+    /// `Cpu::block_census`). For measuring; not machine state.
+    #[wasm_bindgen(js_name = blockCensus)]
+    #[must_use]
+    pub fn block_census(&self) -> String {
+        let rows: Vec<String> = self
+            .cpu
+            .block_census()
+            .iter()
+            .map(|(why, op, n)| format!("[{why},{op},{n}]"))
+            .collect();
+        format!("[{}]", rows.join(","))
+    }
+
+    /// What the compiler tier did, counted, as a JSON object: blocks run and
+    /// how they ended, compiles and their size, memory calls, and the time the
+    /// page spent installing blocks. For measuring; not machine state.
+    #[wasm_bindgen(js_name = blockStats)]
+    #[must_use]
+    pub fn block_stats(&self) -> String {
+        let s = self.cpu.block_stats();
+        let (installs, install_ms) = BLOCK_INSTALLS.with(core::cell::Cell::get);
+        format!(
+            "{{\"runs\":{},\"emptyRuns\":{},\"stoppedEarly\":{},\"compiles\":{},\
+             \"moduleBytes\":{},\"refused\":{},\"codeChanged\":{},\"roomShort\":{},\
+             \"fetchMiss\":{},\"reads\":{},\"writes\":{},\"refusedAccesses\":{},\
+             \"rechecks\":{},\"blockInsns\":{},\"insns\":{},\"installs\":{},\"installMs\":{:.3},\
+             \"exitsSamePage\":{},\"exitsCompiled\":{},\"exitsOther\":{},\"pages\":{},\"flushes\":{},             \"chainMisses\":{:?},\"roomZero\":{},\"chains\":{},\"tails\":{}}}",
+            s.runs,
+            s.empty_runs,
+            s.stopped_early,
+            s.compiles,
+            s.module_bytes,
+            s.refused,
+            s.code_changed,
+            s.room_short,
+            s.fetch_miss,
+            s.reads,
+            s.writes,
+            s.refused_accesses,
+            s.rechecks,
+            self.cpu.block_insns(),
+            self.cpu.insns(),
+            installs,
+            install_ms,
+            s.exits_same_page,
+            s.exits_compiled,
+            s.exits_other,
+            s.pages,
+            s.flushes,
+            s.chain_misses,
+            s.room_zero,
+            s.chains,
+            s.tails
+        )
     }
 
     /// The full console the guest has produced.
@@ -2607,5 +3406,218 @@ impl X64Workspace {
     #[must_use]
     pub fn halted(&self) -> bool {
         self.halted
+    }
+}
+
+/// Named content reached through the page: what the machine's disk reads is
+/// fetched by its label from `fetch` (a JavaScript function, label → bytes or
+/// `undefined`), taken only if it is that label, and kept here once it is.
+/// Writes stay here. JavaScript functions are not `Send`; this build runs on
+/// one thread, so the store is never shared across threads.
+struct PageStore {
+    held: MemKappaStore,
+    fetch: js_sys::Function,
+}
+// SAFETY: wasm32 here is single-threaded; the store never crosses a thread.
+unsafe impl Send for PageStore {}
+// SAFETY: as above.
+unsafe impl Sync for PageStore {}
+
+impl KappaStore for PageStore {
+    fn put(
+        &self,
+        axis: &str,
+        bytes: &[u8],
+    ) -> Result<hologram_space::KappaLabel71, hologram_space::StoreError> {
+        self.held.put(axis, bytes)
+    }
+    fn get(
+        &self,
+        kappa: &hologram_space::KappaLabel71,
+    ) -> Result<Option<Bytes>, hologram_space::StoreError> {
+        if let Some(bytes) = self.held.get(kappa)? {
+            return Ok(Some(bytes));
+        }
+        let Ok(value) = self
+            .fetch
+            .call1(&JsValue::NULL, &JsValue::from_str(kappa.as_str()))
+        else {
+            return Ok(None);
+        };
+        if value.is_undefined() || value.is_null() {
+            return Ok(None);
+        }
+        let bytes = js_sys::Uint8Array::new(&value).to_vec();
+        if hologram_space::kappa::address_bytes(&bytes) != *kappa {
+            return Ok(None);
+        }
+        self.held.put("blake3", &bytes)?;
+        self.held.get(kappa)
+    }
+    /// Every name is obtainable here: what is not held is fetched when read, and
+    /// `get` takes it only if it is what its name names (a sector that cannot be
+    /// had stops the machine; it is never read as zeros).
+    fn contains(&self, _kappa: &hologram_space::KappaLabel71) -> bool {
+        true
+    }
+    fn pin(&self, kappa: &hologram_space::KappaLabel71) -> Result<(), hologram_space::StoreError> {
+        self.held.pin(kappa)
+    }
+    fn unpin(
+        &self,
+        kappa: &hologram_space::KappaLabel71,
+    ) -> Result<(), hologram_space::StoreError> {
+        self.held.unpin(kappa)
+    }
+    fn iterate(&self) -> Vec<hologram_space::KappaLabel71> {
+        self.held.iterate()
+    }
+    fn pinned_roots(&self) -> Vec<hologram_space::KappaLabel71> {
+        self.held.pinned_roots()
+    }
+    fn approximate_count(&self) -> usize {
+        self.held.approximate_count()
+    }
+    fn approximate_bytes(&self) -> u64 {
+        self.held.approximate_bytes()
+    }
+}
+
+/// RAM pages reached through the page: `fetch(index, label)` gives a page's
+/// bytes or `undefined`; the core checks them against the name.
+struct PagePages {
+    fetch: js_sys::Function,
+}
+
+impl x64::PageSource for PagePages {
+    fn page(&mut self, index: u64, digest: &[u8; 32]) -> Option<Vec<u8>> {
+        let label = hologram_space::piece::blake3_kappa(digest);
+        let value = self
+            .fetch
+            .call2(
+                &JsValue::NULL,
+                &JsValue::from_f64(index as f64),
+                &JsValue::from_str(label.as_str()),
+            )
+            .ok()?;
+        if value.is_undefined() || value.is_null() {
+            return None;
+        }
+        Some(js_sys::Uint8Array::new(&value).to_vec())
+    }
+}
+
+/// A disk image the page keeps: a `Uint8Array` outside this module's memory,
+/// read a block at a time when the machine first needs it.
+struct JsImage {
+    bytes: js_sys::Uint8Array,
+    len: u64,
+}
+// SAFETY: wasm32 here is single-threaded; the image never crosses a thread.
+unsafe impl Send for JsImage {}
+// SAFETY: as above.
+unsafe impl Sync for JsImage {}
+
+impl JsImage {
+    /// The image in `disk`: a `Uint8Array` (taken as it is, not copied), an
+    /// `ArrayBuffer`, or anything else a `Uint8Array` can be made from.
+    fn of(disk: JsValue) -> Result<Box<dyn x64::DiskImage>, JsValue> {
+        let bytes = match disk.dyn_into::<js_sys::Uint8Array>() {
+            Ok(bytes) => bytes,
+            Err(other) => js_sys::Uint8Array::new(&other),
+        };
+        let len = u64::from(bytes.length());
+        Ok(Box::new(JsImage { bytes, len }))
+    }
+}
+
+impl x64::DiskImage for JsImage {
+    fn len(&self) -> u64 {
+        self.len
+    }
+    fn read(&self, at: u64, buf: &mut [u8]) {
+        let from = at as u32;
+        self.bytes
+            .subarray(from, from + buf.len() as u32)
+            .copy_to(buf);
+    }
+}
+
+/// The pieces a suspend gave, as the page will have them. JavaScript values
+/// are not `Send`; this build runs on one thread.
+struct Held(Vec<(hologram_space::KappaLabel71, js_sys::Uint8Array)>);
+// SAFETY: wasm32 here is single-threaded; nothing here crosses a thread.
+unsafe impl Send for Held {}
+
+impl Held {
+    fn push(&mut self, k: hologram_space::KappaLabel71, bytes: js_sys::Uint8Array) {
+        self.0.push((k, bytes));
+    }
+}
+
+/// The page's `emit(label, bytes)`, and what it threw.
+struct Emit {
+    emit: js_sys::Function,
+    thrown: Option<JsValue>,
+}
+// SAFETY: wasm32 here is single-threaded; nothing here crosses a thread.
+unsafe impl Send for Emit {}
+
+impl Emit {
+    fn emit(
+        &mut self,
+        k: &hologram_space::KappaLabel71,
+        bytes: &[u8],
+    ) -> Result<(), hologram_space::StoreError> {
+        let label = JsValue::from_str(k.as_str());
+        if let Err(e) = self
+            .emit
+            .call2(&JsValue::NULL, &label, &js_sys::Uint8Array::from(bytes))
+        {
+            self.thrown = Some(e);
+            return Err(hologram_space::StoreError::BackendFailure(
+                "the page's emit threw",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The page's `has(label)`, if it gave one, and what it threw. Once it has
+/// thrown it is taken to hold everything, so the suspend, which is refused,
+/// reads and emits nothing more on the way.
+struct Has {
+    has: Option<js_sys::Function>,
+    thrown: Option<JsValue>,
+}
+// SAFETY: wasm32 here is single-threaded; nothing here crosses a thread.
+unsafe impl Send for Has {}
+
+impl Has {
+    fn has(&mut self, k: &hologram_space::KappaLabel71) -> bool {
+        let Some(has) = self.has.as_ref() else {
+            return false;
+        };
+        if self.thrown.is_some() {
+            return true;
+        }
+        match has.call1(&JsValue::NULL, &JsValue::from_str(k.as_str())) {
+            Ok(v) => v.is_truthy(),
+            Err(e) => {
+                self.thrown = Some(e);
+                true
+            }
+        }
+    }
+}
+
+/// A legacy PC's drive by the name the page gives it.
+fn pc_drive(s: &str) -> Result<holospaces::emulator::pc::BootDrive, JsValue> {
+    use holospaces::emulator::pc::BootDrive;
+    match s {
+        "fda" | "floppy" => Ok(BootDrive::Floppy),
+        "hda" | "hard" => Ok(BootDrive::Hard),
+        "cdrom" | "cd" => Ok(BootDrive::Cdrom),
+        _ => Err(JsValue::from_str("drive is fda, hda or cdrom")),
     }
 }

@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>x86-64 speed</title>
+<script type="module">
+// Runs worker.mjs (the query is passed on) and keeps its figures in window.__result; with `report` in the
+// query they are also posted to the server, for a browser no test driver is attached to.
+const report = new URLSearchParams(location.search).has("report");
+const done = (r) => { window.__result = r; if (report) fetch("./result", { method: "POST", body: JSON.stringify({ ua: navigator.userAgent, search: location.search, ...r }) }); };
+const w = new Worker("./worker.mjs" + location.search, { type: "module" });
+w.onmessage = (e) => done(e.data);
+w.onerror = (e) => done({ error: String(e.message ?? e) });
+</script>
