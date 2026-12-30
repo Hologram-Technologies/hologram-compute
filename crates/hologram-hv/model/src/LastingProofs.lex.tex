@@ -94,6 +94,50 @@ theorem{
 }
 
 definition{
+  name: breaksReplayOnlyWhenWholeAndMatching,
+  parameters: [whole : Nat, matches : Nat],
+  result: Bool,
+  body: ((not ((whole =? 1) && (matches =? 1))) && (not ((Lasting::hvReplay whole matches) =? 0)))
+}
+
+theorem{
+  name: replayOnlyWhenWholeAndMatching,
+  parameters: [whole : Nat, matches : Nat],
+  statement: ((breaksReplayOnlyWhenWholeAndMatching whole matches) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Lasting::hvReplay,
+      Lasting::replayKeep,
+      Lasting::replayStop,
+      breaksReplayOnlyWhenWholeAndMatching
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksClearOnlyAfterASave,
+  parameters: [saved : Nat],
+  result: Bool,
+  body: ((not (saved =? 1)) && (not ((Lasting::hvClear saved) =? 0)))
+}
+
+theorem{
+  name: clearOnlyAfterASave,
+  parameters: [saved : Nat],
+  statement: ((breaksClearOnlyAfterASave saved) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Lasting::clearNever,
+      Lasting::clearNow,
+      Lasting::hvClear,
+      breaksClearOnlyAfterASave
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
   name: breaksASecondWriterIsRefused,
   parameters: [holdsLock : Nat],
   result: Bool,
@@ -118,7 +162,7 @@ theorem{
 theorem{
   name: lastingByExample,
   parameters: [],
-  statement: ((cons (Lasting::hvJournal 0) (cons (Lasting::hvJournal 1) (cons (Lasting::hvSave 0) (cons (Lasting::hvSave 1) (cons (Lasting::hvSave 2) (cons (Lasting::hvReattach 1 1) (cons (Lasting::hvReattach 1 0) (cons (Lasting::hvReattach 0 1) (cons (Lasting::hvWriter 0) (cons (Lasting::hvWriter 1) (nil Nat))))))))))) = (cons 0 (cons 1 (cons 0 (cons 1 (cons 1 (cons 1 (cons 0 (cons 0 (cons 0 (cons 1 (nil Nat)))))))))))),
+  statement: ((cons (Lasting::hvJournal 0) (cons (Lasting::hvJournal 1) (cons (Lasting::hvSave 0) (cons (Lasting::hvSave 1) (cons (Lasting::hvSave 2) (cons (Lasting::hvReattach 1 1) (cons (Lasting::hvReattach 1 0) (cons (Lasting::hvReattach 0 1) (cons (Lasting::hvWriter 0) (cons (Lasting::hvWriter 1) (cons (Lasting::hvReplay 1 1) (cons (Lasting::hvReplay 1 0) (cons (Lasting::hvReplay 0 1) (cons (Lasting::hvClear 0) (cons (Lasting::hvClear 1) (nil Nat)))))))))))))))) = (cons 0 (cons 1 (cons 0 (cons 1 (cons 1 (cons 1 (cons 0 (cons 0 (cons 0 (cons 1 (cons 1 (cons 0 (cons 0 (cons 0 (cons 1 (nil Nat))))))))))))))))),
   proof: reflexivity{},
   axioms: []
 }

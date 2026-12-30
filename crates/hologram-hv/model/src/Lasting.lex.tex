@@ -43,6 +43,32 @@ definition{
   production: {effects: [], targets: [rust-core]}
 }
 
+definition{name: replayStop, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: replayKeep, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{
+  name: hvReplay,
+  parameters: [whole : Nat, matches : Nat],
+  result: Nat,
+  body: (if ((whole =? 1) && (matches =? 1)) then (replayKeep) else (replayStop)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: clearNever, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: clearNow, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{
+  name: hvClear,
+  parameters: [saved : Nat],
+  result: Nat,
+  body: (if (saved =? 1) then (clearNow) else (clearNever)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
 definition{name: writerRefuse, parameters: [], result: Nat, body: 0, executable: true}
 
 definition{name: writerAllow, parameters: [], result: Nat, body: 1, executable: true}

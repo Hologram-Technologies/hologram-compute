@@ -52,6 +52,8 @@ Each package's `src/lib.rs` is carried here unedited, as one module per root (`s
 | `hv_save` | whether a write, a flush or a sleep writes the store | rust-core |
 | `hv_reattach` | whether a start takes a machine process that is still running | rust-core |
 | `hv_writer` | whether this opener may write the disk | rust-core |
+| `hv_replay` | whether a journal record is applied: only when it is whole and its check matches | rust-core |
+| `hv_clear` | whether the journal may be cut back to its header: only after a save | rust-core |
 
 Each module's entry point is `run`.
 

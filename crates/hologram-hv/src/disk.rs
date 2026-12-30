@@ -14,9 +14,14 @@
 //!   folder ([`KappaDisk::flush`]). A start after a stop reads the disk through the list its mark
 //!   names ([`KappaDisk::reopen`]).
 //! - **Journal.** Every write that reaches a disk with a folder is appended to `journal` beside
-//!   the mark, without waiting for a guest flush (`hvJournal`). A start after a kill replays that
-//!   journal over the last save. A successful flush truncates the journal to its header. The
-//!   mark and list formats are unchanged.
+//!   the mark, without waiting for a guest flush (`hvJournal`). The bytes already written are
+//!   journalled in one append; they are not read back from the overlay. A start after a kill
+//!   replays that journal over the last save (`hvReplay`): a torn or unmatched record stops
+//!   replay, and the journal is cut back to the last whole record. A successful flush still
+//!   reads each fresh block from the overlay, then truncates the journal to its header
+//!   (`hvClear`). The overlay read stays so a bad byte is never named as good. The mark and list
+//!   formats are unchanged. When the guest never flushes, the journal grows by one record per
+//!   written block until the disk is full; a write that cannot append is refused.
 //! - **Checked bytes.** Every block the overlay holds carries its digest, checked on each read: an
 //!   image block once its piece is verified (copied in, never fresh), a written block when it is
 //!   written. A block whose write failed is refused until a whole write replaces it.
@@ -879,7 +884,16 @@ impl KappaDisk {
         for b in saved {
             self.fresh.clear(b);
         }
-        self.clear_journal()?;
+        // The store, list and mark are in place: only then may the journal be cut (`hvClear`).
+        #[cfg(test)]
+        if std::env::var_os("HV_HOLD_AFTER_SAVE").is_some() {
+            println!("hv-saved");
+            let _ = std::io::stdout().flush();
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+        if crate::policy::clear(true) {
+            self.clear_journal()?;
+        }
         Ok(count)
     }
 
@@ -1098,7 +1112,7 @@ impl KappaDisk {
                     return Err(e.into());
                 }
                 self.written(blocks.clone(), &data[done..done + len]);
-                if let Err(e) = self.journal_blocks(blocks.clone()) {
+                if let Err(e) = self.journal_bytes(b, &data[done..done + len]) {
                     self.tear(blocks);
                     return Err(e);
                 }
@@ -1112,7 +1126,7 @@ impl KappaDisk {
                 return Err(e.into());
             }
             self.written(b..b + 1, &block[..blen]);
-            if let Err(e) = self.journal_blocks(b..b + 1) {
+            if let Err(e) = self.journal_bytes(b, &block[..blen]) {
                 self.tear(b..b + 1);
                 return Err(e);
             }
@@ -1122,7 +1136,8 @@ impl KappaDisk {
     }
 
     /// Open the journal beside the mark, creating it when missing, and replay every whole record
-    /// over the last save. A torn last record is left unread: it is not a completed write.
+    /// over the last save. A torn or unmatched record stops replay (`hvReplay`); the journal is
+    /// then cut back to the last whole record so a later write is not hidden behind the tear.
     fn attach_journal(&mut self) -> Result<(), DiskError> {
         let Some(mark) = self.mark.clone() else {
             return Ok(());
@@ -1154,52 +1169,68 @@ impl KappaDisk {
         if file.read_exact(&mut magic).is_err() || magic != *JOURNAL_MAGIC {
             return Ok(());
         }
+        let mut kept = JOURNAL_MAGIC.len() as u64;
         loop {
             let mut head = [0u8; 12];
-            if file.read_exact(&mut head).is_err() {
+            let whole_head = file.read_exact(&mut head).is_ok();
+            if !whole_head {
                 break;
             }
             let block = u64::from_le_bytes(head[..8].try_into().unwrap_or_default());
             let len = u32::from_le_bytes(head[8..].try_into().unwrap_or_default()) as usize;
-            if block >= self.tree.len().div_ceil(BLOCK) || len != self.block_len(block) {
-                break;
-            }
-            let mut bytes = vec![0u8; len];
+            let in_range = block < self.tree.len().div_ceil(BLOCK) && len == self.block_len(block);
+            let mut bytes = vec![0u8; if in_range { len } else { 0 }];
             let mut check = [0u8; 32];
-            if file.read_exact(&mut bytes).is_err() || file.read_exact(&mut check).is_err() {
-                break;
-            }
-            let mut hashed = Vec::with_capacity(12 + len);
-            hashed.extend_from_slice(&head);
-            hashed.extend_from_slice(&bytes);
-            if kappa::digest(&hashed) != check {
+            let whole = in_range
+                && file.read_exact(&mut bytes).is_ok()
+                && file.read_exact(&mut check).is_ok();
+            let matches = whole && {
+                let d = kappa::digest(&bytes);
+                let mut hashed = [0u8; 44];
+                hashed[..12].copy_from_slice(&head);
+                hashed[12..].copy_from_slice(&d);
+                kappa::digest(&hashed) == check
+            };
+            if !crate::policy::replay(whole, matches) {
                 break;
             }
             self.put_overlay(&bytes, block * BLOCK)?;
             self.written(block..block + 1, &bytes);
+            kept = file.stream_position()?;
         }
+        file.set_len(kept)?;
         Ok(())
     }
 
-    fn journal_blocks(&mut self, blocks: std::ops::Range<u64>) -> Result<(), DiskError> {
+    /// Append the blocks just written, in one buffer, from the bytes already in hand.
+    fn journal_bytes(&mut self, first: u64, bytes: &[u8]) -> Result<(), DiskError> {
         if hologram_hv_policy::hv_journal::run(u64::from(self.journal.is_some())) != 1 {
             return Ok(());
         }
-        let mut buf = [0u8; BLOCK as usize];
-        for b in blocks {
-            let blen = self.block_len(b);
-            self.read_overlay(b, &mut buf[..blen])?;
-            let mut rec = Vec::with_capacity(12 + blen + 32);
-            rec.extend_from_slice(&b.to_le_bytes());
-            rec.extend_from_slice(&(blen as u32).to_le_bytes());
-            rec.extend_from_slice(&buf[..blen]);
-            rec.extend_from_slice(&kappa::digest(&rec));
-            let journal = self
-                .journal
-                .as_mut()
-                .ok_or_else(|| DiskError::Io(io::Error::other("the disk journal is not open")))?;
-            journal.write_all(&rec)?;
+        let n = bytes.len().div_ceil(BLOCK as usize);
+        let mut recs = Vec::with_capacity(n * (12 + BLOCK as usize + 32));
+        let mut at = 0usize;
+        for i in 0..n {
+            let b = first + i as u64;
+            let blen = self.block_len(b).min(bytes.len() - at);
+            recs.extend_from_slice(&b.to_le_bytes());
+            recs.extend_from_slice(&(blen as u32).to_le_bytes());
+            recs.extend_from_slice(&bytes[at..at + blen]);
+            // The block digest was recorded by `written`; the record check covers the header and
+            // that digest, so the 4 KiB are not hashed a second time on the write path.
+            let d = *self.digests.get(&b).ok_or(DiskError::Mismatch(b))?;
+            let mut hashed = [0u8; 44];
+            hashed[..8].copy_from_slice(&b.to_le_bytes());
+            hashed[8..12].copy_from_slice(&(blen as u32).to_le_bytes());
+            hashed[12..].copy_from_slice(&d);
+            recs.extend_from_slice(&kappa::digest(&hashed));
+            at += blen;
         }
+        let journal = self
+            .journal
+            .as_mut()
+            .ok_or_else(|| DiskError::Io(io::Error::other("the disk journal is not open")))?;
+        journal.write_all(&recs)?;
         Ok(())
     }
 
@@ -1221,8 +1252,10 @@ impl KappaDisk {
         let mut new = Vec::with_capacity(fresh.len());
         for &b in &fresh {
             let blen = self.block_len(b);
+            // Always read the overlay so a bad byte there is refused (HCI-118), even when the
+            // same bytes were kept from the write.
             self.read_overlay(b, &mut block[..blen])?;
-            let d = kappa::digest(&block[..blen]);
+            let d = *self.digests.get(&b).ok_or(DiskError::Mismatch(b))?;
             let (off, _) = self
                 .store
                 .put_hashed(&d, &block[..blen])
@@ -2887,5 +2920,386 @@ mod tests {
         );
         drop(d);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Split of the journalled write path. Runs only when `HV_DISK_PROFILE` is set.
+    #[test]
+    fn disk_layer_profile() {
+        if std::env::var_os("HV_DISK_PROFILE").is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("hv-disk-profile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let img_len = (256 << 20) + 4096;
+        {
+            let mut f = File::create(dir.join("img")).unwrap();
+            let chunk = vec![0x5au8; 1 << 20];
+            let mut left = img_len;
+            while left > 0 {
+                let n = left.min(chunk.len());
+                f.write_all(&chunk[..n]).unwrap();
+                left -= n;
+            }
+        }
+        let img = std::fs::read(dir.join("img")).unwrap();
+        let tree = PieceTree::from_bytes(&img);
+        let kappa = address_bytes(&img);
+        let open = |mark: Option<&Path>, ov: &str, store: Arc<PackStore>| {
+            KappaDisk::new(
+                File::open(dir.join("img")).unwrap(),
+                kappa,
+                tree.clone(),
+                kappa,
+                empty_file(&dir.join(ov)),
+                &Vec::new(),
+                None,
+                store,
+                mark,
+            )
+            .unwrap()
+        };
+        let chunk = vec![0xa5u8; 1 << 20];
+
+        // No mark: overlay write and block digest only, the path before the journal.
+        let store = Arc::new(PackStore::open(dir.join("store-plain")).unwrap());
+        let mut plain = open(None, "ov-plain", store);
+        let t = std::time::Instant::now();
+        for i in 0..256u64 {
+            plain.write(i << 20, &chunk).unwrap();
+        }
+        plain.flush().unwrap();
+        let plain_write_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let t = std::time::Instant::now();
+        let mut seed = 0x9e37_79b9_u64;
+        let blocks = (img_len as u64 / BLOCK) - 1;
+        for _ in 0..4096 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let b = seed % blocks;
+            plain.write(b * BLOCK, &[0x3c; 4096]).unwrap();
+        }
+        plain.flush().unwrap();
+        let plain_rand_ms = t.elapsed().as_secs_f64() * 1000.0;
+        drop(plain);
+
+        let store = Arc::new(PackStore::open(dir.join("store-j")).unwrap());
+        let mark = dir.join("mark");
+        let mut d = open(Some(&mark), "ov-j", store);
+        let t = std::time::Instant::now();
+        for i in 0..256u64 {
+            d.write(i << 20, &chunk).unwrap();
+        }
+        let journal_write_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let t = std::time::Instant::now();
+        d.flush().unwrap();
+        let flush_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let journal_len = std::fs::metadata(dir.join("journal"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        drop(d);
+
+        // Replay cost: write 256 MiB without flush, drop, reopen. Own folder so its journal
+        // is not the one the flush above already truncated.
+        let rdir = dir.join("replay");
+        std::fs::create_dir_all(&rdir).unwrap();
+        let store = Arc::new(PackStore::open(rdir.join("store")).unwrap());
+        let mark_r = rdir.join("mark");
+        {
+            let mut d = KappaDisk::new(
+                File::open(dir.join("img")).unwrap(),
+                kappa,
+                tree.clone(),
+                kappa,
+                empty_file(&rdir.join("ov")),
+                &Vec::new(),
+                None,
+                store.clone(),
+                Some(&mark_r),
+            )
+            .unwrap();
+            for i in 0..256u64 {
+                d.write(i << 20, &chunk).unwrap();
+            }
+        }
+        let journal_r = std::fs::metadata(rdir.join("journal"))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let t = std::time::Instant::now();
+        let d = KappaDisk::reopen(
+            File::open(dir.join("img")).unwrap(),
+            kappa,
+            tree,
+            kappa,
+            empty_file(&rdir.join("ov2")),
+            store,
+            &mark_r,
+            None,
+            4096,
+        )
+        .unwrap();
+        let replay_ms = t.elapsed().as_secs_f64() * 1000.0;
+        drop(d);
+        println!(
+            "profile plain_seq_ms={plain_write_ms:.1} plain_rand_ms={plain_rand_ms:.1} journal_write_ms={journal_write_ms:.1} flush_ms={flush_ms:.1} journal_after_flush={journal_len} journal_before_replay={journal_r} replay_256mib_ms={replay_ms:.1}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn journal_path(dir: &Path) -> PathBuf {
+        dir.join("journal")
+    }
+
+    /// A torn last record is not applied; earlier whole records are. Replay then cuts the tear
+    /// so a later write is not hidden behind it.
+    #[test]
+    fn a_torn_journal_record_is_not_applied() {
+        let dir = folder("torn");
+        let p = place(&dir);
+        {
+            let mut d = fresh(&p);
+            write_block(&mut d, 10, 1);
+            write_block(&mut d, 11, 2);
+            write_block(&mut d, 12, 3);
+        }
+        let path = journal_path(&dir);
+        let len = std::fs::metadata(&path).unwrap().len();
+        // Cut inside the last record (header 8 + two whole records, then a few bytes of the third).
+        let rec = 12 + B as u64 + 32;
+        let cut = 8 + 2 * rec + 10;
+        assert!(cut < len);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(cut)
+            .unwrap();
+        let mut e = reopened(&p, None).unwrap();
+        assert_eq!(block(&mut e, 10).unwrap(), vec![1; B]);
+        assert_eq!(block(&mut e, 11).unwrap(), vec![2; B]);
+        assert_eq!(block(&mut e, 12).unwrap(), image_block(12));
+        write_block(&mut e, 13, 4);
+        drop(e);
+        let mut f = reopened(&p, None).unwrap();
+        assert_eq!(block(&mut f, 10).unwrap(), vec![1; B]);
+        assert_eq!(block(&mut f, 13).unwrap(), vec![4; B]);
+        assert_eq!(block(&mut f, 12).unwrap(), image_block(12));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A bit-flipped record stops replay: that record and every later one stay unapplied.
+    #[test]
+    fn a_bit_flipped_journal_record_stops_replay() {
+        let dir = folder("flip");
+        let p = place(&dir);
+        {
+            let mut d = fresh(&p);
+            write_block(&mut d, 10, 1);
+            write_block(&mut d, 11, 2);
+            write_block(&mut d, 12, 3);
+        }
+        let path = journal_path(&dir);
+        let rec = 12 + B as u64 + 32;
+        // Flip a payload byte of the second record.
+        change_byte(&path, 8 + rec + 20);
+        let mut e = reopened(&p, None).unwrap();
+        assert_eq!(block(&mut e, 10).unwrap(), vec![1; B]);
+        assert_eq!(block(&mut e, 11).unwrap(), image_block(11));
+        assert_eq!(block(&mut e, 12).unwrap(), image_block(12));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Child: reopen a disk whose journal is large, so the parent can kill during replay.
+    #[test]
+    fn child_replays_journal() {
+        let Some(dir) = std::env::var_os("HV_REPLAY_DIR") else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        println!("hv-replay-start");
+        std::io::stdout().flush().unwrap();
+        let p = place(&dir);
+        let _d = reopened(&p, None).expect("replay");
+        println!("hv-replay-done");
+        std::io::stdout().flush().unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    /// A kill during replay leaves the last save and the journal; the next start finishes replay.
+    #[test]
+    fn a_kill_during_replay_still_recovers() {
+        let dir = folder("replay-kill");
+        let p = place(&dir);
+        {
+            let mut d = fresh(&p);
+            for n in 1..=64 {
+                write_block(&mut d, 20 + n, n as u8);
+            }
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "disk::tests::child_replays_journal",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("HV_REPLAY_DIR", &dir)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufRead::lines(std::io::BufReader::new(out)) {
+                if line.is_ok_and(|l| l.contains("hv-replay-start")) {
+                    let _ = tx.send(());
+                    return;
+                }
+            }
+        });
+        let _ = rx.recv_timeout(Duration::from_secs(30));
+        // Kill as soon as replay has begun; if it already finished, the next open still holds.
+        let _ = child.kill();
+        let _ = child.wait();
+        let mut e = reopened(&p, None).expect("a start after a kill during replay");
+        for n in 1..=64 {
+            assert_eq!(
+                block(&mut e, 20 + n).unwrap(),
+                vec![n as u8; B],
+                "record {n}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Child: write, flush, then hold after the save and before the journal is cut.
+    #[test]
+    fn child_holds_after_save() {
+        let Some(dir) = std::env::var_os("HV_HOLD_DIR") else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let p = place(&dir);
+        let mut d = fresh(&p);
+        write_block(&mut d, 10, 7);
+        write_block(&mut d, 11, 8);
+        d.flush().unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    /// A kill between the save and the journal being cleared: the save is already on disk, and
+    /// replaying the leftover journal names the same blocks.
+    #[test]
+    fn a_kill_between_save_and_journal_clear_keeps_the_save() {
+        let dir = folder("save-hold");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "disk::tests::child_holds_after_save",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("HV_HOLD_DIR", &dir)
+            .env("HV_HOLD_AFTER_SAVE", "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufRead::lines(std::io::BufReader::new(out)) {
+                if line.is_ok_and(|l| l.contains("hv-saved")) {
+                    let _ = tx.send(());
+                    return;
+                }
+            }
+        });
+        let told = rx.recv_timeout(Duration::from_secs(60)).is_ok();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(told, "the child did not reach the save within 60 s");
+        let journal_len = std::fs::metadata(journal_path(&dir)).unwrap().len();
+        assert!(
+            journal_len > 8,
+            "the journal should still hold records when killed before it is cleared"
+        );
+        let p = place(&dir);
+        let mut e = reopened(&p, None).expect("the save is consistent");
+        assert_eq!(block(&mut e, 10).unwrap(), vec![7; B]);
+        assert_eq!(block(&mut e, 11).unwrap(), vec![8; B]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// When the journal cannot grow, the write is refused and earlier records still replay.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_full_journal_refuses_the_write() {
+        let dir = std::env::temp_dir().join(format!("hv-disk-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A short image so the overlay stays under the file-size cap; the journal is then the
+        // file that fills. bash `ulimit -f` is in 1024-byte units. SIGXFSZ is ignored so the
+        // write returns an error.
+        let img: Vec<u8> = (0..(8 * B)).map(|i| (i % 251) as u8).collect();
+        std::fs::write(dir.join("img"), &img).unwrap();
+        let cap_kib = (img.len() as u64).div_ceil(1024) + 24;
+        let exe = std::env::current_exe().unwrap();
+        let script = format!(
+            "trap '' XFSZ; ulimit -f {cap_kib}; exec \"$0\" --exact disk::tests::child_fills_until_journal_full --nocapture --test-threads=1"
+        );
+        let child = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(&script)
+            .arg(&exe)
+            .env("HV_FULL_DIR", &dir)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "the full-journal child failed: {}\n{}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let p = place(&dir);
+        let mut e = reopened(&p, None).unwrap();
+        assert_eq!(block(&mut e, 1).unwrap(), vec![1; B]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Child for [`a_full_journal_refuses_the_write`]: write until the journal cannot grow, and
+    /// leave the first record in place.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn child_fills_until_journal_full() {
+        let Some(dir) = std::env::var_os("HV_FULL_DIR") else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let p = place(&dir);
+        let mut d = KappaDisk::new(
+            File::open(p.dir.join("img")).unwrap(),
+            p.kappa,
+            p.tree.clone(),
+            p.kappa,
+            empty_file(&p.dir.join("ov")),
+            &Vec::new(),
+            None,
+            p.store.clone(),
+            Some(&p.dir.join("mark")),
+        )
+        .unwrap();
+        write_block(&mut d, 1, 1);
+        let mut refused = false;
+        for n in 2..32 {
+            if d.write((2 * B) as u64, &[n as u8; B]).is_err() {
+                refused = true;
+                break;
+            }
+        }
+        assert!(refused, "a capped journal should refuse a later write");
+        drop(d);
     }
 }

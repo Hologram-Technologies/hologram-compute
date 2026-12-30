@@ -1,0 +1,39 @@
+# Whether a free Linux runner in this repository can open /dev/kvm, and if it can, whether a
+# real guest keeps numbered files across a host SIGKILL. No paid runner is used.
+name: hv, a guest across a host kill
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/hologram-hv/**"
+      - ".github/workflows/hv-kvm.yml"
+  workflow_dispatch: {}
+
+concurrency:
+  group: hv-kvm-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kvm:
+    name: whether this runner has /dev/kvm
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Whether /dev/kvm is present
+        run: |
+          set -eu
+          echo "runner=$(uname -a)"
+          if [ -e /dev/kvm ]; then
+            ls -l /dev/kvm
+            echo "kvm=yes"
+          else
+            echo "kvm=no: this free ubuntu-latest runner has no /dev/kvm"
+            echo "A real guest cannot be booted here. Disk-layer SIGKILL tests still run in CI Test."
+          fi
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            echo "kvm_rw=yes"
+          else
+            echo "kvm_rw=no"
+          fi

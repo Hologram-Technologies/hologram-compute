@@ -388,6 +388,19 @@ pub fn writer(holds_lock: bool) -> bool {
     hologram_hv_policy::hv_writer::run(u64::from(holds_lock)) == 1
 }
 
+/// `hvReplay` (proved `replayOnlyWhenWholeAndMatching`): whether a journal record is applied.
+/// A torn record or one whose check does not match stops replay.
+#[must_use]
+pub fn replay(whole: bool, matches: bool) -> bool {
+    hologram_hv_policy::hv_replay::run(u64::from(whole), u64::from(matches)) == 1
+}
+
+/// `hvClear` (proved `clearOnlyAfterASave`): whether the journal may be cut back to its header.
+#[must_use]
+pub fn clear(saved: bool) -> bool {
+    hologram_hv_policy::hv_clear::run(u64::from(saved)) == 1
+}
+
 /// `hvAppend` (proved `appendOnlyWhenAloneAndKnown`): whether a record may be appended to the
 /// pack: only by the program that holds the store's writer lock (`locked`), and only when the
 /// pack's length is the end this store knows (`same`), so no record lands where another wrote.

@@ -51,6 +51,11 @@ pub mod hv_closing;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_clear.rs"]
+pub mod hv_clear;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_disk_fits.rs"]
 pub mod hv_disk_fits;
 
@@ -177,6 +182,11 @@ pub mod hv_release;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_replay.rs"]
+pub mod hv_replay;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_save.rs"]
 pub mod hv_save;
 
@@ -289,6 +299,7 @@ mod tests {
             "hv_block_wake",
             "hv_byte",
             "hv_call",
+            "hv_clear",
             "hv_closing",
             "hv_disk_fits",
             "hv_egress4",
@@ -315,6 +326,7 @@ mod tests {
             "hv_reattach",
             "hv_record",
             "hv_release",
+            "hv_replay",
             "hv_save",
             "hv_say",
             "hv_say_step",

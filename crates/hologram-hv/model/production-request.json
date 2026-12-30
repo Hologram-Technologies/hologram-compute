@@ -55,6 +55,19 @@
     },
     {
       "package": {
+        "name": "hv_clear",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Lasting.hvClear",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
         "name": "hv_journal",
         "version": "1.0.0"
       },
@@ -72,6 +85,19 @@
         "version": "1.0.0"
       },
       "root": "HvPolicy.Lasting.hvReattach",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_replay",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Lasting.hvReplay",
       "targets": [
         {
           "id": "rust-core",
