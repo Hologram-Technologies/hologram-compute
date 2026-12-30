@@ -48,6 +48,30 @@ pub fn engine(app: bool, hypervisor: bool, permitted: bool) -> Engine {
     }
 }
 
+/// `hvMacRoute`: the Mac engine is Hypervisor.framework (0), not Virtualization.framework.
+#[must_use]
+pub fn mac_route() -> u64 {
+    hologram_hv_policy::hv_mac_route::run()
+}
+
+/// `hvArchMatch`: 1 when host and guest name the same known processor.
+#[must_use]
+pub fn arch_match(host: u64, guest: u64) -> u64 {
+    hologram_hv_policy::hv_arch_match::run(host, guest)
+}
+
+/// `hvMacStart`: 0 allow, 1 processor mismatch, 2 no hypervisor.
+#[must_use]
+pub fn mac_start(host: u64, guest: u64, present: u64) -> u64 {
+    hologram_hv_policy::hv_mac_start::run(host, guest, present)
+}
+
+/// `hvMacCall`: 0 allow, else a named refusal (sleep, wake, screen, other).
+#[must_use]
+pub fn mac_call(feat: u64) -> u64 {
+    hologram_hv_policy::hv_mac_call::run(feat)
+}
+
 /// The lifecycle's states, as the model numbers them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -563,6 +587,15 @@ mod tests {
         assert_eq!(engine(false, true, true), Engine::Emulator);
         assert_eq!(engine(true, true, false), Engine::Emulator);
         assert_eq!(engine(true, false, true), Engine::Emulator);
+        assert_eq!(mac_route(), 0);
+        assert_eq!(arch_match(1, 1), 1);
+        assert_eq!(arch_match(1, 0), 0);
+        assert_eq!(mac_start(1, 1, 1), 0);
+        assert_eq!(mac_start(1, 0, 1), 1);
+        assert_eq!(mac_start(1, 1, 0), 2);
+        assert_eq!(mac_call(0), 0);
+        assert_eq!(mac_call(1), 3);
+        assert_eq!(mac_call(2), 4);
 
         use Call::*;
         for c in Call::ALL {

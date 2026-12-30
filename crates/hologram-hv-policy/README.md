@@ -7,6 +7,10 @@ Each package's `src/lib.rs` is carried here unedited, as one module per root (`s
 | Module | Word | Target |
 |---|---|---|
 | `hv_engine` | which engine runs a machine | rust-core |
+| `hv_mac_route` | the Mac engine is Hypervisor.framework | rust-core |
+| `hv_arch_match` | whether host and guest name the same known processor | rust-core |
+| `hv_mac_start` | whether a Mac may start this guest | rust-core |
+| `hv_mac_call` | whether a Mac call is allowed, or which refusal it answers | rust-core |
 | `hv_call` | the answer to a call from a window in a state | rust-core |
 | `hv_disk_fits` | whether a sleep may be woken over the disk as it is, or which refusal it answers | rust-core |
 | `hv_grant` | whether a window is granted a call | rust-core |

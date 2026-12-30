@@ -20,7 +20,9 @@
 //! Windows x86-64, without WSL2). Both implement [`Engine`] and share every device, the boot
 //! code, the disk and the sleep manifest; a machine wakes on the backend it slept on, and the
 //! other refuses it by name. On Windows a wake reads every named page before the guest runs.
-//! The macOS backend (Virtualization.framework) is compile-checked only.
+//! On an Apple silicon Mac the engine is Hypervisor.framework (`hvf`): an unmodified arm64
+//! Linux guest. Virtualization.framework (`vz`) remains the configuration builder it was.
+//! An x86-64 guest is not run natively on an arm64 Mac.
 #![cfg_attr(not(test), warn(missing_docs))]
 
 pub mod agent_proto;
@@ -31,6 +33,7 @@ pub mod insn;
 pub mod ioapic;
 pub mod kappa;
 pub mod layout;
+pub mod layout_arm;
 pub mod machine;
 pub mod native;
 pub mod pack;
@@ -38,6 +41,8 @@ pub mod policy;
 pub mod rtc;
 pub mod virtio;
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod hvf;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod kvm;
 #[cfg(target_os = "macos")]

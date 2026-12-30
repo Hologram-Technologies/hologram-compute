@@ -1936,6 +1936,7 @@ version = "0.14.0"
 dependencies = [
  "blake3",
  "hologram-emulator",
+ "hologram-hv-apple",
  "hologram-hv-policy",
  "hologram-space",
  "kvm-bindings",
@@ -1959,6 +1960,10 @@ version = "0.14.0"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "hologram-hv-apple"
+version = "0.14.0"
 
 [[package]]
 name = "hologram-hv-policy"
