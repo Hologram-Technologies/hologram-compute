@@ -2561,4 +2561,215 @@ mod tests {
         assert_eq!(refusal_name(5), "");
         assert_eq!(refusal_name(Refusal::Wake as u8), "disk.wake");
     }
+
+    /// Disk-layer stand-in for a guest that writes numbered records, some synced and some not.
+    /// `/dev/kvm` is not required: this is the host disk, not a running Linux.
+    ///
+    /// The child does nothing unless `HV_KILL_DIR` names a folder.
+    #[test]
+    fn child_writes_numbered_records() {
+        let Some(dir) = std::env::var_os("HV_KILL_DIR") else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let kill_after: usize = std::env::var("HV_KILL_AFTER")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(8);
+        let p = place(&dir);
+        let mut d = fresh(&p);
+        for n in 1..=kill_after {
+            write_block(&mut d, 10 + n, n as u8);
+            let synced = n % 2 == 0;
+            if synced {
+                d.flush().unwrap();
+            }
+            println!(
+                "hv-record {n} {}",
+                if synced { "synced" } else { "unsynced" }
+            );
+            std::io::stdout().flush().unwrap();
+        }
+        println!("hv-child-ready {kill_after}");
+        std::io::stdout().flush().unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    /// Run the numbered-record child, wait until it has written `kill_after` records, SIGKILL it.
+    fn kill_after_records(dir: &Path, kill_after: usize) {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "disk::tests::child_writes_numbered_records",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("HV_KILL_DIR", dir)
+        .env("HV_KILL_AFTER", kill_after.to_string())
+        .stdout(std::process::Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let out = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufRead::lines(std::io::BufReader::new(out)) {
+                if line.is_ok_and(|l| l.contains("hv-child-ready")) {
+                    let _ = tx.send(());
+                    return;
+                }
+            }
+        });
+        let told = rx.recv_timeout(Duration::from_secs(60)).is_ok();
+        // On Unix this is SIGKILL: the child cannot flush or unlink on the way out.
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(told, "the child did not finish its writes within 60 s");
+    }
+
+    /// A kill of the host process: synced records always survive; unsynced records that reached
+    /// the disk must also survive; the last save stays consistent. Today unsynced records are lost
+    /// because the overlay is unlinked and only a flush names blocks.
+    #[test]
+    fn numbered_records_survive_sigkill_at_varied_points() {
+        let cuts = [1usize, 2, 3, 5, 7, 8];
+        let mut unsynced_lost = Vec::new();
+        for kill_after in cuts {
+            let dir = folder(&format!("kill-{kill_after}"));
+            kill_after_records(&dir, kill_after);
+            let p = place(&dir);
+            let mut e = reopened(&p, None).expect("the last save is consistent after SIGKILL");
+            let mut survived = Vec::new();
+            let mut lost = Vec::new();
+            for n in 1..=kill_after {
+                let got = block(&mut e, 10 + n).unwrap();
+                let want = vec![n as u8; B];
+                if got == want {
+                    survived.push(n);
+                } else {
+                    lost.push(n);
+                    assert_eq!(
+                        got,
+                        image_block(10 + n),
+                        "record {n} after kill at {kill_after} is neither the write nor the image"
+                    );
+                }
+                if n % 2 == 0 {
+                    assert_eq!(
+                        got, want,
+                        "synced record {n} must survive SIGKILL at {kill_after}"
+                    );
+                }
+            }
+            println!(
+                "kill_after={kill_after} survived={survived:?} lost={lost:?} (disk layer, no KVM)"
+            );
+            for n in 1..=kill_after {
+                if n % 2 == 1 && !survived.contains(&n) {
+                    unsynced_lost.push((kill_after, n));
+                }
+            }
+            drop((e, p));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        assert!(
+            unsynced_lost.is_empty(),
+            "unsynced records that reached the disk must survive host SIGKILL; lost={unsynced_lost:?}"
+        );
+    }
+
+    /// Disk-layer cost. Runs only when `HV_DISK_COST` is set. No KVM.
+    #[test]
+    fn disk_layer_cost() {
+        if std::env::var_os("HV_DISK_COST").is_none() {
+            return;
+        }
+        let run: u32 = std::env::var("HV_DISK_COST_RUN")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1);
+        let dir = std::env::temp_dir().join(format!("hv-disk-cost-{}-{run}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let img_len = (256 << 20) + 4096;
+        {
+            let mut f = File::create(dir.join("img")).unwrap();
+            let chunk = vec![0x5au8; 1 << 20];
+            let mut left = img_len;
+            while left > 0 {
+                let n = left.min(chunk.len());
+                f.write_all(&chunk[..n]).unwrap();
+                left -= n;
+            }
+        }
+        let img = std::fs::read(dir.join("img")).unwrap();
+        let tree = PieceTree::from_bytes(&img);
+        let kappa = address_bytes(&img);
+        let store = Arc::new(PackStore::open(dir.join("store")).unwrap());
+        let mut d = KappaDisk::new(
+            File::open(dir.join("img")).unwrap(),
+            kappa,
+            tree,
+            kappa,
+            empty_file(&dir.join("ov")),
+            &Vec::new(),
+            None,
+            store,
+            Some(&dir.join("mark")),
+        )
+        .unwrap();
+
+        let rss_kb = || {
+            std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|s| {
+                    s.lines()
+                        .find(|l| l.starts_with("VmRSS:"))
+                        .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+                })
+                .unwrap_or(0)
+        };
+        let cpu_ticks = || {
+            std::fs::read_to_string("/proc/self/stat")
+                .ok()
+                .and_then(|s| {
+                    let rest = s.rsplit(')').next()?;
+                    let f: Vec<&str> = rest.split_whitespace().collect();
+                    let utime: u64 = f.get(11)?.parse().ok()?;
+                    let stime: u64 = f.get(12)?.parse().ok()?;
+                    Some(utime + stime)
+                })
+                .unwrap_or(0)
+        };
+
+        let t0 = std::time::Instant::now();
+        let chunk = vec![0xa5u8; 1 << 20];
+        for i in 0..256u64 {
+            d.write(i << 20, &chunk).unwrap();
+        }
+        d.flush().unwrap();
+        let seq_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = std::time::Instant::now();
+        let mut seed = 0x9e37_79b9_u64.wrapping_add(u64::from(run));
+        let blocks = (img_len as u64 / BLOCK) - 1;
+        for _ in 0..4096 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let b = seed % blocks;
+            d.write(b * BLOCK, &[0x3c; B]).unwrap();
+        }
+        d.flush().unwrap();
+        let rand_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        let rss_before = rss_kb();
+        let cpu_before = cpu_ticks();
+        std::thread::sleep(Duration::from_secs(2));
+        let rss_after = rss_kb();
+        let cpu_after = cpu_ticks();
+        println!(
+            "cost run={run} seq256_ms={seq_ms:.1} rand4k_ms={rand_ms:.1} idle_rss_kb={rss_after} idle_rss_delta_kb={} idle_cpu_ticks={}",
+            rss_after as i64 - rss_before as i64,
+            cpu_after.saturating_sub(cpu_before)
+        );
+        drop(d);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
