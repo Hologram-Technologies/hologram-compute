@@ -55,6 +55,58 @@
     },
     {
       "package": {
+        "name": "hv_arch_match",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Mac.hvArchMatch",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_mac_call",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Mac.hvMacCall",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_mac_route",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Mac.hvMacRoute",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_mac_start",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Mac.hvMacStart",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
         "name": "hv_block",
         "version": "1.0.0"
       },

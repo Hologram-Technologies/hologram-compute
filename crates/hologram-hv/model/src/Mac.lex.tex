@@ -1,0 +1,83 @@
+\begin{lexlean}{Mac}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\title{Native machine policy}
+\begin{semanticmodule}
+definition{name: archX86, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: archArm, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: archOther, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: routeHvf, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: routeVz, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{
+  name: hvMacRoute,
+  parameters: [],
+  result: Nat,
+  body: (routeHvf),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: knownArch,
+  parameters: [arch : Nat],
+  result: Bool,
+  body: ((arch =? (archX86)) || (arch =? (archArm))),
+  executable: true
+}
+
+definition{
+  name: hvArchMatch,
+  parameters: [host : Nat, guest : Nat],
+  result: Nat,
+  body: (if ((knownArch host) && ((knownArch guest) && (host =? guest))) then 1 else 0),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: macAllow, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: macArch, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: macHypervisor, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: macSleep, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: macWake, parameters: [], result: Nat, body: 4, executable: true}
+
+definition{name: macScreen, parameters: [], result: Nat, body: 5, executable: true}
+
+definition{name: macFeature, parameters: [], result: Nat, body: 6, executable: true}
+
+definition{
+  name: hvMacStart,
+  parameters: [host : Nat, guest : Nat, present : Nat],
+  result: Nat,
+  body: (if (not (present =? 1)) then (macHypervisor) else (if (not ((hvArchMatch host guest) =? 1)) then (macArch) else (macAllow))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: featBoot, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: featSleep, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: featWake, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: featScreen, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{
+  name: hvMacCall,
+  parameters: [feat : Nat],
+  result: Nat,
+  body: (if (feat =? (featBoot)) then (macAllow) else (if (feat =? (featSleep)) then (macSleep) else (if (feat =? (featWake)) then (macWake) else (if (feat =? (featScreen)) then (macScreen) else (macFeature))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+\end{semanticmodule}
+\end{lexlean}

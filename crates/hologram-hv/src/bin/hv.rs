@@ -1372,7 +1372,82 @@ tiles_buffer_bytes {held}",
     }
 }
 
-#[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn main() {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use hologram_hv::hvf::{self, HvfMachine};
+    use hologram_hv::machine::Engine as _;
+    use hologram_hv::Config;
+    use hologram_space::KappaLabel71;
+
+    let (cmd, a) = args();
+    let get = |k: &str| {
+        a.get(k)
+            .cloned()
+            .unwrap_or_else(|| panic!("--{k} is required"))
+    };
+    let fail = |e: hologram_hv::MachineError| -> ! {
+        eprintln!("hv: {e}");
+        std::process::exit(1)
+    };
+    match cmd.as_str() {
+        "mac-import" => {
+            let (k, _) = hvf::import(
+                PathBuf::from(get("store")).as_path(),
+                PathBuf::from(get("kernel")).as_path(),
+                PathBuf::from(get("initrd")).as_path(),
+                PathBuf::from(get("disk")).as_path(),
+                &get("line"),
+            )
+            .unwrap_or_else(|e| fail(e));
+            if let Some(out) = a.get("base-out") {
+                std::fs::write(out, k.as_str()).expect("write base");
+            }
+            println!("{}", k.as_str());
+        }
+        "mac-boot" => {
+            let store = PathBuf::from(get("store"));
+            let base_k = KappaLabel71::from_bytes(get("base").as_bytes()).expect("base");
+            let disk = PathBuf::from(get("disk"));
+            let mut pack =
+                hologram_hv::base::load_base(&store, &base_k).unwrap_or_else(|e| fail(e));
+            pack.disk_path = disk;
+            let cfg = Config {
+                mem_mib: a.get("mem").map_or(1024, |v| v.parse().expect("--mem")),
+                vcpus: 1,
+                store,
+                disk_dir: a.get("disk-dir").map(PathBuf::from),
+                helper: false,
+                echo_console: a.contains_key("echo"),
+                ..Config::default()
+            };
+            let t0 = std::time::Instant::now();
+            let mut m = HvfMachine::boot(cfg, &pack).unwrap_or_else(|e| fail(e));
+            println!("boot_ms {}", t0.elapsed().as_millis());
+            if let Some(c) = a.get("cmd") {
+                let o = m
+                    .run_cmd(c, "", Duration::from_secs(60))
+                    .unwrap_or_else(|e| fail(e));
+                print!("{}", String::from_utf8_lossy(&o.stdout));
+                m.power_off();
+                std::process::exit(o.exit_code);
+            }
+            m.power_off();
+        }
+        _ => {
+            eprintln!("hv: on this Mac: mac-import, mac-boot");
+            std::process::exit(2);
+        }
+    }
+}
+
+#[cfg(not(any(
+    windows,
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
 fn main() {
     let _ = (args(), WORKLOAD);
     eprintln!("hv: the KVM backend runs on Linux x86-64 and WHP on Windows; on macOS this crate is a library");

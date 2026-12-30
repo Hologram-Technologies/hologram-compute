@@ -35,6 +35,7 @@ The handle's methods are what the desktop app's `machine` plugin calls; the plug
 | `src/whp/` | the Windows backend (Windows Hypervisor Platform, no WSL2): the partition, vCPUs, exits, sleep and wake |
 | `src/ioapic.rs`, `src/rtc.rs`, `src/insn.rs` | what WHP leaves to the monitor: the I/O APIC, the CMOS clock, and the instruction behind a device access |
 | `src/native.rs`, `src/base.rs` | the handle the app's plugin calls and the base import, shared by both backends |
+| `src/hvf/` | macOS Apple silicon (Hypervisor.framework): arm64 Linux, this crate's devices |
 | `src/vz.rs` | macOS (Virtualization.framework), compile-checked only |
 | `agent/` | the guest agent: the initrd's `/init`, then a command server on vsock |
 | `src/bin/hv.rs` | `hv import`, `hv bench`, `hv wake`, `hv run` |

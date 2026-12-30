@@ -1,0 +1,103 @@
+\begin{lexlean}{MacProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\importmodule{Mac}
+\title{Native machine policy proofs}
+\begin{semanticmodule}
+theorem{
+  name: routeIsHypervisorFramework,
+  parameters: [],
+  statement: ((Mac::hvMacRoute) = 0),
+  proof: reflexivity{},
+  axioms: []
+}
+
+definition{
+  name: breaksMatchOnlySameKnown,
+  parameters: [host : Nat, guest : Nat],
+  result: Bool,
+  body: (((Mac::hvArchMatch host guest) =? 1) && (not (((Mac::knownArch host) && (Mac::knownArch guest)) && (host =? guest))))
+}
+
+theorem{
+  name: matchOnlySameKnown,
+  parameters: [host : Nat, guest : Nat],
+  statement: ((breaksMatchOnlySameKnown host guest) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Mac::archArm,
+      Mac::archX86,
+      Mac::hvArchMatch,
+      Mac::knownArch,
+      breaksMatchOnlySameKnown
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: x86GuestOnArmHostRefused,
+  parameters: [],
+  statement: ((Mac::hvArchMatch 1 0) = 0),
+  proof: reflexivity{},
+  axioms: []
+}
+
+theorem{
+  name: armGuestOnArmHostMatches,
+  parameters: [],
+  statement: ((Mac::hvArchMatch 1 1) = 1),
+  proof: reflexivity{},
+  axioms: []
+}
+
+definition{
+  name: breaksNativeNeedsMatchAndPresent,
+  parameters: [host : Nat, guest : Nat, present : Nat],
+  result: Bool,
+  body: (((Mac::hvMacStart host guest present) =? (Mac::macAllow)) && (not ((present =? 1) && ((Mac::hvArchMatch host guest) =? 1))))
+}
+
+theorem{
+  name: nativeNeedsMatchAndPresent,
+  parameters: [host : Nat, guest : Nat, present : Nat],
+  statement: ((breaksNativeNeedsMatchAndPresent host guest present) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Mac::hvArchMatch,
+      Mac::hvMacStart,
+      Mac::macAllow,
+      Mac::macArch,
+      Mac::macHypervisor,
+      breaksNativeNeedsMatchAndPresent
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: sleepRefusedByName,
+  parameters: [],
+  statement: ((Mac::hvMacCall 1) = 3),
+  proof: reflexivity{},
+  axioms: []
+}
+
+theorem{
+  name: wakeRefusedByName,
+  parameters: [],
+  statement: ((Mac::hvMacCall 2) = 4),
+  proof: reflexivity{},
+  axioms: []
+}
+
+theorem{
+  name: bootAllowed,
+  parameters: [],
+  statement: ((Mac::hvMacCall 0) = 0),
+  proof: reflexivity{},
+  axioms: []
+}
+\end{semanticmodule}
+\end{lexlean}

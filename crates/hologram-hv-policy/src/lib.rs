@@ -21,6 +21,11 @@ pub mod hv_append;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_arch_match.rs"]
+pub mod hv_arch_match;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_block.rs"]
 pub mod hv_block;
 
@@ -119,6 +124,21 @@ pub mod hv_line;
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_listed.rs"]
 pub mod hv_listed;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_mac_call.rs"]
+pub mod hv_mac_call;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_mac_route.rs"]
+pub mod hv_mac_route;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_mac_start.rs"]
+pub mod hv_mac_start;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
@@ -264,6 +284,7 @@ mod tests {
         for name in [
             "hv_again",
             "hv_append",
+            "hv_arch_match",
             "hv_block",
             "hv_block_new",
             "hv_block_wake",
@@ -284,6 +305,9 @@ mod tests {
             "hv_input",
             "hv_line",
             "hv_listed",
+            "hv_mac_call",
+            "hv_mac_route",
+            "hv_mac_start",
             "hv_mark",
             "hv_mark_form",
             "hv_name",

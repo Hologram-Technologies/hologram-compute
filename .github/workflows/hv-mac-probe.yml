@@ -1,0 +1,44 @@
+# Probe whether GitHub-hosted Mac runners can start a guest. Nested virtualization on
+# Apple silicon may be unavailable; Intel runners differ. The job reports; it does not assume.
+name: hv mac probe
+
+on:
+  pull_request:
+    paths:
+      - crates/hologram-hv/**
+      - scripts/hv-mac-probe.sh
+      - scripts/hv-mac-boot.sh
+      - .github/workflows/hv-mac-probe.yml
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Probe hypervisor
+        run: sh scripts/hv-mac-probe.sh
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build the Mac backend
+        run: cargo build -p hologram-hv --bin hv
+      - name: Boot slice when the probe allowed a guest
+        run: |
+          if sh scripts/hv-mac-probe.sh | grep -q 'guest_start allowed'; then
+            if [ "$(uname -m)" = arm64 ]; then
+              sh scripts/hv-mac-boot.sh
+            else
+              echo "boot skipped: this slice is arm64 Linux on Apple silicon"
+            fi
+          else
+            echo "boot untested: this runner cannot start a guest"
+          fi

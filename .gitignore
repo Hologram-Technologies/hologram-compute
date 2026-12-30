@@ -34,6 +34,9 @@ sdk/python/*.egg-info/
 sdk/typescript/**/dist/
 .superpowers/
 
+# LexLean build products beside the hologram-hv policy model.
+crates/hologram-hv/model/.lexlean/
+
 # @vscode/test-web downloads a VS Code web build here (CC-17 fetched-by-pin); the browser
 # suites mutate it — never track it.
 spaces/holospaces-browser/web/.vscode-test-web/
