@@ -1,0 +1,24 @@
+\begin{lexlean}{Fits}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\title{Native machine policy}
+\begin{semanticmodule}
+definition{name: diskFits, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: diskMarkBad, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: diskChanged, parameters: [], result: Nat, body: 4, executable: true}
+
+definition{name: diskNotKnown, parameters: [], result: Nat, body: 5, executable: true}
+
+definition{
+  name: hvDiskFits,
+  parameters: [folder : Nat, hadMark : Nat, otherBase : Nat, inSleep : Nat, inList : Nat, different : Nat],
+  result: Nat,
+  body: (if (folder =? 3) then (diskMarkBad) else (if (1 <? folder) then (diskNotKnown) else (if ((folder =? 1) && (0 <? hadMark)) then (diskMarkBad) else (if (otherBase =? 1) then (diskNotKnown) else (if (folder =? 1) then (diskFits) else (if ((inSleep =? inList) && (different =? 0)) then (diskFits) else (diskChanged))))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+\end{semanticmodule}
+\end{lexlean}

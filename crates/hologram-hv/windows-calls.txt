@@ -1,0 +1,52 @@
+# Every Windows function hologram-hv calls directly. No proof reaches these calls, so they are kept few and counted.
+# ci.yml ("Windows calls are the listed ones") refuses a name src/ takes from the `windows` crate that is not here,
+# and a name here that src/ no longer takes. A new row is a decision: it goes in the change that adds the call.
+#
+# call  a function
+# value a constant of the hypervisor's with a name in the same style; nothing runs
+#
+# Not counted: what Rust's own library calls for files, sockets, threads and time, and what other packages call.
+
+# The hypervisor (src/whp/sys.rs)
+call WHvGetCapability                                 is the hypervisor present, and what it offers
+call WHvCreatePartition                               make a machine
+call WHvSetupPartition                                fix its settings
+call WHvDeletePartition                               give it back
+call WHvGetPartitionProperty                          read a setting, such as its clock
+call WHvSetPartitionProperty                          write one
+call WHvSuspendPartitionTime                          stop its clock
+call WHvMapGpaRange                                   give it memory
+call WHvQueryGpaRangeDirtyBitmap                      which pages it wrote
+call WHvCreateVirtualProcessor                        add a processor
+call WHvRunVirtualProcessor                           run it until it stops
+call WHvCancelRunVirtualProcessor                     stop it from outside
+call WHvGetVirtualProcessorRegisters                  read its registers
+call WHvSetVirtualProcessorRegisters                  write them
+call WHvGetVirtualProcessorXsaveState                 read its wide registers
+call WHvSetVirtualProcessorXsaveState                 write them
+call WHvGetVirtualProcessorInterruptControllerState2  read its interrupt state
+call WHvSetVirtualProcessorInterruptControllerState2  write it
+call WHvRequestInterrupt                              raise an interrupt
+
+# Memory, and this process's own use of memory and time (src/whp/mem.rs, src/whp/sys.rs)
+call VirtualAlloc                                     memory for the guest
+call VirtualFree                                      give it back
+call GetCurrentProcess                                this process, for the three below
+call GetProcessTimes                                  processor time used
+call K32GetProcessMemoryInfo                          memory in use
+call K32QueryWorkingSetEx                             which pages are in memory
+
+# The disk's working file (src/whp/sys.rs)
+call DeviceIoControl                                  mark it sparse, so Windows does not fill it with zeros first
+
+value WHvCapabilityCodeHypervisorPresent
+value WHvCapabilityCodeSyntheticProcessorFeaturesBanks
+value WHvMapGpaRangeFlagExecute
+value WHvMapGpaRangeFlagRead
+value WHvMapGpaRangeFlagTrackDirtyPages
+value WHvMapGpaRangeFlagWrite
+value WHvPartitionPropertyCodeLocalApicEmulationMode
+value WHvPartitionPropertyCodeProcessorCount
+value WHvPartitionPropertyCodeReferenceTime
+value WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks
+value WHvX64LocalApicEmulationModeXApic

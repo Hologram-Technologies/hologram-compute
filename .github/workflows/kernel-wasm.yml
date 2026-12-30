@@ -1,0 +1,442 @@
+name: Kernel for Wasm (experiment)
+
+# A CI-only experiment, beside the oracle workflows (which are not changed). It builds Linux compiled
+# to WebAssembly from linux-wasm/linux, branch wasm-port, pinned below by commit: that is upstream
+# Linux v7.3.4 (kernel.org stable) PLUS an out-of-tree architecture patch (arch/wasm and a few generic
+# hunks), on a different tag from the x86-64 and arm64 oracles' v6.12. It is not upstream and not
+# unpatched; the "patch" job measures the patch against its upstream tag. GPL-2.0.
+#
+# What it does: builds the port twice with the port's own recipe (its container: Debian 13's stock
+# LLVM 19.1.7) and compares the two builds; boots it headless under Node with the port's own boot
+# test; boots linux-wasm/distro (musl, BusyBox) at a pinned commit to its shell prompt; then builds
+# three kernels that differ only in crc16 (upstream's C, the object compiled from the unit's
+# LexLean model to wasm32, and that object with a planted defect), boots each, and compares the
+# unit's boundary test, printed inside the guest. Loadable modules do not link on this port, so the
+# unit is swapped when the kernel is built, not while it runs. The claim this can earn is
+# "vector-agreed on wasm32": a unit matches its model by test, not proof, here as on x86-64 and arm64.
+#
+# Nothing of the kernel is committed and nothing built is published or kept: the source is fetched by
+# commit, and the only artifacts are text (names, logs, measurements), kept three days.
+run-name: "Kernel for Wasm · ${{ github.ref_name }} · ${{ github.sha }}"
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: ["wasm/**"]
+    paths:
+      - ".github/workflows/kernel-wasm.yml"
+      - "vv/kernel/wasm/**"
+      - "vv/kernel/units/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-wasm-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PORT_REPOSITORY: https://github.com/linux-wasm/linux.git
+  PORT_COMMIT: 0fec4ed1daef4711ad0acddb773d5b1a9717d89b
+  # The upstream tag the port is based on, by its NOTES: kernel.org stable v7.3.4.
+  PORT_BASE_TAG: v7.3.4
+  PORT_BASE_COMMIT: 7595a62d45ee1a2297eafa5f2ef5d0a45142d84d
+  STABLE_REPOSITORY: https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
+  # torvalds/linux v7.3, the tag the kernel track moves to with Alpine's linux-lts 7.3.7.
+  MOVE_COMMIT: c03c1a14507dfaf8b856c2608f9ac216021fc222
+  # linux-wasm/distro (MIT): musl and BusyBox for that kernel; it pins the same kernel commit.
+  DISTRO_REPOSITORY: https://github.com/linux-wasm/distro.git
+  DISTRO_COMMIT: 6adff72f69379a042272e50ccc5bd592cfbb6302
+  MODEL_REPOSITORY: ${{ github.repository_owner }}/holo-linux
+  MODEL_REF: phase1/wasm32-unit
+  LEXLEAN_REPOSITORY: UOR-Foundation/LexLean
+  LEXLEAN_TAG: v0.4.6
+  LEXLEAN_BINARIES: lexlean-0.4.6-binaries.tar.gz
+  LEXLEAN_BINARIES_SHA256: 1d95d6c135ff3a992e036cb4fa9919bd556113c52f3c9e2fb1014fa6f1d18c16
+  LEXLEAN_BIN_SHA256: f3792df5f7c302742c4ee5ebb4104d40316afca645eb66da5a14859b9360c862
+  RUST_VERSION: "1.97.1"
+  # Fixed so that two builds can be compared; the port's scripts pass these into its container.
+  KBUILD_BUILD_TIMESTAMP: "Thu Jan  1 00:00:00 UTC 2026"
+  KBUILD_BUILD_USER: wasm
+  KBUILD_BUILD_HOST: builder
+  BOOT_TIMEOUT: "900"
+
+jobs:
+  patch:
+    name: The port's patch against its upstream tag
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Measure the patch
+        run: |
+          set -eu
+          git init -q tree && cd tree
+          git fetch -q --depth 1 "$PORT_REPOSITORY" "$PORT_COMMIT"
+          git fetch -q --depth 1 "$STABLE_REPOSITORY" "refs/tags/$PORT_BASE_TAG:refs/tags/$PORT_BASE_TAG"
+          test "$(git rev-parse "$PORT_BASE_TAG^{commit}")" = "$PORT_BASE_COMMIT"
+          mkdir -p ../out
+          {
+            echo "port $PORT_COMMIT against $PORT_BASE_TAG ($PORT_BASE_COMMIT, kernel.org stable)"
+            echo "all: $(git diff --shortstat "$PORT_BASE_COMMIT" "$PORT_COMMIT")"
+            echo "arch/wasm: $(git diff --shortstat "$PORT_BASE_COMMIT" "$PORT_COMMIT" -- arch/wasm)"
+            echo "tools/wasm: $(git diff --shortstat "$PORT_BASE_COMMIT" "$PORT_COMMIT" -- tools/wasm)"
+            echo "elsewhere: $(git diff --shortstat "$PORT_BASE_COMMIT" "$PORT_COMMIT" -- . ':!arch/wasm' ':!tools/wasm')"
+            echo "upstream files changed (not added):"
+            git diff --diff-filter=M --stat "$PORT_BASE_COMMIT" "$PORT_COMMIT"
+            echo "files added outside arch/wasm and tools/wasm:"
+            git diff --diff-filter=A --name-only "$PORT_BASE_COMMIT" "$PORT_COMMIT" -- . ':!arch/wasm' ':!tools/wasm'
+            echo "files deleted: $(git diff --diff-filter=D --name-only "$PORT_BASE_COMMIT" "$PORT_COMMIT" | wc -l)"
+          } | tee ../out/patch.txt
+          # The kernel track moves to v7.3 (Alpine's linux-lts line): how the port's diff applies there.
+          git fetch -q --depth 1 https://github.com/torvalds/linux.git "$MOVE_COMMIT"
+          git diff --binary "$PORT_BASE_COMMIT" "$PORT_COMMIT" > ../port.diff
+          git checkout -q "$MOVE_COMMIT"
+          {
+            echo "the same diff applied to v7.3 ($MOVE_COMMIT, torvalds/linux):"
+            if git apply --check ../port.diff 2>/dev/null; then echo "applies cleanly"; else
+              git apply --reject ../port.diff > /dev/null 2>&1 || true
+              echo "files with rejected hunks: $(find . -name '*.rej' | wc -l)"
+              echo "rejected hunks: $(cat $(find . -name '*.rej') /dev/null | grep -c '^@@' || true)"
+              find . -name '*.rej' | sort
+            fi
+          } | tee -a ../out/patch.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm-patch
+          path: out/
+          retention-days: 3
+
+  build:
+    name: Build the Wasm kernel (${{ matrix.leg }}) and boot it under Node
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [a, b]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The port, by commit
+        run: |
+          set -eu
+          git init -q linux && cd linux
+          git fetch -q --depth 1 "$PORT_REPOSITORY" "$PORT_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$PORT_COMMIT"
+      - name: The port's build container and its build (tinyconfig and its test init)
+        working-directory: linux
+        run: |
+          set -eu
+          tools/wasm/scripts/build-env.sh | tee ../toolchain.txt
+          tools/wasm/scripts/build.sh
+          ls -l build/wasm/vmlinux.wasm
+      - name: Boot under Node with the port's boot test
+        working-directory: linux
+        run: |
+          set -eu
+          mkdir -p ../out
+          python3 ../repo/vv/kernel/wasm/stamp.py ../out/boot.txt -- tools/wasm/scripts/test-boot.sh
+      - name: Names
+        run: |
+          set -eu
+          sudo apt-get install -y -q b3sum
+          mkdir -p out
+          cp toolchain.txt out/
+          {
+            echo "vmlinux.wasm $(b3sum < linux/build/wasm/vmlinux.wasm | cut -d' ' -f1) $(stat -c %s linux/build/wasm/vmlinux.wasm) bytes"
+            echo ".config $(b3sum < linux/build/wasm/.config | cut -d' ' -f1)"
+          } | tee out/names.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wasm-build-${{ matrix.leg }}
+          path: out/
+          retention-days: 3
+
+  reproducible:
+    name: The two Wasm builds have the same names
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wasm-build-*
+          path: runs
+      - run: |
+          set -eu
+          cat runs/wasm-build-a/names.txt runs/wasm-build-b/names.txt
+          cmp runs/wasm-build-a/names.txt runs/wasm-build-b/names.txt
+          echo "the two builds are the same bytes"
+
+  busybox:
+    name: linux-wasm/distro booted to BusyBox's prompt under Node
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The distro, by commit, built by its own script (it pins the same kernel commit)
+        run: |
+          set -eu
+          git init -q distro && cd distro
+          git fetch -q --depth 1 "$DISTRO_REPOSITORY" "$DISTRO_COMMIT"
+          git checkout -q FETCH_HEAD
+          grep "^KERNEL_COMMIT=$PORT_COMMIT\$" sources.env
+          scripts/build.sh toolchain
+          scripts/build.sh musl
+          scripts/build.sh headers
+          scripts/build.sh user
+          scripts/build.sh ports
+          scripts/build.sh rootfs
+          scripts/build.sh kernel
+      - name: Its own boot test
+        working-directory: distro
+        run: |
+          set -eu
+          mkdir -p ../out
+          BOOT_TIMEOUT=120 python3 ../repo/vv/kernel/wasm/stamp.py ../out/distro-test.txt -- scripts/test.sh
+      - name: One boot to the prompt, timed
+        working-directory: distro
+        run: |
+          set -eu
+          # The distro's own paths (scripts/common.sh), written out: that file finds them from $0.
+          WORK="$PWD/work" KERNEL_OUT="$PWD/work/build/kernel" KERNEL_TOOLS="$PWD/work/src/linux/tools/wasm"
+          test "$(git -C work/src/linux rev-parse HEAD)" = "$PORT_COMMIT"
+          cp "$WORK/data.img" "$RUNNER_TEMP/data.img"
+          # At the first prompt: say which machine this is, then power off.
+          python3 ../repo/vv/kernel/wasm/stamp.py ../out/prompt.txt -- \
+            node "$KERNEL_TOOLS/host/node-run.mjs" --kernel "$KERNEL_OUT/vmlinux.wasm" \
+              --disk "$WORK/base.erofs" --disk "$RUNNER_TEMP/data.img" --timeout 120 \
+              --input 'echo PROMPT-REACHED; busybox | head -1; uname -srm; poweroff -f\x0d' --input-after '# ' || true
+          grep -q 'PROMPT-REACHED' ../out/prompt.txt
+          grep -q 'BusyBox v' ../out/prompt.txt
+          {
+            echo "kernel log starts: $(grep -m1 'Linux version' ../out/prompt.txt | cut -c1-9) s"
+            echo "init starts: $(grep -m1 'Run /' ../out/prompt.txt | cut -c1-9) s"
+            echo "prompt answered (the typed line echoed): $(grep -m1 'echo PROMPT-REACHED' ../out/prompt.txt | cut -c1-9) s"
+            grep -m1 'linear memory' ../out/prompt.txt || true
+            tail -1 ../out/prompt.txt
+            echo "vmlinux.wasm $(stat -c %s "$KERNEL_OUT/vmlinux.wasm") bytes; base.erofs $(stat -c %s "$WORK/base.erofs") bytes"
+          } | tee ../out/prompt-measure.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wasm-busybox
+          path: out/
+          retention-days: 3
+
+  projection:
+    name: Project the unit's model to Rust
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ env.MODEL_REPOSITORY }}
+          ref: ${{ env.MODEL_REF }}
+      - name: The released LexLean, by name
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git rev-parse HEAD
+          mkdir -p "$RUNNER_TEMP/lexlean" && cd "$RUNNER_TEMP/lexlean"
+          gh release download "$LEXLEAN_TAG" -R "$LEXLEAN_REPOSITORY" -p "$LEXLEAN_BINARIES"
+          echo "$LEXLEAN_BINARIES_SHA256  $LEXLEAN_BINARIES" | sha256sum -c -
+          tar -xzf "$LEXLEAN_BINARIES"
+          bin=$(find . -path '*x86_64-unknown-linux-gnu/lexlean' -type f | head -1)
+          echo "$LEXLEAN_BIN_SHA256  $bin" | sha256sum -c -
+          chmod +x "$bin"
+          mkdir -p "$HOME/.local/bin" && cp "$bin" "$HOME/.local/bin/lexlean"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Lean's toolchain, as the unit pins it
+        run: |
+          set -eu
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat units/crc16/lean-toolchain)"
+      - name: Check, verify and project
+        working-directory: units/crc16
+        run: |
+          set -eu
+          lexlean check
+          lexlean production targets > targets.json
+          python3 - <<'PY'
+          import json
+          doc = json.load(open("targets.json"))
+          found = []
+          def walk(node):
+              if isinstance(node, dict):
+                  if node.get("id") == "rust-core" and "digest" in node:
+                      found.append(node["digest"])
+                  for value in node.values():
+                      walk(value)
+              elif isinstance(node, list):
+                  for value in node:
+                      walk(value)
+          walk(doc)
+          assert len(set(found)) == 1, found
+          request = {"spec": "lexlean/production-request/2",
+                     "roots": [{"root": "KernelUnit.Crc16.byteStep",
+                                "package": {"name": "crc16_model", "version": "0.1.0"},
+                                "targets": [{"id": "rust-core", "digest": found[0]}]}]}
+          json.dump(request, open("request.json", "w"), separators=(",", ":"))
+          PY
+          lexlean production build --request request.json
+          bundle=$(find .lexlean/production -mindepth 1 -maxdepth 1 -type d)
+          test "$(echo "$bundle" | grep -c .)" = 1
+          lexlean production verify-artifact "$bundle"
+          mkdir -p "$GITHUB_WORKSPACE/projected"
+          cp "$bundle/packages/rust-core/crc16_model/src/lib.rs" "$GITHUB_WORKSPACE/projected/crc16_model.rs"
+          cp "$bundle/result.json" "$GITHUB_WORKSPACE/projected/result.json"
+          sha256sum "$GITHUB_WORKSPACE/projected/"*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: projected-wasm
+          path: projected/
+          retention-days: 3
+
+  unit:
+    name: Wasm kernel, crc16 ${{ matrix.crc16 }}, boundary test at boot
+    needs: projection
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        crc16: [upstream, model, defect]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: repo
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: projected-wasm
+          path: projected
+      - name: The port, by commit, and its build container
+        run: |
+          set -eu
+          git init -q linux && cd linux
+          git fetch -q --depth 1 "$PORT_REPOSITORY" "$PORT_COMMIT"
+          git checkout -q FETCH_HEAD
+          tools/wasm/scripts/build-env.sh
+      - name: The unit compiled from its model to a wasm32 object
+        if: matrix.crc16 != 'upstream'
+        run: |
+          set -eu
+          curl -sSfL https://sh.rustup.rs -o rustup-init.sh
+          sh rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION" --target wasm32-unknown-unknown
+          "$HOME/.cargo/bin/rustc" --version --verbose
+          mkdir unit && cp repo/vv/kernel/units/crc16/boundary.rs unit/
+          if [ "${{ matrix.crc16 }}" = model ]; then
+            cp projected/crc16_model.rs unit/
+          else
+            test "$(grep -c 40961 projected/crc16_model.rs)" -ge 1
+            sed 's/40961/40960/g' projected/crc16_model.rs > unit/crc16_model.rs
+          fi
+          # The kernel's objects are built with these wasm features (arch/wasm/Makefile): the unit's
+          # object states the same set and no others, so wasm-ld can link it into shared memory.
+          ( cd unit && "$HOME/.cargo/bin/rustc" --edition 2021 --crate-type lib --crate-name crc16_model --emit obj \
+              --target wasm32-unknown-unknown -C target-cpu=mvp \
+              -C target-feature=+atomics,+bulk-memory,+mutable-globals,+sign-ext,+nontrapping-fptoint \
+              -C opt-level=3 -C codegen-units=1 -C panic=abort -C debuginfo=0 boundary.rs -o crc16_model.o )
+          docker run --rm -v "$PWD/unit:/unit" linux-wasm-build:llvm19 sh -ec '
+            echo "--- what the object asks of the kernel (must be nothing but the stack pointer and memory)"
+            llvm-nm-19 -u /unit/crc16_model.o | tee /unit/undefined.txt
+            echo "--- its target features"
+            wasm-objdump -x -j target_features /unit/crc16_model.o || true
+            llvm-nm-19 --defined-only /unit/crc16_model.o | grep " T crc16$"'
+          if grep -v -E '__stack_pointer|__linear_memory|__indirect_function_table' unit/undefined.txt | grep -q .; then
+            echo "the unit's object needs something the kernel does not give"; exit 1
+          fi
+      - name: This copy of the tree, with the boundary test and the crc16 of this leg
+        working-directory: linux
+        run: |
+          set -eu
+          cp ../repo/vv/kernel/wasm/crc16_check.c lib/crc/crc16_check_wasm.c
+          test "$(grep -c '^obj-$(CONFIG_CRC16)[[:space:]]*+= crc16.o' lib/crc/Makefile)" = 1
+          # Built in, whatever the configuration says: this port cannot load modules.
+          printf '%s\n' 'obj-y += crc16.o crc16_check_wasm.o' >> lib/crc/Makefile
+          if [ "${{ matrix.crc16 }}" != upstream ]; then
+            # In this copy of the tree only: upstream's crc16 gives way to the unit's object.
+            rm lib/crc/crc16.c
+            cp ../unit/crc16_model.o lib/crc/crc16.o_shipped
+          fi
+          git status --short
+      - name: Build (the port's recipe) and boot (the port's boot test), timed
+        working-directory: linux
+        run: |
+          set -eu
+          tools/wasm/scripts/build.sh
+          grep -c . build/wasm/.config
+          mkdir -p ../out
+          # The port's boot test keeps the kernel's log in a temporary file and prints it only on
+          # failure, so the boot whose log is read runs node-run as that test does, log kept.
+          python3 ../repo/vv/kernel/wasm/stamp.py ../out/boot.txt -- \
+            node tools/wasm/host/node-run.mjs --kernel build/wasm/vmlinux.wasm --timeout "$BOOT_TIMEOUT" \
+            --input 'console input works\n' --input-after 'init: type a line: '
+          tools/wasm/scripts/test-boot.sh
+      - name: What the guest printed
+        if: always()
+        run: |
+          set -eu
+          mkdir -p out
+          # The stamp, then any kernel time in brackets, come before the line's text.
+          sed -n 's/^ *[0-9.]* \(\[[^]]*\] *\)\{0,1\}\(CRC16-CHECK .*\)$/\2/p' out/boot.txt > out/check.txt || true
+          sed -n 's/^ *[0-9.]* \(\[[^]]*\] *\)\{0,1\}\(CRC16-SPEED .*\)$/\2/p' out/boot.txt > out/speed.txt || true
+          wc -l out/check.txt; cat out/speed.txt
+          grep -q '^CRC16-CHECK done$' out/check.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wasm-unit-${{ matrix.crc16 }}
+          path: out/
+          retention-days: 3
+
+  verdict:
+    name: Does the unit from its model agree on wasm32
+    needs: unit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wasm-unit-*
+          path: runs
+      - run: |
+          set -eu
+          u=runs/wasm-unit-upstream m=runs/wasm-unit-model d=runs/wasm-unit-defect
+          test "$(wc -l < "$u/check.txt")" -gt 100
+          echo "== the boundary test's answers: upstream's crc16 and the crc16 from its model"
+          cmp "$u/check.txt" "$m/check.txt"
+          echo "$(wc -l < "$u/check.txt") lines, the same bytes: vector-agreed on wasm32"
+          echo "== the planted defect must be seen"
+          if cmp -s "$u/check.txt" "$d/check.txt"; then echo "the planted defect was not seen"; exit 1; fi
+          diff "$u/check.txt" "$d/check.txt" | head -5 || true
+          echo "== crc16 speed in the guest, the model's object against upstream's C, same kernel otherwise"
+          python3 - "$u/speed.txt" "$m/speed.txt" <<'PY'
+          import sys
+          def read(path):
+              rows = {}
+              for line in open(path):
+                  f = line.split()
+                  if len(f) >= 6 and f[1] != "done":
+                      rows[f[1]] = (int(f[3]), int(f[5]))
+              return rows
+          up, mo = read(sys.argv[1]), read(sys.argv[2])
+          for size in ("64B", "4KiB", "1MiB"):
+              (ub, un), (mb, mn) = up[size], mo[size]
+              assert ub == mb
+              print("%-5s upstream C %8.1f MB/s   model %8.1f MB/s   model takes %.2fx upstream's time"
+                    % (size, ub / un * 1e3, mb / mn * 1e3, mn / un))
+          PY

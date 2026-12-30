@@ -1,0 +1,96 @@
+\begin{lexlean}{Start}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\importmodule{Policy}
+\title{Native machine policy}
+\begin{semanticmodule}
+definition{name: formFirst, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: formSecond, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{
+  name: hvForm,
+  parameters: [ownLine : Nat, helper : Nat],
+  result: Nat,
+  body: (if ((ownLine =? 0) && (helper =? 1)) then (formFirst) else (formSecond)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: startRefused, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: startDirect, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: wordNone, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: wordDirect, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{
+  name: hvStart,
+  parameters: [form : Nat, word : Nat],
+  result: Nat,
+  body: (if (((form =? (formFirst)) && (word =? (wordNone))) || ((form =? (formSecond)) && (word =? (wordDirect)))) then (startDirect) else (startRefused)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvByte,
+  parameters: [byte : Nat],
+  result: Bool,
+  body: ((31 <? byte) && (byte <? 127)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvLine,
+  parameters: [length : Nat, limit : Nat, notPlain : Nat],
+  result: Bool,
+  body: ((0 <? length) && ((not (limit <? length)) && (notPlain =? 0))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvStarted,
+  parameters: [helper : Nat, ready : Nat, running : Nat],
+  result: Nat,
+  body: (if (helper =? 1) then (if (ready =? 1) then (Policy::eventReady) else (Policy::eventNone)) else (if (running =? 1) then (Policy::eventRunning) else (Policy::eventNone))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvSleepForm,
+  parameters: [helper : Nat, block : Nat],
+  result: Nat,
+  body: (if ((helper =? 1) && (block =? 4096)) then (formFirst) else (formSecond)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvSleepHelper,
+  parameters: [helper : Nat, sleptForm : Nat, sleptHelper : Nat],
+  result: Bool,
+  body: (((sleptForm =? (formFirst)) && (helper =? 1)) || ((sleptForm =? (formSecond)) && ((helper <? 2) && (sleptHelper =? helper)))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: wayLastSleep, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: wayDisk, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{
+  name: hvWayIn,
+  parameters: [without : Nat, saved : Nat, slept : Nat],
+  result: Nat,
+  body: (if ((without =? 1) && ((saved =? 1) && (slept =? 0))) then (wayDisk) else (wayLastSleep)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+\end{semanticmodule}
+\end{lexlean}

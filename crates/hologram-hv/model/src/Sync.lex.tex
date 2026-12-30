@@ -1,0 +1,35 @@
+\begin{lexlean}{Sync}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\title{Native machine policy}
+\begin{semanticmodule}
+definition{name: syncAsk, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: syncWait, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: syncSleepWritten, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: syncSleepUnsure, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{name: syncLimitMs, parameters: [], result: Nat, body: 30000, executable: true}
+
+definition{
+  name: hvSync,
+  parameters: [helper : Nat, asked : Nat, answer : Nat, waitedMs : Nat],
+  result: Nat,
+  body: (if (not (helper =? 1)) then (syncSleepUnsure) else (if (not (asked =? 1)) then (syncAsk) else (if (answer =? 1) then (syncSleepWritten) else (if ((answer =? 0) && (waitedMs <? (syncLimitMs))) then (syncWait) else (syncSleepUnsure))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvSyncTime,
+  parameters: [helper : Nat],
+  result: Nat,
+  body: (if (helper =? 1) then (syncLimitMs) else 0),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+\end{semanticmodule}
+\end{lexlean}

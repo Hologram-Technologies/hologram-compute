@@ -1,0 +1,144 @@
+\begin{lexlean}{MarkProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\importmodule{Mark}
+\title{Native machine policy proofs}
+\begin{semanticmodule}
+definition{
+  name: differ,
+  parameters: [one : Bool, other : Bool],
+  result: Bool,
+  body: ((one && (not other)) || ((not one) && other))
+}
+
+definition{
+  name: breaksNewerExactly,
+  parameters: [whole : Nat, version : Nat],
+  result: Bool,
+  body: (differ ((Mark::hvMark whole version) =? 3) ((whole =? 1) && (2 <? version)))
+}
+
+theorem{
+  name: newerExactly,
+  parameters: [whole : Nat, version : Nat],
+  statement: ((breaksNewerExactly whole version) = false),
+  proof: linear_arithmetic{definitions: [Mark::hvMark, Mark::markDamaged, Mark::markFirst, Mark::markNewer, Mark::markSecond, breaksNewerExactly, differ]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksDamagedExactly,
+  parameters: [whole : Nat, version : Nat],
+  result: Bool,
+  body: (differ ((Mark::hvMark whole version) =? 0) ((not (whole =? 1)) || (version =? 0)))
+}
+
+theorem{
+  name: damagedExactly,
+  parameters: [whole : Nat, version : Nat],
+  statement: ((breaksDamagedExactly whole version) = false),
+  proof: linear_arithmetic{definitions: [Mark::hvMark, Mark::markDamaged, Mark::markFirst, Mark::markNewer, Mark::markSecond, breaksDamagedExactly, differ]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksAnOlderDiskKeepsItsMark,
+  parameters: [version : Nat, slept : Nat, without : Nat],
+  result: Bool,
+  body: (((version =? 1) || ((version =? 0) && (0 <? slept))) && ((not (without =? 1)) && (not ((Mark::hvMarkForm version slept without) =? 1))))
+}
+
+theorem{
+  name: anOlderDiskKeepsItsMark,
+  parameters: [version : Nat, slept : Nat, without : Nat],
+  statement: ((breaksAnOlderDiskKeepsItsMark version slept without) = false),
+  proof: linear_arithmetic{definitions: [Mark::hvMarkForm, Mark::markFirst, Mark::markSecond, breaksAnOlderDiskKeepsItsMark]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksTheSecondFormStays,
+  parameters: [version : Nat, slept : Nat, without : Nat],
+  result: Bool,
+  body: ((version =? 2) && (not ((Mark::hvMarkForm version slept without) =? 2)))
+}
+
+theorem{
+  name: theSecondFormStays,
+  parameters: [version : Nat, slept : Nat, without : Nat],
+  statement: ((breaksTheSecondFormStays version slept without) = false),
+  proof: linear_arithmetic{definitions: [Mark::hvMarkForm, Mark::markFirst, Mark::markSecond, breaksTheSecondFormStays]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksSmallExactlyWhenRecorded,
+  parameters: [version : Nat, recorded : Nat],
+  result: Bool,
+  body: (differ ((Mark::hvBlock version recorded) =? 512) ((version =? 2) && (recorded =? 512)))
+}
+
+theorem{
+  name: smallExactlyWhenRecorded,
+  parameters: [version : Nat, recorded : Nat],
+  statement: ((breaksSmallExactlyWhenRecorded version recorded) = false),
+  proof: linear_arithmetic{definitions: [Mark::blockPiece, Mark::blockRefused, Mark::blockSmall, Mark::hvBlock, breaksSmallExactlyWhenRecorded, differ]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksADifferentBlockNeverWakes,
+  parameters: [version : Nat, recorded : Nat, slept : Nat],
+  result: Bool,
+  body: ((Mark::hvBlockWake (Mark::hvBlock version recorded) slept) && (not ((Mark::blockSlept slept) =? (Mark::hvBlock version recorded))))
+}
+
+theorem{
+  name: aDifferentBlockNeverWakes,
+  parameters: [version : Nat, recorded : Nat, slept : Nat],
+  statement: ((breaksADifferentBlockNeverWakes version recorded slept) = false),
+  proof: linear_arithmetic{definitions: [Mark::blockPiece, Mark::blockRefused, Mark::blockSlept, Mark::blockSmall, Mark::hvBlock, Mark::hvBlockWake, breaksADifferentBlockNeverWakes]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksANewDiskIsReadAsItWasMade,
+  parameters: [form : Nat],
+  result: Bool,
+  body: (((form =? 1) || (form =? 2)) && ((not (0 <? (Mark::hvBlockNew form))) || (not ((Mark::hvBlock 2 (Mark::hvBlockNew form)) =? (Mark::hvBlockNew form)))))
+}
+
+theorem{
+  name: aNewDiskIsReadAsItWasMade,
+  parameters: [form : Nat],
+  statement: ((breaksANewDiskIsReadAsItWasMade form) = false),
+  proof: linear_arithmetic{definitions: [Mark::blockPiece, Mark::blockRefused, Mark::blockSmall, Mark::hvBlock, Mark::hvBlockNew, breaksANewDiskIsReadAsItWasMade]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: newBlocksByExample,
+  parameters: [],
+  statement: ((cons (Mark::hvBlockNew 1) (cons (Mark::hvBlockNew 2) (cons (Mark::hvBlockNew 0) (cons (Mark::hvBlockNew 3) (nil Nat))))) = (cons 4096 (cons 512 (cons 0 (cons 0 (nil Nat)))))),
+  proof: reflexivity{},
+  axioms: []
+}
+
+theorem{
+  name: anOldSleepStillWakes,
+  parameters: [],
+  statement: ((Mark::hvBlockWake (Mark::hvBlock 1 0) 0) = true),
+  proof: reflexivity{},
+  axioms: []
+}
+
+theorem{
+  name: markByExample,
+  parameters: [],
+  statement: ((cons (Mark::hvMark 1 1) (cons (Mark::hvMark 1 2) (cons (Mark::hvMark 0 2) (cons (Mark::hvMark 1 3) (cons (Mark::hvMark 0 3) (cons (Mark::hvMarkForm 0 0 0) (cons (Mark::hvMarkForm 1 1 1) (cons (Mark::hvBlock 0 0) (cons (Mark::hvBlock 2 1024) (nil Nat)))))))))) = (cons 1 (cons 2 (cons 0 (cons 3 (cons 0 (cons 2 (cons 2 (cons 4096 (cons 0 (nil Nat))))))))))),
+  proof: reflexivity{},
+  axioms: []
+}
+\end{semanticmodule}
+\end{lexlean}

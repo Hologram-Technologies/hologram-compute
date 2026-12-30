@@ -627,7 +627,7 @@ pub fn checked_neg_i64(p0: i64) -> Option<i64> {
     i64::checked_neg(p0)
 }
 
-pub fn f0(v0: u64, v1: u64, v2: u64) -> u64 {
+pub fn f0(v0: u64, v1: u64, v2: u64, v3: u64) -> u64 {
     let a1 = 10u64;
     let a2 = v2;
     if nat_lt(a1, a2) {
@@ -643,50 +643,72 @@ pub fn f0(v0: u64, v1: u64, v2: u64) -> u64 {
         } else {
             let a6 = v2;
             let a7 = f4();
-            if nat_eq(a6, a7) {
-                f5()
+            if if if nat_eq(a6, a7) {
+                true
             } else {
-                let a8 = 3u64;
-                let a9 = v1;
-                if if nat_lt(a8, a9) {
-                    true
+                let a8 = v2;
+                let a9 = f5();
+                nat_eq(a8, a9)
+            } {
+                f6(v1, v3)
+            } else {
+                false
+            } {
+                f7()
+            } else {
+                let a10 = v2;
+                let a11 = f8();
+                if nat_eq(a10, a11) {
+                    f9()
                 } else {
-                    let a10 = v1;
-                    let a11 = f6();
-                    if nat_eq(a10, a11) {
+                    let a12 = 4u64;
+                    let a13 = v1;
+                    if if nat_lt(a12, a13) {
                         true
                     } else {
-                        let a12 = v1;
-                        let a13 = f7();
-                        nat_eq(a12, a13)
-                    }
-                } {
-                    f8()
-                } else {
-                    let a14 = v2;
-                    let a15 = f9();
-                    if if nat_eq(a14, a15) {
-                        true
-                    } else {
-                        let a16 = v2;
-                        let a17 = f10();
-                        if nat_eq(a16, a17) {
+                        let a14 = v1;
+                        let a15 = f10();
+                        if nat_eq(a14, a15) {
                             true
                         } else {
-                            let a18 = 6u64;
-                            let a19 = v2;
-                            nat_lt(a18, a19)
+                            let a16 = v1;
+                            let a17 = f11();
+                            nat_eq(a16, a17)
                         }
                     } {
-                        let a20 = v1;
-                        let a21 = f11();
-                        if nat_eq(a20, a21) {
-                            f5()
-                        } else {
-                            f12()
-                        }
+                        f12()
                     } else {
-                        f5()
+                        let a18 = v2;
+                        let a19 = f4();
+                        if if nat_eq(a18, a19) {
+                            true
+                        } else {
+                            let a20 = v2;
+                            let a21 = f13();
+                            if nat_eq(a20, a21) {
+                                true
+                            } else {
+                                let a22 = 6u64;
+                                let a23 = v2;
+                                nat_lt(a22, a23)
+                            }
+                        } {
+                            let a24 = v1;
+                            let a25 = f14();
+                            if if nat_eq(a24, a25) {
+                                true
+                            } else {
+                                let a26 = v1;
+                                let a27 = f15();
+                                nat_eq(a26, a27)
+                            } {
+                                f9()
+                            } else {
+                                f16()
+                            }
+                        } else {
+                            f9()
+                        }
                     }
                 }
             }
@@ -707,41 +729,78 @@ pub fn f3() -> u64 {
 }
 
 pub fn f4() -> u64 {
-    4u64
+    2u64
 }
 
 pub fn f5() -> u64 {
-    0u64
+    5u64
 }
 
-pub fn f6() -> u64 {
-    1u64
+pub fn f6(v0: u64, v1: u64) -> bool {
+    let a28 = v0;
+    let a29 = f15();
+    if nat_eq(a28, a29) {
+        true
+    } else {
+        let a30 = v0;
+        let a31 = f17();
+        if nat_eq(a30, a31) {
+            true
+        } else {
+            let a34 = {
+                let a32 = v1;
+                let a33 = 1u64;
+                nat_eq(a32, a33)
+            };
+            bool_not(a34)
+        }
+    }
 }
 
 pub fn f7() -> u64 {
-    3u64
+    5u64
 }
 
 pub fn f8() -> u64 {
-    1u64
-}
-
-pub fn f9() -> u64 {
-    2u64
-}
-
-pub fn f10() -> u64 {
-    3u64
-}
-
-pub fn f11() -> u64 {
-    2u64
-}
-
-pub fn f12() -> u64 {
     4u64
 }
 
-pub fn run(p0: u64, p1: u64, p2: u64) -> u64 {
-    f0(p0, p1, p2)
+pub fn f9() -> u64 {
+    0u64
+}
+
+pub fn f10() -> u64 {
+    1u64
+}
+
+pub fn f11() -> u64 {
+    3u64
+}
+
+pub fn f12() -> u64 {
+    1u64
+}
+
+pub fn f13() -> u64 {
+    3u64
+}
+
+pub fn f14() -> u64 {
+    2u64
+}
+
+pub fn f15() -> u64 {
+    4u64
+}
+
+pub fn f16() -> u64 {
+    4u64
+}
+
+pub fn f17() -> u64 {
+    5u64
+}
+
+pub fn run(p0: u64, p1: u64, p2: u64, p3: u64) -> u64 {
+    f0(p0, p1, p2, p3)
 }
