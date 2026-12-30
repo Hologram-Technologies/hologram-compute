@@ -3,7 +3,7 @@
 set -eu
 mode=${1:?synced, mount, pin or wait}
 sudo apt-get update
-sudo apt-get install -y --no-install-recommends busybox-static cpio e2fsprogs
+sudo apt-get install -y --no-install-recommends busybox-static cpio e2fsprogs gcc libc6-dev
 guest="${RUNNER_TEMP}/hv-guest"
 rm -rf "$guest"
 mkdir -p "$guest/initrd/bin" "$guest/initrd/lib/modules" "$guest/initrd/proc" \
@@ -120,7 +120,12 @@ echo "ext4_default_commit_interval_s=5"
 export HV_GUEST_VMLINUZ="$guest/vmlinuz"
 export HV_GUEST_INITRD="$guest/initrd.img"
 export HV_GUEST_DISK="$guest/disk.img"
-export HV_GUEST_INIT="$guest/init"
+if [ "$mode" = pin ]; then
+  gcc -static -O2 -o "$guest/pin-init" "$RUNNER_TEMP/hv-pin-init.c"
+  export HV_GUEST_INIT="$guest/pin-init"
+else
+  export HV_GUEST_INIT="$guest/init"
+fi
 export HV_GUEST_MODULES="$guest/mods/kernel"
 case "$mode" in
   synced) cargo test -p hologram-hv --test kvm_flush --release -- --exact synced_guest_files_survive_sigkill --nocapture --test-threads=1 ;;

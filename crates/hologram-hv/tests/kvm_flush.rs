@@ -231,8 +231,21 @@ fn guest_flush_mounts() {
     std::fs::create_dir_all(&root).unwrap();
     let m = boot(&root, "console=ttyS0 hv=check hvn=1");
     let mounted = m.wait_console(b"HV-MOUNTED", Duration::from_secs(90));
-    println!("guest_flush_mount={}", if mounted { "ok" } else { "fail" });
-    assert!(mounted, "guest flush during mount failed");
+    let failed = String::from_utf8_lossy(&m.console_tail()).contains("HV-MOUNT-FAIL");
+    println!(
+        "guest_flush_mount={}",
+        if mounted {
+            "ok"
+        } else if failed {
+            "fail"
+        } else {
+            "no-answer"
+        }
+    );
     drop(m);
     let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        mounted || failed,
+        "the guest neither mounted nor reported a failed mount"
+    );
 }

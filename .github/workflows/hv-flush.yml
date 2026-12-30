@@ -51,6 +51,7 @@ jobs:
           cp crates/hologram-hv/tests/kvm_flush.rs "$RUNNER_TEMP/kvm_flush.rs"
           cp crates/hologram-hv/tests/kvm_flush_pin.rs "$RUNNER_TEMP/kvm_flush_pin.rs"
           cp .github/hv-guest.sh "$RUNNER_TEMP/hv-guest.sh"
+          cp .github/hv-pin-init.c "$RUNNER_TEMP/hv-pin-init.c"
       - name: Check out the unfixed commit
         run: git checkout --detach "${{ matrix.commit }}"
       - name: Open /dev/kvm
