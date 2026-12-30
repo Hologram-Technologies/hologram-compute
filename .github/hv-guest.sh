@@ -34,7 +34,6 @@ def add(name):
 for w in want:
     add(w)
 order = []
-dep_lines = []
 for name in seen:
     path, deps = table[name]
     src = pathlib.Path(moddir, path)
@@ -45,12 +44,8 @@ for name in seen:
     else:
         data = src.read_bytes()
     (guest / "initrd" / "lib" / "modules" / (name + ".ko")).write_bytes(data)
-    dest = guest / "mods" / "kernel" / (name + ".ko")
-    dest.write_bytes(data)
     order.append(name)
-    dep_lines.append(f"kernel/{name}.ko: " + " ".join("kernel/" + os.path.basename(d).split(".")[0] + ".ko" for d in deps))
 (guest / "initrd" / "modules.order").write_text("\n".join(order) + "\n")
-(guest / "mods" / "modules.dep").write_text("\n".join(dep_lines) + "\n")
 PY
 cat > "$guest/init" <<'EOF'
 #!/bin/sh
