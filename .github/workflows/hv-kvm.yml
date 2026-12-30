@@ -18,10 +18,11 @@ jobs:
   kvm:
     name: whether this runner has /dev/kvm
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
-      - name: Whether /dev/kvm is present
+      - name: Whether /dev/kvm is present and can be opened
+        id: kvm
         run: |
           set -eu
           echo "runner=$(uname -a)"
@@ -30,10 +31,144 @@ jobs:
             echo "kvm=yes"
           else
             echo "kvm=no: this free ubuntu-latest runner has no /dev/kvm"
-            echo "A real guest cannot be booted here. Disk-layer SIGKILL tests still run in CI Test."
+            echo "open=no"
+            exit 0
           fi
           if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
-            echo "kvm_rw=yes"
+            echo "open=yes"
           else
-            echo "kvm_rw=no"
+            echo "kvm_rw=no: trying sudo chmod so the job user can open the device"
+            sudo chmod 666 /dev/kvm
+            ls -l /dev/kvm
+            if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+              echo "open=yes"
+            else
+              echo "open=no"
+            fi
           fi
+      - name: Setup Rust
+        if: success()
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build a small guest and run the SIGKILL survival test
+        run: |
+          set -eu
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "A real guest cannot be booted: /dev/kvm is missing or cannot be opened."
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends busybox-static cpio e2fsprogs
+          guest="$RUNNER_TEMP/hv-guest"
+          mkdir -p "$guest/initrd/bin" "$guest/initrd/lib" "$guest/initrd/proc" \
+            "$guest/initrd/sys" "$guest/initrd/dev" "$guest/initrd/mnt"
+          kver=$(uname -r)
+          sudo cp "/boot/vmlinuz-$kver" "$guest/vmlinuz"
+          sudo chmod 644 "$guest/vmlinuz"
+          cp /bin/busybox "$guest/initrd/bin/busybox" 2>/dev/null || cp /usr/bin/busybox "$guest/initrd/bin/busybox"
+          # Prefer the static busybox so the initrd needs no shared libraries.
+          if [ -x /bin/busybox.static ] || [ -x /usr/bin/busybox ]; then
+            if [ -x /bin/busybox ]; then cp /bin/busybox "$guest/initrd/bin/busybox"; fi
+          fi
+          ln -sf busybox "$guest/initrd/bin/sh"
+          # Kernel modules the guest needs to see virtio-mmio blk and mount ext4.
+          moddir="/lib/modules/$kver"
+          python3 - "$moddir" "$guest/initrd" <<'PY'
+          import os, subprocess, sys, pathlib
+          moddir, dest = sys.argv[1], pathlib.Path(sys.argv[2])
+          want = ["virtio_mmio", "virtio_blk", "ext4"]
+          dep = pathlib.Path(moddir, "modules.dep").read_text().splitlines()
+          table = {}
+          for line in dep:
+              if ":" not in line:
+                  continue
+              left, right = line.split(":", 1)
+              table[os.path.basename(left).split(".")[0]] = (left, right.split())
+          seen = []
+          def add(name):
+              if name in seen or name not in table:
+                  return
+              path, deps = table[name]
+              for d in deps:
+                  add(os.path.basename(d).split(".")[0])
+              seen.append(name)
+          for w in want:
+              add(w)
+          out = dest / "lib" / "modules"
+          out.mkdir(parents=True, exist_ok=True)
+          for name in seen:
+              path, _ = table[name]
+              src = pathlib.Path(moddir, path)
+              raw = out / (name + ".ko")
+              data = src.read_bytes() if src.exists() else pathlib.Path(str(src)).read_bytes()
+              if str(src).endswith(".zst"):
+                  data = subprocess.check_output(["zstd", "-d", "-c", str(src)])
+              elif str(src).endswith(".xz"):
+                  data = subprocess.check_output(["xz", "-d", "-c", str(src)])
+              raw.write_bytes(data)
+              print("module", name, "from", src)
+          (dest / "modules.order").write_text("\n".join(seen) + "\n")
+          PY
+          cat > "$guest/initrd/init" <<'EOF'
+          #!/bin/sh
+          export PATH=/bin
+          /bin/busybox --install -s /bin
+          mount -t proc proc /proc
+          mount -t sysfs sysfs /sys
+          mount -t devtmpfs dev /dev || true
+          while read -r m; do
+            [ -n "$m" ] || continue
+            insmod "/lib/modules/$m.ko" || echo "HV-INSMOD-FAIL $m"
+          done < /modules.order
+          i=0
+          while [ ! -b /dev/vda ] && [ $i -lt 50 ]; do
+            i=$((i+1))
+            sleep 0.1
+          done
+          if ! mount -t ext4 /dev/vda /mnt; then
+            echo HV-MOUNT-FAIL
+            sleep 3600
+          fi
+          echo HV-MOUNTED
+          mode=check
+          n=16
+          sync=0
+          for x in $(cat /proc/cmdline); do
+            case "$x" in
+              hv=*) mode=${x#hv=} ;;
+              hvn=*) n=${x#hvn=} ;;
+              hvsync=*) sync=${x#hvsync=} ;;
+            esac
+          done
+          if [ "$mode" = write ]; then
+            i=1
+            while [ "$i" -le "$n" ]; do
+              echo "record-$i" > "/mnt/f$i"
+              if [ "$sync" = 1 ]; then
+                sync
+              fi
+              echo "HV-WROTE $i"
+              i=$((i+1))
+            done
+            echo HV-READY
+            while true; do sleep 1; done
+          fi
+          i=1
+          while [ "$i" -le "$n" ]; do
+            if [ -f "/mnt/f$i" ]; then
+              echo "HV-HAVE $i"
+            fi
+            i=$((i+1))
+          done
+          echo HV-CHECK-DONE
+          while true; do sleep 1; done
+          EOF
+          chmod +x "$guest/initrd/init"
+          ( cd "$guest/initrd" && find . | cpio -o -H newc > "$guest/initrd.img" )
+          dd if=/dev/zero of="$guest/disk.img" bs=1M count=64 status=none
+          mkfs.ext4 -F "$guest/disk.img" >/dev/null
+          cargo test -p hologram-hv --test kvm_survive --release -- --nocapture --test-threads=1
+        env:
+          HV_KVM_SURVIVE: "1"
+          HV_GUEST_VMLINUZ: ${{ runner.temp }}/hv-guest/vmlinuz
+          HV_GUEST_INITRD: ${{ runner.temp }}/hv-guest/initrd.img
+          HV_GUEST_DISK: ${{ runner.temp }}/hv-guest/disk.img
