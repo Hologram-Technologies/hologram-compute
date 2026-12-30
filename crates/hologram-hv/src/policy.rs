@@ -361,6 +361,33 @@ pub fn filled(answer: Fill) -> bool {
     hologram_hv_policy::hv_filled::run(answer as u64)
 }
 
+/// `hvJournal` (proved `journalOnlyWithAFolder`): whether a write that reached a disk is kept
+/// beside the mark, without waiting for a guest flush.
+#[must_use]
+pub fn journal(has_folder: bool) -> bool {
+    hologram_hv_policy::hv_journal::run(u64::from(has_folder)) == 1
+}
+
+/// `hvSave` (proved `aWriteDoesNotSaveTheStore`, `flushAndSleepSaveTheStore`): whether this
+/// event writes the store. 0 is a guest write, 1 a flush, 2 a sleep.
+#[must_use]
+pub fn save(event: u64) -> bool {
+    hologram_hv_policy::hv_save::run(event) == 1
+}
+
+/// `hvReattach` (proved `reattachOnlyWhenAliveAndSame`): whether a start takes a machine
+/// process that is still running, rather than opening the disk again.
+#[must_use]
+pub fn reattach(alive: bool, same_disk: bool) -> bool {
+    hologram_hv_policy::hv_reattach::run(u64::from(alive), u64::from(same_disk)) == 1
+}
+
+/// `hvWriter` (proved `aSecondWriterIsRefused`): whether this opener may write the disk.
+#[must_use]
+pub fn writer(holds_lock: bool) -> bool {
+    hologram_hv_policy::hv_writer::run(u64::from(holds_lock)) == 1
+}
+
 /// `hvAppend` (proved `appendOnlyWhenAloneAndKnown`): whether a record may be appended to the
 /// pack: only by the program that holds the store's writer lock (`locked`), and only when the
 /// pack's length is the end this store knows (`same`), so no record lands where another wrote.

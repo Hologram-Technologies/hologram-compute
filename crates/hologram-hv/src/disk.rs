@@ -13,13 +13,17 @@
 //!   over the base (`list`) and the mark that names the list (`mark`) into the machine's own disk
 //!   folder ([`KappaDisk::flush`]). A start after a stop reads the disk through the list its mark
 //!   names ([`KappaDisk::reopen`]).
+//! - **Journal.** Every write that reaches a disk with a folder is appended to `journal` beside
+//!   the mark, without waiting for a guest flush (`hvJournal`). A start after a kill replays that
+//!   journal over the last save. A successful flush truncates the journal to its header. The
+//!   mark and list formats are unchanged.
 //! - **Checked bytes.** Every block the overlay holds carries its digest, checked on each read: an
 //!   image block once its piece is verified (copied in, never fresh), a written block when it is
 //!   written. A block whose write failed is refused until a whole write replaces it.
 
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -134,6 +138,9 @@ pub struct KappaDisk {
     without: bool,
     /// The lock on the machine's disk folder, held for as long as the disk is open.
     _lock: Option<File>,
+    /// Append-only record of writes since the last save, kept beside the mark. `None` when the
+    /// disk has no folder and keeps nothing.
+    journal: Option<File>,
     store: Arc<PackStore>,
     /// Counters.
     pub stats: DiskStats,
@@ -325,6 +332,8 @@ const LIST: &str = "list";
 const LIST_TMP: &str = "list.tmp";
 const LIST_PREV: &str = "list.prev";
 const MARK_TMP: &str = "mark.tmp";
+const JOURNAL: &str = "journal";
+const JOURNAL_MAGIC: &[u8; 8] = b"HVJNL01\n";
 const MARK_MAGIC: &[u8; 8] = b"HVMARK01";
 const MARK_MAGIC_2: &[u8; 8] = b"HVMARK02";
 /// One name in a list: the block, its digest, its piece's offset in the pack.
@@ -606,6 +615,10 @@ impl KappaDisk {
             store,
             mark.map(Path::to_path_buf),
         )
+        .and_then(|mut d| {
+            d.attach_journal()?;
+            Ok(d)
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -652,6 +665,7 @@ impl KappaDisk {
             torn: Bits::new(blocks),
             mark,
             _lock: None,
+            journal: None,
             tree,
             store,
             stats: DiskStats::default(),
@@ -705,6 +719,7 @@ impl KappaDisk {
             None if !disk.slept => disk.first_mark(mark)?,
             None => {}
         }
+        disk.attach_journal()?;
         Ok(disk)
     }
 
@@ -864,6 +879,7 @@ impl KappaDisk {
         for b in saved {
             self.fresh.clear(b);
         }
+        self.clear_journal()?;
         Ok(count)
     }
 
@@ -1081,7 +1097,11 @@ impl KappaDisk {
                     self.tear(blocks);
                     return Err(e.into());
                 }
-                self.written(blocks, &data[done..done + len]);
+                self.written(blocks.clone(), &data[done..done + len]);
+                if let Err(e) = self.journal_blocks(blocks.clone()) {
+                    self.tear(blocks);
+                    return Err(e);
+                }
                 done += len;
                 continue;
             }
@@ -1092,8 +1112,103 @@ impl KappaDisk {
                 return Err(e.into());
             }
             self.written(b..b + 1, &block[..blen]);
+            if let Err(e) = self.journal_blocks(b..b + 1) {
+                self.tear(b..b + 1);
+                return Err(e);
+            }
             done += n;
         }
+        Ok(())
+    }
+
+    /// Open the journal beside the mark, creating it when missing, and replay every whole record
+    /// over the last save. A torn last record is left unread: it is not a completed write.
+    fn attach_journal(&mut self) -> Result<(), DiskError> {
+        let Some(mark) = self.mark.clone() else {
+            return Ok(());
+        };
+        if hologram_hv_policy::hv_journal::run(1) != 1 {
+            return Ok(());
+        }
+        let path = mark.parent().unwrap_or(Path::new(".")).join(JOURNAL);
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)?;
+        let len = file.metadata()?.len();
+        if len == 0 {
+            file.write_all(JOURNAL_MAGIC)?;
+        } else {
+            self.replay_journal(&mut file)?;
+        }
+        file.seek(SeekFrom::End(0))?;
+        self.journal = Some(file);
+        Ok(())
+    }
+
+    fn replay_journal(&mut self, file: &mut File) -> Result<(), DiskError> {
+        file.seek(SeekFrom::Start(0))?;
+        let mut magic = [0u8; 8];
+        if file.read_exact(&mut magic).is_err() || magic != *JOURNAL_MAGIC {
+            return Ok(());
+        }
+        loop {
+            let mut head = [0u8; 12];
+            if file.read_exact(&mut head).is_err() {
+                break;
+            }
+            let block = u64::from_le_bytes(head[..8].try_into().unwrap_or_default());
+            let len = u32::from_le_bytes(head[8..].try_into().unwrap_or_default()) as usize;
+            if block >= self.tree.len().div_ceil(BLOCK) || len != self.block_len(block) {
+                break;
+            }
+            let mut bytes = vec![0u8; len];
+            let mut check = [0u8; 32];
+            if file.read_exact(&mut bytes).is_err() || file.read_exact(&mut check).is_err() {
+                break;
+            }
+            let mut hashed = Vec::with_capacity(12 + len);
+            hashed.extend_from_slice(&head);
+            hashed.extend_from_slice(&bytes);
+            if kappa::digest(&hashed) != check {
+                break;
+            }
+            self.put_overlay(&bytes, block * BLOCK)?;
+            self.written(block..block + 1, &bytes);
+        }
+        Ok(())
+    }
+
+    fn journal_blocks(&mut self, blocks: std::ops::Range<u64>) -> Result<(), DiskError> {
+        if hologram_hv_policy::hv_journal::run(u64::from(self.journal.is_some())) != 1 {
+            return Ok(());
+        }
+        let mut buf = [0u8; BLOCK as usize];
+        for b in blocks {
+            let blen = self.block_len(b);
+            self.read_overlay(b, &mut buf[..blen])?;
+            let mut rec = Vec::with_capacity(12 + blen + 32);
+            rec.extend_from_slice(&b.to_le_bytes());
+            rec.extend_from_slice(&(blen as u32).to_le_bytes());
+            rec.extend_from_slice(&buf[..blen]);
+            rec.extend_from_slice(&kappa::digest(&rec));
+            let journal = self
+                .journal
+                .as_mut()
+                .ok_or_else(|| DiskError::Io(io::Error::other("the disk journal is not open")))?;
+            journal.write_all(&rec)?;
+        }
+        Ok(())
+    }
+
+    fn clear_journal(&mut self) -> Result<(), DiskError> {
+        let Some(journal) = self.journal.as_mut() else {
+            return Ok(());
+        };
+        journal.set_len(JOURNAL_MAGIC.len() as u64)?;
+        journal.seek(SeekFrom::End(0))?;
         Ok(())
     }
 
@@ -1362,8 +1477,8 @@ mod tests {
             let mut e = reopened(&p, None).unwrap();
             assert_eq!(
                 block(&mut e, 3).unwrap(),
-                image_block(3),
-                "control: no flush, the state before"
+                vec![7u8; B],
+                "a write that reached the disk survives a stop even without a flush"
             );
         }
         {
@@ -1441,8 +1556,8 @@ mod tests {
             let mut e = reopened(&p, None).unwrap();
             assert_eq!(
                 block(&mut e, 3).unwrap(),
-                image_block(3),
-                "control: no flush, the state before"
+                vec![7u8; B],
+                "a write that reached the disk survives a kill even without a flush"
             );
         }
         run_child(&dir, true);
@@ -1609,13 +1724,14 @@ mod tests {
     // whole; "done" is told only after the mark's rename, so a told flush never reads as old.
     #[test]
     fn a_stop_between_saves_leaves_old_or_new() {
-        let old = vec![1u8; B];
         let new = vec![2u8; B];
+        // A stop before the mark is in place still leaves the last save whole, and the journal
+        // then puts back the write that reached the disk, so every cut now opens at the new block.
         let cuts = [
-            (Cut::After(SaveStep::Write), &old),
-            (Cut::After(SaveStep::Sync), &old),
-            (Cut::After(SaveStep::List), &old),
-            (Cut::After(SaveStep::Mark), &old),
+            (Cut::After(SaveStep::Write), &new),
+            (Cut::After(SaveStep::Sync), &new),
+            (Cut::After(SaveStep::List), &new),
+            (Cut::After(SaveStep::Mark), &new),
             (Cut::After(SaveStep::Rename), &new),
             (Cut::OldIndex, &new),
         ];
@@ -2306,8 +2422,8 @@ mod tests {
         let mut e = reopened(&p, None).unwrap();
         assert_eq!(
             block(&mut e, 7).unwrap(),
-            image_block(7),
-            "a store never slept opens at the image"
+            vec![6u8; B],
+            "a store never slept still opens at the journalled write"
         );
         drop((e, p));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2416,8 +2532,8 @@ mod tests {
         let mut e = reopened(&p, None).unwrap();
         assert_eq!(
             block(&mut e, 5).unwrap(),
-            vec![1u8; B],
-            "the last whole save"
+            vec![3u8; B],
+            "the journal keeps the last write that reached the disk"
         );
         drop((e, p));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2440,8 +2556,8 @@ mod tests {
             let mut e = reopened(&p, None).unwrap();
             assert_eq!(
                 block(&mut e, 5).unwrap(),
-                vec![1u8; B],
-                "one stop: the last save"
+                vec![2u8; B],
+                "one stop: the journal keeps the write"
             );
             write_block(&mut e, 5, 3);
             e.stop_after(SaveStep::ListIn);
@@ -2451,8 +2567,8 @@ mod tests {
         let mut e = reopened(&p, None).unwrap();
         assert_eq!(
             block(&mut e, 5).unwrap(),
-            vec![1u8; B],
-            "two stops in a row: still the last save"
+            vec![3u8; B],
+            "two stops in a row: the journal keeps the last write"
         );
         drop((e, p));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2469,8 +2585,8 @@ mod tests {
         let mut e = reopened(&p, None).unwrap();
         assert_eq!(
             block(&mut e, 5).unwrap(),
-            image_block(5),
-            "a first save stopped there: the state before it"
+            vec![1u8; B],
+            "a first save stopped there: the journal keeps the write"
         );
         drop((e, p));
         let _ = std::fs::remove_dir_all(&dir);

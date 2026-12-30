@@ -1,0 +1,126 @@
+\begin{lexlean}{LastingProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\importmodule{Lasting}
+\title{Native machine policy proofs}
+\begin{semanticmodule}
+definition{
+  name: breaksJournalOnlyWithAFolder,
+  parameters: [hasFolder : Nat],
+  result: Bool,
+  body: ((not (hasFolder =? 1)) && (not ((Lasting::hvJournal hasFolder) =? 0)))
+}
+
+theorem{
+  name: journalOnlyWithAFolder,
+  parameters: [hasFolder : Nat],
+  statement: ((breaksJournalOnlyWithAFolder hasFolder) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Lasting::hvJournal,
+      Lasting::journalKeep,
+      Lasting::journalSkip,
+      breaksJournalOnlyWithAFolder
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksAWriteDoesNotSaveTheStore,
+  parameters: [event : Nat],
+  result: Bool,
+  body: ((event =? 0) && (not ((Lasting::hvSave event) =? 0)))
+}
+
+theorem{
+  name: aWriteDoesNotSaveTheStore,
+  parameters: [event : Nat],
+  statement: ((breaksAWriteDoesNotSaveTheStore event) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Lasting::hvSave,
+      Lasting::saveNever,
+      Lasting::saveStore,
+      breaksAWriteDoesNotSaveTheStore
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksFlushAndSleepSaveTheStore,
+  parameters: [event : Nat],
+  result: Bool,
+  body: (((event =? 1) || (event =? 2)) && (not ((Lasting::hvSave event) =? 1)))
+}
+
+theorem{
+  name: flushAndSleepSaveTheStore,
+  parameters: [event : Nat],
+  statement: ((breaksFlushAndSleepSaveTheStore event) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Lasting::hvSave,
+      Lasting::saveNever,
+      Lasting::saveStore,
+      breaksFlushAndSleepSaveTheStore
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksReattachOnlyWhenAliveAndSame,
+  parameters: [alive : Nat, sameDisk : Nat],
+  result: Bool,
+  body: ((not ((alive =? 1) && (sameDisk =? 1))) && (not ((Lasting::hvReattach alive sameDisk) =? 0)))
+}
+
+theorem{
+  name: reattachOnlyWhenAliveAndSame,
+  parameters: [alive : Nat, sameDisk : Nat],
+  statement: ((breaksReattachOnlyWhenAliveAndSame alive sameDisk) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Lasting::hvReattach,
+      Lasting::reattachNo,
+      Lasting::reattachYes,
+      breaksReattachOnlyWhenAliveAndSame
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksASecondWriterIsRefused,
+  parameters: [holdsLock : Nat],
+  result: Bool,
+  body: ((not (holdsLock =? 1)) && (not ((Lasting::hvWriter holdsLock) =? 0)))
+}
+
+theorem{
+  name: aSecondWriterIsRefused,
+  parameters: [holdsLock : Nat],
+  statement: ((breaksASecondWriterIsRefused holdsLock) = false),
+  proof: linear_arithmetic{
+    definitions: [
+      Lasting::hvWriter,
+      Lasting::writerAllow,
+      Lasting::writerRefuse,
+      breaksASecondWriterIsRefused
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: lastingByExample,
+  parameters: [],
+  statement: ((cons (Lasting::hvJournal 0) (cons (Lasting::hvJournal 1) (cons (Lasting::hvSave 0) (cons (Lasting::hvSave 1) (cons (Lasting::hvSave 2) (cons (Lasting::hvReattach 1 1) (cons (Lasting::hvReattach 1 0) (cons (Lasting::hvReattach 0 1) (cons (Lasting::hvWriter 0) (cons (Lasting::hvWriter 1) (nil Nat))))))))))) = (cons 0 (cons 1 (cons 0 (cons 1 (cons 1 (cons 1 (cons 0 (cons 0 (cons 0 (cons 1 (nil Nat)))))))))))),
+  proof: reflexivity{},
+  axioms: []
+}
+\end{semanticmodule}
+\end{lexlean}

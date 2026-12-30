@@ -1,0 +1,59 @@
+\begin{lexlean}{Lasting}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\title{Native machine policy}
+\begin{semanticmodule}
+definition{name: journalSkip, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: journalKeep, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{
+  name: hvJournal,
+  parameters: [hasFolder : Nat],
+  result: Nat,
+  body: (if (hasFolder =? 1) then (journalKeep) else (journalSkip)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: saveNever, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: saveStore, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{
+  name: hvSave,
+  parameters: [event : Nat],
+  result: Nat,
+  body: (if (event =? 1) then (saveStore) else (if (event =? 2) then (saveStore) else (saveNever))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: reattachNo, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: reattachYes, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{
+  name: hvReattach,
+  parameters: [alive : Nat, sameDisk : Nat],
+  result: Nat,
+  body: (if ((alive =? 1) && (sameDisk =? 1)) then (reattachYes) else (reattachNo)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: writerRefuse, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: writerAllow, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{
+  name: hvWriter,
+  parameters: [holdsLock : Nat],
+  result: Nat,
+  body: (if (holdsLock =? 1) then (writerAllow) else (writerRefuse)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+\end{semanticmodule}
+\end{lexlean}

@@ -1,6 +1,6 @@
 # hologram-hv-policy
 
-The decisions of Hologram's native machine (`hologram-hv`), as LexLean projected them. The model is `Policy`, `Fits`, `Mark`, `Start`, `Sync`, `Without`, `Wake`, `Closing` and `Keeping` (`.lex.tex`) in `crates/hologram-hv/model/src` in hologram-compute, and the theorems of each are in the file of the same name with `Proofs` after it; Lean's kernel checks them. `lexlean production build` 0.4.6 projected thirty-six roots into certified Rust packages.
+The decisions of Hologram's native machine (`hologram-hv`), as LexLean projected them. The model is `Policy`, `Fits`, `Mark`, `Start`, `Sync`, `Without`, `Wake`, `Closing`, `Keeping` and `Lasting` (`.lex.tex`) in `crates/hologram-hv/model/src` in hologram-compute, and the theorems of each are in the file of the same name with `Proofs` after it; Lean's kernel checks them. `lexlean production build` 0.4.6 projected fifty-three roots into certified Rust packages.
 
 Each package's `src/lib.rs` is carried here unedited, as one module per root (`src/gen/<root>.rs`), next to its provenance record (`provenance/<root>.json`). A test holds every module to the BLAKE3 digest its provenance records, so a changed byte fails the build's tests.
 
@@ -48,6 +48,10 @@ Each package's `src/lib.rs` is carried here unedited, as one module per root (`s
 | `hv_stream_say_again` | whether the guest is told again how much may be sent | rust-core |
 | `hv_stream_takes` | whether bytes still fit into a connection's waiting room | rust-core |
 | `hv_stream_window` | how much the guest may send now | rust-core |
+| `hv_journal` | whether a write that reached a disk with a folder is kept beside the mark | rust-core |
+| `hv_save` | whether a write, a flush or a sleep writes the store | rust-core |
+| `hv_reattach` | whether a start takes a machine process that is still running | rust-core |
+| `hv_writer` | whether this opener may write the disk | rust-core |
 
 Each module's entry point is `run`.
 

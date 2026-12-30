@@ -173,8 +173,12 @@ fn lock_folder(dir: &Path) -> Result<File, MachineError> {
         .write(true)
         .open(dir.join("lock"))
         .map_err(host("disk folder lock"))?;
-    lock.try_lock()
-        .map_err(|_| MachineError::Host("the disk folder is in use by another machine".into()))?;
+    let holds = lock.try_lock().is_ok();
+    if !holds || !crate::policy::writer(holds) {
+        return Err(MachineError::Host(
+            "the disk folder is in use by another machine".into(),
+        ));
+    }
     for e in std::fs::read_dir(dir).map_err(host("disk folder"))? {
         let e = e.map_err(host("disk folder"))?;
         if is_overlay(&e.file_name().to_string_lossy()) {

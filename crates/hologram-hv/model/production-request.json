@@ -55,6 +55,58 @@
     },
     {
       "package": {
+        "name": "hv_journal",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Lasting.hvJournal",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_reattach",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Lasting.hvReattach",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_save",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Lasting.hvSave",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
+        "name": "hv_writer",
+        "version": "1.0.0"
+      },
+      "root": "HvPolicy.Lasting.hvWriter",
+      "targets": [
+        {
+          "id": "rust-core",
+          "digest": "blake3:299bf4d61f9acd8d4208c8416aa14b15fc2f888bb38f5b813324e986e48cf40e"
+        }
+      ]
+    },
+    {
+      "package": {
         "name": "hv_block",
         "version": "1.0.0"
       },

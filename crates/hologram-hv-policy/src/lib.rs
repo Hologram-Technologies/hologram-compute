@@ -111,6 +111,11 @@ pub mod hv_input;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_journal.rs"]
+pub mod hv_journal;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_line.rs"]
 pub mod hv_line;
 
@@ -157,6 +162,11 @@ pub mod hv_read_code;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_reattach.rs"]
+pub mod hv_reattach;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_record.rs"]
 pub mod hv_record;
 
@@ -164,6 +174,11 @@ pub mod hv_record;
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_release.rs"]
 pub mod hv_release;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_save.rs"]
+pub mod hv_save;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
@@ -252,6 +267,11 @@ pub mod hv_wake_do;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_writer.rs"]
+pub mod hv_writer;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_way_in.rs"]
 pub mod hv_way_in;
 
@@ -282,6 +302,7 @@ mod tests {
             "hv_grant",
             "hv_image",
             "hv_input",
+            "hv_journal",
             "hv_line",
             "hv_listed",
             "hv_mark",
@@ -291,8 +312,10 @@ mod tests {
             "hv_page",
             "hv_phase",
             "hv_read_code",
+            "hv_reattach",
             "hv_record",
             "hv_release",
+            "hv_save",
             "hv_say",
             "hv_say_step",
             "hv_screen",
@@ -307,6 +330,7 @@ mod tests {
             "hv_wake",
             "hv_wake_do",
             "hv_way_in",
+            "hv_writer",
         ] {
             let src = std::fs::read(gen.join(format!("src/gen/{name}.rs"))).unwrap();
             let prov =
