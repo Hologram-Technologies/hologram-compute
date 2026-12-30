@@ -1,0 +1,12 @@
+# The lane's work queue: functions of the kernel's own source, by name. A batch is the functions
+# of one source file of one module; a batch is one kernel build. No line here is kernel code.
+# `workload` names the unit whose exercise calls the batch's functions.
+
+[[batch]]
+name = "ext4-hash"
+source = "fs/ext4/hash.c"
+module = "fs/ext4/ext4.ko"
+symbols = ["half_md4_transform", "TEA_transform"]
+needs = ["fs/jbd2/jbd2.ko", "fs/mbcache.ko", "lib/crc/crc16.ko"]
+workload = "ext4-dirhash"
+pad = 4194304

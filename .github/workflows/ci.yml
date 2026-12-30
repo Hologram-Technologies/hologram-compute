@@ -51,6 +51,50 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all --check
 
+      # hologram-hv's direct calls into Windows are the 26 in windows-calls.txt. Names are read from the text, comments
+      # left out: Windows functions are written in mixed case, its types in capitals.
+      - name: Windows calls are the listed ones
+        shell: bash
+        run: |
+          taken() { # every mixed-case name taken from the `windows` crate under $1
+            find "$1" -name '*.rs' -print0 | sort -z | xargs -0 cat | sed 's://.*::' | tr '\n' ' ' \
+              | grep -oE '\bwindows::Win32::([A-Za-z0-9_:*]+|\{[^;]*\}|[ ,])+' | sed -E 's/[A-Za-z0-9_]+:://g' \
+              | grep -oE '\b[A-Za-z0-9_]+\b|\*' | grep -E '\*|^self$|[A-Z].*[a-z]|[a-z].*[A-Z]' | sort -u || true
+          }
+          other() { # any other road to a Windows function: another crate, another name for this one, a hand-made link
+            find "$1" -name '*.rs' -print0 | sort -z | xargs -0 sed 's://.*::' | sed 's/os::windows::/os::/g' \
+              | grep -E 'windows_sys|windows_link|windows_targets|winapi|ntapi|GetProcAddress|LoadLibrary|#\[link|extern[ ]+"[^"]*"[ ]*(\{|$)|(use|crate)[ ]+(::)?windows[ ]*(;|as|::[ ]*(\{|\*|Win32[ ]*(;|as|::[ ]*(\{|\*))))|windows::core::[^E]' || true
+          }
+          check() {
+            grep -E '^(call|value) ' "$2" | awk '{print $2}' | sort > "$RUNNER_TEMP/listed"
+            taken "$1" > "$RUNNER_TEMP/taken"
+            test -s "$RUNNER_TEMP/taken" && test -z "$(uniq -d "$RUNNER_TEMP/listed")" || return 1
+            other "$1" > "$RUNNER_TEMP/other"
+            diff "$RUNNER_TEMP/listed" "$RUNNER_TEMP/taken" && ! grep . "$RUNNER_TEMP/other"
+          }
+          src=crates/hologram-hv/src list=crates/hologram-hv/windows-calls.txt
+          check "$src" "$list"
+          test "$(grep -c '^call ' "$list")" -le 26 # fewer is welcome; more is a decision made here as well
+          # The one road the text can't show: the `windows` crate under another name, or another crate like it.
+          manifest() { ! grep -nE 'package *= *"windows|^ *"?(windows[-_][a-z]+|winapi|ntapi)' "$1"; }
+          manifest crates/hologram-hv/Cargo.toml
+          printf 'w = { package = "windows", version = "0.58" }\n' > "$RUNNER_TEMP/renamed.toml"
+          if manifest "$RUNNER_TEMP/renamed.toml" > /dev/null; then echo "::error::a renamed crate was not refused"; exit 1; fi
+          # The check itself must refuse: a 27th call in six spellings, and a listed call that is gone.
+          for planted in \
+            'use windows::Win32::System::Memory::VirtualProtect;' \
+            'fn f() { unsafe { windows::Win32::System::Memory::VirtualProtect(a, b, c, d) }; }' \
+            'use windows::Win32::System::Hypervisor::*;' \
+            'use windows::Win32::System::Memory as m;' \
+            'use windows::Win32::System::Memory::{self};' \
+            'extern "system" { fn VirtualProtect(); }'; do
+            rm -rf "$RUNNER_TEMP/copy" && cp -r "$src" "$RUNNER_TEMP/copy" && echo "$planted" >> "$RUNNER_TEMP/copy/whp/mem.rs"
+            if check "$RUNNER_TEMP/copy" "$list" > /dev/null; then echo "::error::not refused: $planted"; exit 1; fi
+          done
+          { cat "$list"; echo 'call VirtualProtect'; } > "$RUNNER_TEMP/longer"
+          if check "$src" "$RUNNER_TEMP/longer" > /dev/null; then echo "::error::a listed call that is gone was not refused"; exit 1; fi
+          echo "$(grep -c '^call ' "$list") Windows calls, all listed"
+
   # Job 2: Clippy linting
   clippy:
     name: Clippy

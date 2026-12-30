@@ -1,0 +1,84 @@
+\begin{lexlean}{WakeProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\importmodule{Wake}
+\importmodule{Without}
+\title{Native machine policy proofs}
+\begin{semanticmodule}
+definition{
+  name: differ,
+  parameters: [one : Bool, other : Bool],
+  result: Bool,
+  body: ((one && (not other)) || ((not one) && other))
+}
+
+definition{
+  name: breaksWakesInOneCase,
+  parameters: [named : Nat, sameEngine : Nat, restarted : Nat],
+  result: Bool,
+  body: (differ ((Wake::hvWakeDo named (Wake::hvWake sameEngine restarted)) =? 0) ((named <? 2) && ((sameEngine =? 1) && (restarted =? 0))))
+}
+
+theorem{
+  name: wakesInOneCase,
+  parameters: [named : Nat, sameEngine : Nat, restarted : Nat],
+  statement: ((breaksWakesInOneCase named sameEngine restarted) = false),
+  proof: linear_arithmetic{definitions: [Wake::doRefuse, Wake::doStartCold, Wake::doWake, Wake::hvWake, Wake::hvWakeDo, Wake::wakeAnotherEngine, Wake::wakeIt, Wake::wakeRestartNotKnown, Wake::wakeRestarted, breaksWakesInOneCase, differ]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksNotKnownNeverWakes,
+  parameters: [named : Nat, sameEngine : Nat, restarted : Nat],
+  result: Bool,
+  body: ((1 <? restarted) && ((Wake::hvWakeDo named (Wake::hvWake sameEngine restarted)) =? 0))
+}
+
+theorem{
+  name: notKnownNeverWakes,
+  parameters: [named : Nat, sameEngine : Nat, restarted : Nat],
+  statement: ((breaksNotKnownNeverWakes named sameEngine restarted) = false),
+  proof: linear_arithmetic{definitions: [Wake::doRefuse, Wake::doStartCold, Wake::doWake, Wake::hvWake, Wake::hvWakeDo, Wake::wakeAnotherEngine, Wake::wakeIt, Wake::wakeRestartNotKnown, Wake::wakeRestarted, breaksNotKnownNeverWakes]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksAnotherNameIsRefused,
+  parameters: [named : Nat, answer : Nat],
+  result: Bool,
+  body: ((1 <? named) && (not ((Wake::hvWakeDo named answer) =? 2)))
+}
+
+theorem{
+  name: anotherNameIsRefused,
+  parameters: [named : Nat, answer : Nat],
+  statement: ((breaksAnotherNameIsRefused named answer) = false),
+  proof: linear_arithmetic{definitions: [Wake::doRefuse, Wake::doStartCold, Wake::doWake, Wake::hvWakeDo, Wake::wakeAnotherEngine, Wake::wakeIt, Wake::wakeRestartNotKnown, Wake::wakeRestarted, breaksAnotherNameIsRefused]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksEveryFreshStartIsExplained,
+  parameters: [named : Nat, answer : Nat],
+  result: Bool,
+  body: (((Wake::hvWakeDo named answer) =? 1) && (not ((19 <? (Without::hvSay answer 0 0)) && ((Without::hvSay answer 0 0) =? answer))))
+}
+
+theorem{
+  name: everyFreshStartIsExplained,
+  parameters: [named : Nat, answer : Nat],
+  statement: ((breaksEveryFreshStartIsExplained named answer) = false),
+  proof: linear_arithmetic{definitions: [Wake::doRefuse, Wake::doStartCold, Wake::doWake, Wake::hvWakeDo, Wake::wakeAnotherEngine, Wake::wakeIt, Wake::wakeRestartNotKnown, Wake::wakeRestarted, Without::codeLast, Without::codeSleepPart, Without::codeSleepRead, Without::hvSay, Without::sayAnythingElse, Without::sayPartWhileRunning, Without::sayReadAgain, breaksEveryFreshStartIsExplained]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: wakeByExample,
+  parameters: [],
+  statement: ((cons (Wake::hvWake 1 0) (cons (Wake::hvWake 1 1) (cons (Wake::hvWake 1 2) (cons (Wake::hvWake 0 0) (cons (Wake::hvWakeDo 0 0) (cons (Wake::hvWakeDo 1 22) (cons (Wake::hvWakeDo 0 4) (cons (Wake::hvWakeDo 2 0) (nil Nat))))))))) = (cons 0 (cons 21 (cons 22 (cons 20 (cons 0 (cons 1 (cons 2 (cons 2 (nil Nat)))))))))),
+  proof: reflexivity{},
+  axioms: []
+}
+\end{semanticmodule}
+\end{lexlean}

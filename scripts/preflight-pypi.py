@@ -26,7 +26,7 @@ def expected_wheels(dist: Path) -> dict[str, str]:
 
 def public_wheels(version: str) -> dict[str, str]:
     request = Request(
-        f"https://pypi.org/pypi/uor-hologram/{version}/json",
+        f"https://pypi.org/pypi/hologram-sdk/{version}/json",
         headers={"User-Agent": "hologram-release/0.13"},
     )
     try:
@@ -76,7 +76,7 @@ def main() -> None:
         observed = public_wheels(version)
         missing = compare(expected, observed)
         if not missing:
-            print(f"PyPI uor-hologram=={version} has the complete accepted wheel closure")
+            print(f"PyPI hologram-sdk=={version} has the complete accepted wheel closure")
             emit_output("missing", "0")
             return
         if args.wait_public:
@@ -92,7 +92,7 @@ def main() -> None:
         print(f"PyPI preflight passed; {len(missing)} of 4 wheels require publication")
         emit_output("missing", str(len(missing)))
         return
-    raise RuntimeError(f"PyPI uor-hologram=={version} did not reach complete public closure")
+    raise RuntimeError(f"PyPI hologram-sdk=={version} did not reach complete public closure")
 
 
 if __name__ == "__main__":
