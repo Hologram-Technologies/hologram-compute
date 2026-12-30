@@ -38,6 +38,7 @@ members = [
     "crates/hologram-runtime",
     "crates/hologram-emulator",
     "crates/hologram-hv",
+    "crates/hologram-hv-apple",
     "crates/hologram-hv-policy",
     "crates/hologram-hv/agent",
     "spaces/holospaces",
