@@ -48,3 +48,13 @@ The emulator already gives Debian's kernel (which has no `virtio_mmio.device=`) 
 - **Not translatable:** a machine cold-booted on the host CPUID and moved to the emulator. Refuse it by policy: the manifest records the profile, and the move is refused when the profile is not portable. This rule belongs in the LexLean model beside engine choice.
 
 Nothing above is built yet; this is the step the brief asked to report before building. `hologram-hv` already records its backend and CPU profile in each manifest and uses the shared layout, so the translator can be added without changing the format.
+
+## Between KVM and Windows (added 2026-12-07)
+
+The Windows backend (`src/whp/`) writes the same `HVK1` manifest with the backend tag `whp-x86_64`. RAM and disk names are the same as KVM's for the same bytes; devices and the I/O APIC are saved by the same code. Three things differ, so each backend refuses the other's machine by name today:
+
+1. **The clock.** Under WHP the guest takes Hyper-V's reference clock (`hyperv_clocksource_tsc_page`); under KVM it takes `kvm-clock`. Neither platform offers the other's. A guest booted with neither (plain TSC, as the portable profile above asks) would move; that profile is not built on either backend.
+2. **Processor state.** KVM saves its own register structures; WHP saves registers by the platform's names, the XSAVE area and the local APIC page. A translator maps them field by field, as for the emulator.
+3. **The interrupt controllers.** KVM keeps the I/O APIC, PIC and PIT in the kernel; on Windows the I/O APIC is this crate's and there is no PIC or PIT. The guest uses only the I/O APIC on both, so its 24 entries are what must carry.
+
+Nothing here is built. The order that removes the most: the portable clock profile first (it also serves the tab), then the processor-state translator.

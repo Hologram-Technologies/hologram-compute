@@ -1,0 +1,20 @@
+#!/bin/busybox sh
+# The initial RAM disk's first program for the Hologram-smallest leg: Hologram's text, not the
+# kernel's. It does what the engine's own agent does first (as kernel-hv-boot-needs.md reads it):
+# mount proc, sysfs and devtmpfs, wait for the virtio disk, mount it as ext4. Then a shell from
+# that disk, Alpine's own, must work out an answer and say it. It is not the engine's agent.
+b=/bin/busybox
+$b mount -t proc proc /proc
+$b mount -t sysfs sysfs /sys
+$b mount -t devtmpfs dev /dev
+echo "SMALLEST-KERNEL $($b uname -srm), processors $($b grep -c ^processor /proc/cpuinfo)"
+echo "SMALLEST-MEMORY $($b grep MemTotal /proc/meminfo)"
+n=0
+while [ ! -b /dev/vda ] && [ "$n" -lt 30 ]; do $b sleep 1; n=$((n + 1)); done
+if [ ! -b /dev/vda ]; then echo "SMALLEST-NO-DISK"; $b reboot -f; fi
+echo "SMALLEST-DISK $($b cat /sys/block/vda/size) sectors, by $($b basename "$($b readlink /sys/block/vda/device/driver)") on $($b basename "$($b readlink /sys/block/vda/device/subsystem)")"
+$b mkdir -p /mnt
+$b mount -t ext4 /dev/vda /mnt || { echo "SMALLEST-NO-ROOT"; $b reboot -f; }
+echo "SMALLEST-ROOT ext4, Alpine $($b cat /mnt/etc/alpine-release)"
+if $b grep -q vsock /proc/misc; then echo "SMALLEST-VSOCK the socket family is registered"; else echo "SMALLEST-VSOCK absent"; fi
+exec $b chroot /mnt /bin/busybox sh -c 'echo "SMALLEST-SHELL-ANSWER $((6 * 7)) from $(readlink -f /bin/sh) on the disk"; sync; reboot -f'

@@ -1,0 +1,143 @@
+\begin{lexlean}{StreamProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\importmodule{Stream}
+\title{Native machine policy proofs}
+\begin{semanticmodule}
+definition{
+  name: breaksTheRoomIsNeverPassed,
+  parameters: [waiting : Nat, more : Nat],
+  result: Bool,
+  body: ((Stream::hvStreamTakes waiting more) && ((Stream::streamRoom) <? (waiting + more)))
+}
+
+theorem{
+  name: theRoomIsNeverPassed,
+  parameters: [waiting : Nat, more : Nat],
+  statement: ((breaksTheRoomIsNeverPassed waiting more) = false),
+  proof: linear_arithmetic{definitions: [Stream::hvStreamTakes, Stream::streamFree, Stream::streamRoom, breaksTheRoomIsNeverPassed]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksWhatWasOfferedIsTaken,
+  parameters: [waiting : Nat, more : Nat],
+  result: Bool,
+  body: ((not ((Stream::streamRoom) <? waiting)) && ((not ((Stream::hvStreamWindow waiting) <? more)) && (not (Stream::hvStreamTakes waiting more))))
+}
+
+theorem{
+  name: whatWasOfferedIsTaken,
+  parameters: [waiting : Nat, more : Nat],
+  statement: ((breaksWhatWasOfferedIsTaken waiting more) = false),
+  proof: linear_arithmetic{definitions: [Stream::hvStreamTakes, Stream::hvStreamWindow, Stream::streamFree, Stream::streamMostSaid, Stream::streamRoom, breaksWhatWasOfferedIsTaken]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksTheOutsideIsToldOnlyWhenNothingWaits,
+  parameters: [linuxBroke : Nat, outsideBroke : Nat, linuxDone : Nat, outsideTold : Nat, waiting : Nat, outsideDone : Nat, linuxTold : Nat, left : Nat, quietMs : Nat],
+  result: Bool,
+  body: (((Stream::hvStreamNext linuxBroke outsideBroke linuxDone outsideTold waiting outsideDone linuxTold left quietMs) =? (Stream::streamTellOutside)) && (0 <? waiting))
+}
+
+theorem{
+  name: theOutsideIsToldOnlyWhenNothingWaits,
+  parameters: [linuxBroke : Nat, outsideBroke : Nat, linuxDone : Nat, outsideTold : Nat, waiting : Nat, outsideDone : Nat, linuxTold : Nat, left : Nat, quietMs : Nat],
+  statement: ((breaksTheOutsideIsToldOnlyWhenNothingWaits linuxBroke outsideBroke linuxDone outsideTold waiting outsideDone linuxTold left quietMs) = false),
+  proof: linear_arithmetic{definitions: [Stream::hvStreamNext, Stream::streamBreakOff, Stream::streamGoOn, Stream::streamLetGo, Stream::streamQuietMs, Stream::streamTellLinux, Stream::streamTellOutside, breaksTheOutsideIsToldOnlyWhenNothingWaits]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksLinuxIsToldOnlyWhenNothingIsLeft,
+  parameters: [linuxBroke : Nat, outsideBroke : Nat, linuxDone : Nat, outsideTold : Nat, waiting : Nat, outsideDone : Nat, linuxTold : Nat, left : Nat, quietMs : Nat],
+  result: Bool,
+  body: (((Stream::hvStreamNext linuxBroke outsideBroke linuxDone outsideTold waiting outsideDone linuxTold left quietMs) =? (Stream::streamTellLinux)) && (0 <? left))
+}
+
+theorem{
+  name: linuxIsToldOnlyWhenNothingIsLeft,
+  parameters: [linuxBroke : Nat, outsideBroke : Nat, linuxDone : Nat, outsideTold : Nat, waiting : Nat, outsideDone : Nat, linuxTold : Nat, left : Nat, quietMs : Nat],
+  statement: ((breaksLinuxIsToldOnlyWhenNothingIsLeft linuxBroke outsideBroke linuxDone outsideTold waiting outsideDone linuxTold left quietMs) = false),
+  proof: linear_arithmetic{definitions: [Stream::hvStreamNext, Stream::streamBreakOff, Stream::streamGoOn, Stream::streamLetGo, Stream::streamQuietMs, Stream::streamTellLinux, Stream::streamTellOutside, breaksLinuxIsToldOnlyWhenNothingIsLeft]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksLetGoOnlyWhenBothAreDoneAndNothingWaits,
+  parameters: [outsideBroke : Nat, linuxDone : Nat, outsideTold : Nat, waiting : Nat, outsideDone : Nat, linuxTold : Nat, left : Nat, quietMs : Nat],
+  result: Bool,
+  body: (((Stream::hvStreamNext 0 outsideBroke linuxDone outsideTold waiting outsideDone linuxTold left quietMs) =? (Stream::streamLetGo)) && ((linuxDone =? 0) || ((outsideTold =? 0) || ((linuxTold =? 0) || ((0 <? waiting) || (0 <? left))))))
+}
+
+theorem{
+  name: letGoOnlyWhenBothAreDoneAndNothingWaits,
+  parameters: [outsideBroke : Nat, linuxDone : Nat, outsideTold : Nat, waiting : Nat, outsideDone : Nat, linuxTold : Nat, left : Nat, quietMs : Nat],
+  statement: ((breaksLetGoOnlyWhenBothAreDoneAndNothingWaits outsideBroke linuxDone outsideTold waiting outsideDone linuxTold left quietMs) = false),
+  proof: linear_arithmetic{definitions: [Stream::hvStreamNext, Stream::streamBreakOff, Stream::streamGoOn, Stream::streamLetGo, Stream::streamQuietMs, Stream::streamTellLinux, Stream::streamTellOutside, breaksLetGoOnlyWhenBothAreDoneAndNothingWaits]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksABrokenOneIsLetGo,
+  parameters: [linuxBroke : Nat, outsideBroke : Nat, linuxDone : Nat, outsideTold : Nat, waiting : Nat, outsideDone : Nat, linuxTold : Nat, left : Nat, quietMs : Nat],
+  result: Bool,
+  body: (((0 <? linuxBroke) || (0 <? outsideBroke)) && (not ((Stream::hvStreamNext linuxBroke outsideBroke linuxDone outsideTold waiting outsideDone linuxTold left quietMs) =? (if (0 <? linuxBroke) then (Stream::streamLetGo) else (Stream::streamBreakOff)))))
+}
+
+theorem{
+  name: aBrokenOneIsLetGo,
+  parameters: [linuxBroke : Nat, outsideBroke : Nat, linuxDone : Nat, outsideTold : Nat, waiting : Nat, outsideDone : Nat, linuxTold : Nat, left : Nat, quietMs : Nat],
+  statement: ((breaksABrokenOneIsLetGo linuxBroke outsideBroke linuxDone outsideTold waiting outsideDone linuxTold left quietMs) = false),
+  proof: linear_arithmetic{definitions: [Stream::hvStreamNext, Stream::streamBreakOff, Stream::streamGoOn, Stream::streamLetGo, Stream::streamQuietMs, Stream::streamTellLinux, Stream::streamTellOutside, breaksABrokenOneIsLetGo]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksAHalfDoneOneDoesNotStayForEver,
+  parameters: [linuxDone : Nat, outsideTold : Nat, waiting : Nat, outsideDone : Nat, linuxTold : Nat, left : Nat, quietMs : Nat],
+  result: Bool,
+  body: (((0 <? linuxDone) || (0 <? outsideDone)) && ((not (quietMs <? (Stream::streamQuietMs))) && ((Stream::hvStreamNext 0 0 linuxDone outsideTold waiting outsideDone linuxTold left quietMs) <? (Stream::streamLetGo))))
+}
+
+theorem{
+  name: aHalfDoneOneDoesNotStayForEver,
+  parameters: [linuxDone : Nat, outsideTold : Nat, waiting : Nat, outsideDone : Nat, linuxTold : Nat, left : Nat, quietMs : Nat],
+  statement: ((breaksAHalfDoneOneDoesNotStayForEver linuxDone outsideTold waiting outsideDone linuxTold left quietMs) = false),
+  proof: linear_arithmetic{definitions: [Stream::hvStreamNext, Stream::streamBreakOff, Stream::streamGoOn, Stream::streamLetGo, Stream::streamQuietMs, Stream::streamTellLinux, Stream::streamTellOutside, breaksAHalfDoneOneDoesNotStayForEver]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+definition{
+  name: breaksAnOpenOneMayBeQuiet,
+  parameters: [outsideTold : Nat, waiting : Nat, linuxTold : Nat, left : Nat, quietMs : Nat],
+  result: Bool,
+  body: (0 <? (Stream::hvStreamNext 0 0 0 outsideTold waiting 0 linuxTold left quietMs))
+}
+
+theorem{
+  name: anOpenOneMayBeQuiet,
+  parameters: [outsideTold : Nat, waiting : Nat, linuxTold : Nat, left : Nat, quietMs : Nat],
+  statement: ((breaksAnOpenOneMayBeQuiet outsideTold waiting linuxTold left quietMs) = false),
+  proof: linear_arithmetic{definitions: [Stream::hvStreamNext, Stream::streamBreakOff, Stream::streamGoOn, Stream::streamLetGo, Stream::streamQuietMs, Stream::streamTellLinux, Stream::streamTellOutside, breaksAnOpenOneMayBeQuiet]},
+  axioms: [Quot.sound, propext]
+}
+
+definition{
+  name: breaksAnEmptyRoomIsSaidAgain,
+  parameters: [said : Nat],
+  result: Bool,
+  body: ((said <? (Stream::streamWorthSaying)) && (not (Stream::hvStreamSayAgain said (Stream::hvStreamWindow 0))))
+}
+
+theorem{
+  name: anEmptyRoomIsSaidAgain,
+  parameters: [said : Nat],
+  statement: ((breaksAnEmptyRoomIsSaidAgain said) = false),
+  proof: linear_arithmetic{definitions: [Stream::hvStreamSayAgain, Stream::hvStreamWindow, Stream::streamFree, Stream::streamMostSaid, Stream::streamRoom, Stream::streamWorthSaying, breaksAnEmptyRoomIsSaidAgain]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+\end{semanticmodule}
+\end{lexlean}

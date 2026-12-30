@@ -1,0 +1,74 @@
+\begin{lexlean}{Mark}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\useglossary{hv.titles@1.0.0}
+\title{Native machine policy}
+\begin{semanticmodule}
+definition{name: markDamaged, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: markFirst, parameters: [], result: Nat, body: 1, executable: true}
+
+definition{name: markSecond, parameters: [], result: Nat, body: 2, executable: true}
+
+definition{name: markNewer, parameters: [], result: Nat, body: 3, executable: true}
+
+definition{
+  name: hvMark,
+  parameters: [whole : Nat, version : Nat],
+  result: Nat,
+  body: (if (not (whole =? 1)) then (markDamaged) else (if (version =? 0) then (markDamaged) else (if (version =? 1) then (markFirst) else (if (version =? 2) then (markSecond) else (markNewer))))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvMarkForm,
+  parameters: [version : Nat, slept : Nat, without : Nat],
+  result: Nat,
+  body: (if ((version =? 2) || (without =? 1)) then (markSecond) else (if ((version =? 0) && (slept =? 0)) then (markSecond) else (markFirst))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{name: blockRefused, parameters: [], result: Nat, body: 0, executable: true}
+
+definition{name: blockSmall, parameters: [], result: Nat, body: 512, executable: true}
+
+definition{name: blockPiece, parameters: [], result: Nat, body: 4096, executable: true}
+
+definition{
+  name: hvBlock,
+  parameters: [version : Nat, recorded : Nat],
+  result: Nat,
+  body: (if ((version <? 2) && (recorded =? 0)) then (blockPiece) else (if ((version =? 2) && (recorded =? (blockSmall))) then (blockSmall) else (if ((version =? 2) && (recorded =? (blockPiece))) then (blockPiece) else (blockRefused)))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: hvBlockNew,
+  parameters: [form : Nat],
+  result: Nat,
+  body: (if (form =? 1) then (blockPiece) else (if (form =? 2) then (blockSmall) else (blockRefused))),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+
+definition{
+  name: blockSlept,
+  parameters: [slept : Nat],
+  result: Nat,
+  body: (if (slept =? 0) then (blockPiece) else slept),
+  executable: true
+}
+
+definition{
+  name: hvBlockWake,
+  parameters: [block : Nat, slept : Nat],
+  result: Bool,
+  body: ((0 <? block) && ((blockSlept slept) =? block)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+\end{semanticmodule}
+\end{lexlean}

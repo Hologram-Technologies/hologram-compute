@@ -59,6 +59,10 @@ pub enum State {
     Awake = 2,
     /// Writing its names.
     Sleeping = 3,
+    /// Running, with no helper of ours inside.
+    Running = 4,
+    /// Writing its names, with no helper of ours inside.
+    SleepingAlone = 5,
 }
 
 impl State {
@@ -67,6 +71,8 @@ impl State {
             1 => Self::Waking,
             2 => Self::Awake,
             3 => Self::Sleeping,
+            4 => Self::Running,
+            5 => Self::SleepingAlone,
             _ => Self::Asleep,
         }
     }
@@ -129,6 +135,12 @@ pub enum Event {
     Slept = 3,
     /// What began did not finish.
     Failed = 4,
+    /// The guest ended itself (powered off, reset, or a fault the machine cannot go on from).
+    Halted = 5,
+    /// The processors run, in a machine with no helper of ours to answer.
+    Running = 6,
+    /// Nothing yet.
+    Nothing = 7,
 }
 
 /// Which window calls: Hologram's own, or any other.
@@ -162,6 +174,8 @@ pub enum Answer {
     NoGrant,
     /// The machine is asleep: wake it, then make the call.
     WakeFirst,
+    /// The machine has no helper of ours inside to do it.
+    NoHelper,
 }
 
 impl Answer {
@@ -173,18 +187,25 @@ impl Answer {
             Self::Busy => Some("machine.busy"),
             Self::Unknown => Some("machine.call"),
             Self::NoGrant => Some("machine.grant"),
+            Self::NoHelper => Some("machine.helper"),
         }
     }
 }
 
-/// `hvCall`: the answer to `call` from `window` while the machine is in `state`.
+/// `hvCall`: the answer to `call` from `window` while the machine is in `state`; `helper`: our helper is inside.
 #[must_use]
-pub fn answer(window: Window, state: State, call: Call) -> Answer {
-    match hologram_hv_policy::hv_call::run(window.word(), state as u64, call as u64) {
+pub fn answer(window: Window, state: State, call: Call, helper: bool) -> Answer {
+    match hologram_hv_policy::hv_call::run(
+        window.word(),
+        state as u64,
+        call as u64,
+        u64::from(helper),
+    ) {
         0 => Answer::Allow,
         1 => Answer::Busy,
         3 => Answer::NoGrant,
         4 => Answer::WakeFirst,
+        5 => Answer::NoHelper,
         _ => Answer::Unknown,
     }
 }
@@ -193,6 +214,18 @@ pub fn answer(window: Window, state: State, call: Call) -> Answer {
 #[must_use]
 pub fn granted(window: Window, call: Call) -> bool {
     hologram_hv_policy::hv_grant::run(window.word(), call as u64)
+}
+
+/// `hvStarted`: what a start has come to: `ready` once our `helper` answered; without one, `running` once the
+/// processors run.
+#[must_use]
+pub fn started(helper: bool, ready: bool, running: bool) -> Event {
+    let [helper, ready, running] = [helper, ready, running].map(u64::from);
+    match hologram_hv_policy::hv_started::run(helper, ready, running) {
+        1 => Event::Ready,
+        6 => Event::Running,
+        _ => Event::Nothing,
+    }
 }
 
 /// `hvNext`: the state after `event`.
@@ -208,12 +241,221 @@ pub fn screen(width: u32, height: u32) -> bool {
     hologram_hv_policy::hv_screen::run(u64::from(width), u64::from(height))
 }
 
+/// `hvGpu`: whether a guest shown in `window` draws with the computer's GPU. It does exactly
+/// when the window is Hologram's own, the computer has a GPU (`gpu`), and the engine's renderer
+/// started (`renderer`); otherwise it draws in software. Proved: a GPU that is present with a
+/// renderer that started is always used (`gpuAlwaysUsed`), and never without all three
+/// (`gpuNeedsAll`).
+#[must_use]
+pub fn gpu(window: Window, gpu: bool, renderer: bool) -> bool {
+    hologram_hv_policy::hv_gpu::run(window.word(), u64::from(gpu), u64::from(renderer)) == 1
+}
+
+/// What a guest asks of the 3D screen device, as `hvGpuAdmit` sorts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuCommand {
+    /// Make a context.
+    ContextMake = 0,
+    /// Use a context: run commands in it, or destroy it.
+    ContextUse = 1,
+    /// Use a resource in a context.
+    ContextResource = 2,
+    /// Make a resource.
+    ResourceMake = 3,
+    /// Use a resource.
+    ResourceUse = 4,
+}
+
+/// Why the 3D screen device refuses a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuRefusal {
+    /// The context is not one the guest may name here: never made, made already, the
+    /// renderer's own (0), or one past the 256 a guest may hold.
+    Context,
+    /// The resource is not one the guest may name here: never made, made already, or one
+    /// past the 65536 a guest may hold.
+    Resource,
+    /// No such command.
+    Command,
+}
+
+/// `hvGpuAdmit`: whether the 3D screen device passes a guest's command on to the renderer.
+/// The caller says what it knows: whether `context` and the command's resource are ones the
+/// guest made, and how many of each it holds. Proved over those facts: nothing runs in a
+/// context never made, no resource never made is used, and neither count passes its limit.
+/// That the facts are true is the caller's to keep, and what the renderer does with a command
+/// passed on is outside the model.
+///
+/// # Errors
+///
+/// The refusal the device answers the guest with.
+pub fn gpu_admit(
+    command: GpuCommand,
+    context: u32,
+    context_known: bool,
+    resource_known: bool,
+    contexts: usize,
+    resources: usize,
+) -> Result<(), GpuRefusal> {
+    match hologram_hv_policy::hv_gpu_admit::run(
+        command as u64,
+        u64::from(context),
+        u64::from(context_known),
+        u64::from(resource_known),
+        contexts as u64,
+        resources as u64,
+    ) {
+        0 => Ok(()),
+        1 => Err(GpuRefusal::Context),
+        2 => Err(GpuRefusal::Resource),
+        _ => Err(GpuRefusal::Command),
+    }
+}
+
 /// `hvInput`: whether the machine delivers this event. `kind` is 0 for a key (`a` its evdev
 /// code, `b` up or down), 1 for a pointer position (`a`, `b` in 0..=32767), 2 for a pointer
 /// button, 3 for the wheel (`a`, `b` the sizes of the horizontal and vertical steps).
 #[must_use]
 pub fn input(kind: u8, a: u32, b: u32) -> bool {
     hologram_hv_policy::hv_input::run(u64::from(kind), u64::from(a), u64::from(b))
+}
+
+/// `hvPage`'s answer for a page the guest touched or the prefetcher reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// Its piece was read and is what its name says: copy it in.
+    Fill,
+    /// The page has no name: it was zero at the sleep.
+    Zero,
+    /// Its piece is missing or is not what its name says: the machine stops and names the page.
+    Stop,
+}
+
+/// `hvPage` (proved `damagedNeverFilled`, `namedNeverBlank`): what becomes of a page, given
+/// whether it is named, whether its piece was read, and whether the bytes are its name.
+#[must_use]
+pub fn page(named: bool, read: bool, matches: bool) -> Page {
+    match hologram_hv_policy::hv_page::run(u64::from(named), u64::from(read), u64::from(matches)) {
+        0 => Page::Fill,
+        1 => Page::Zero,
+        _ => Page::Stop,
+    }
+}
+
+/// What the kernel answered a call that fills pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fill {
+    /// Filled.
+    Done = 0,
+    /// Another thread filled it first (`EEXIST`).
+    There = 1,
+    /// Anything else: the waiting processor was not woken.
+    Other = 2,
+    /// The call must be made again (`EAGAIN`): the mapping was changing, or it filled only part.
+    Again = 3,
+}
+
+/// `hvFilled` (proved `otherFillNeverGoesOn`): whether the machine may go on after a fill call.
+#[must_use]
+pub fn filled(answer: Fill) -> bool {
+    hologram_hv_policy::hv_filled::run(answer as u64)
+}
+
+/// `hvAppend` (proved `appendOnlyWhenAloneAndKnown`): whether a record may be appended to the
+/// pack: only by the program that holds the store's writer lock (`locked`), and only when the
+/// pack's length is the end this store knows (`same`), so no record lands where another wrote.
+#[must_use]
+pub fn append(locked: bool, same: bool) -> bool {
+    hologram_hv_policy::hv_append::run(u64::from(locked), u64::from(same))
+}
+
+/// `hvAgain` (proved `againIsNeverFilled`): whether a fill call is made again.
+#[must_use]
+pub fn again(answer: Fill) -> bool {
+    hologram_hv_policy::hv_again::run(answer as u64)
+}
+
+/// `hvRelease` (proved `blankOnlyWhenNothingRuns`): whether a page that cannot be had may be
+/// given blank, only to free our own threads waiting on it: once the machine is stopped and no
+/// processor of it runs, so no guest step can see it.
+#[must_use]
+pub fn release(halted: bool, running: u32) -> bool {
+    hologram_hv_policy::hv_release::run(u64::from(halted), u64::from(running))
+}
+
+/// `hvPhase`'s answer: what one processor does next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// No pause is asked: run.
+    Run,
+    /// A pause is asked and not everything has stopped: stay stopped, read nothing.
+    Stop,
+    /// Every processor has stopped and the devices have ended: read the state.
+    Save,
+}
+
+/// `hvPhase` (proved `saveOnlyWhenAllStopped`, `runOnlyUnasked`): a processor's step, given
+/// whether a pause is asked, how many of the machine's `vcpus` have stopped, and whether the
+/// device threads have ended. Nothing runs once the first state is read.
+#[must_use]
+pub fn phase(asked: bool, stopped: u32, vcpus: u32, ended: bool) -> Phase {
+    match hologram_hv_policy::hv_phase::run(
+        u64::from(asked),
+        u64::from(stopped),
+        u64::from(vcpus),
+        u64::from(ended),
+    ) {
+        0 => Phase::Run,
+        2 => Phase::Save,
+        _ => Phase::Stop,
+    }
+}
+
+/// What lies after a damaged pack record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    /// It ends exactly where the pack ends.
+    AtEnd = 0,
+    /// The record after it is whole and is what its name says.
+    Good = 1,
+    /// Neither can be shown.
+    Unknown = 2,
+}
+
+/// `hvRecord`'s answer for one record of a pack being opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Record {
+    /// Whole and what its name says.
+    Good,
+    /// Its bytes are not their name, but the pack goes on soundly after it: read past it. Its
+    /// piece is not listed, so only a machine that needs it is refused, by name.
+    Skip,
+    /// It runs past the pack's end and nothing before it was damaged: a sleep cut short. It is
+    /// kept aside before the pack is set to end before it.
+    Tail,
+    /// Nothing after it can be read: the store is refused and its files stay as they are.
+    Unreadable,
+}
+
+/// `hvRecord` (proved `tailNeverAfterDamage`, `tailOnlyWhenNothingFollows`,
+/// `goodOnlyWhenItMatches`, `skipOnlyWithSoundGround`): what one record of a pack leads to, given
+/// whether its whole body was read, whether the bytes are its name, what lies after it, whether
+/// a damaged record was met before it, and, for one that runs past the end, whether it was shown
+/// that no whole record that is its name starts after it (`alone`).
+#[must_use]
+pub fn record(read: bool, matches: bool, after: After, damaged: bool, alone: bool) -> Record {
+    match hologram_hv_policy::hv_record::run(
+        u64::from(read),
+        u64::from(matches),
+        after as u64,
+        u64::from(damaged),
+        u64::from(alone),
+    ) {
+        0 => Record::Good,
+        1 => Record::Skip,
+        2 => Record::Tail,
+        _ => Record::Unreadable,
+    }
 }
 
 /// Why a forward was refused.
@@ -324,29 +566,47 @@ mod tests {
 
         use Call::*;
         for c in Call::ALL {
-            assert_eq!(answer(Window::Other, State::Awake, c), Answer::NoGrant);
+            assert_eq!(
+                answer(Window::Other, State::Awake, c, true),
+                Answer::NoGrant
+            );
             assert!(!granted(Window::Other, c));
             assert!(granted(Window::Own, c));
             // A sleeping machine answers every call.
             assert!(
                 matches!(
-                    answer(Window::Own, State::Asleep, c),
+                    answer(Window::Own, State::Asleep, c, true),
                     Answer::Allow | Answer::WakeFirst
                 ),
                 "{c:?}"
             );
         }
-        assert_eq!(answer(Window::Own, State::Asleep, Run), Answer::WakeFirst);
-        assert_eq!(answer(Window::Own, State::Asleep, Files), Answer::Allow);
-        assert_eq!(answer(Window::Own, State::Awake, Run), Answer::Allow);
-        assert_eq!(answer(Window::Own, State::Waking, Run), Answer::Busy);
-        assert_eq!(answer(Window::Own, State::Sleeping, Files), Answer::Busy);
-        assert_eq!(answer(Window::Own, State::Waking, Console), Answer::Allow);
+        assert_eq!(
+            answer(Window::Own, State::Asleep, Run, true),
+            Answer::WakeFirst
+        );
+        assert_eq!(
+            answer(Window::Own, State::Asleep, Files, true),
+            Answer::Allow
+        );
+        assert_eq!(answer(Window::Own, State::Awake, Run, true), Answer::Allow);
+        assert_eq!(answer(Window::Own, State::Waking, Run, true), Answer::Busy);
+        assert_eq!(
+            answer(Window::Own, State::Sleeping, Files, true),
+            Answer::Busy
+        );
+        assert_eq!(
+            answer(Window::Own, State::Waking, Console, true),
+            Answer::Allow
+        );
         assert_eq!(Answer::Busy.code(), Some("machine.busy"));
         for c in [Look, Input, Forward, Screen] {
-            assert_eq!(answer(Window::Own, State::Asleep, c), Answer::WakeFirst);
-            assert_eq!(answer(Window::Own, State::Awake, c), Answer::Allow);
-            assert_eq!(answer(Window::Own, State::Waking, c), Answer::Busy);
+            assert_eq!(
+                answer(Window::Own, State::Asleep, c, true),
+                Answer::WakeFirst
+            );
+            assert_eq!(answer(Window::Own, State::Awake, c, true), Answer::Allow);
+            assert_eq!(answer(Window::Own, State::Waking, c, true), Answer::Busy);
         }
         assert!(screen(1920, 1080) && screen(7680, 4320) && screen(320, 200));
         assert!(!screen(7681, 4320) && !screen(1920, 4321) && !screen(319, 200) && !screen(0, 0));
@@ -392,14 +652,16 @@ mod tests {
                 "{p}"
             );
         }
-        assert_eq!(
-            egress("2606:4700::1111".parse().unwrap(), 443, true),
-            Ok(())
-        );
+        for p in ["2606:4700::1111", "2001:200::1"] {
+            assert_eq!(egress(p.parse().unwrap(), 443, true), Ok(()), "{p}");
+        }
         for p in [
             "::1",
             "fe80::1",
             "fd00::1",
+            "2001::1",
+            "2001:1::1",
+            "2001:1ff::1",
             "2001:db8::1",
             "::ffff:10.0.0.1",
             "2002::1",
@@ -410,5 +672,92 @@ mod tests {
                 "{p}"
             );
         }
+    }
+
+    /// The GPU is used exactly when the window is ours, a GPU is present and the renderer started.
+    #[test]
+    fn a_guest_draws_with_the_gpu_only_when_all_three_hold() {
+        for window in [Window::Own, Window::Other] {
+            for present in [false, true] {
+                for renderer in [false, true] {
+                    let want = window == Window::Own && present && renderer;
+                    assert_eq!(gpu(window, present, renderer), want);
+                }
+            }
+        }
+    }
+
+    /// The new words answer as their theorems say, on every case the host can ask.
+    #[test]
+    fn pages_fills_phases_records_and_a_halted_guest() {
+        for named in [false, true] {
+            for read in [false, true] {
+                for matches in [false, true] {
+                    let p = page(named, read, matches);
+                    assert_eq!(p == Page::Fill, named && read && matches);
+                    assert_eq!(p == Page::Zero, !named);
+                }
+            }
+        }
+        assert!(filled(Fill::Done) && filled(Fill::There) && !filled(Fill::Other));
+        assert_eq!(phase(false, 0, 4, false), Phase::Run);
+        assert_eq!(phase(true, 3, 4, true), Phase::Stop);
+        assert_eq!(phase(true, 4, 4, false), Phase::Stop);
+        assert_eq!(phase(true, 4, 4, true), Phase::Save);
+        assert_eq!(phase(true, 0, 0, true), Phase::Stop);
+        assert_eq!(
+            record(true, true, After::Unknown, true, false),
+            Record::Good
+        );
+        assert_eq!(
+            record(false, false, After::AtEnd, false, true),
+            Record::Tail
+        );
+        assert_eq!(
+            record(false, false, After::AtEnd, false, false),
+            Record::Unreadable
+        );
+        assert_eq!(
+            record(false, false, After::AtEnd, true, true),
+            Record::Unreadable
+        );
+        assert_eq!(record(true, false, After::Good, false, false), Record::Skip);
+        assert_eq!(
+            record(true, false, After::AtEnd, false, false),
+            Record::Skip
+        );
+        assert_eq!(
+            record(true, false, After::Unknown, false, false),
+            Record::Unreadable
+        );
+        // A machine without our helper: it runs, sleeps and wakes, and refuses only what the helper does.
+        assert_eq!(started(true, false, true), Event::Nothing);
+        assert_eq!(started(true, true, true), Event::Ready);
+        assert_eq!(started(false, false, false), Event::Nothing);
+        assert_eq!(started(false, false, true), Event::Running);
+        for (from, event, to) in [
+            (State::Waking, Event::Running, State::Running),
+            (State::Running, Event::Sleep, State::SleepingAlone),
+            (State::SleepingAlone, Event::Slept, State::Asleep),
+            (State::SleepingAlone, Event::Failed, State::Running),
+            (State::Running, Event::Halted, State::Asleep),
+        ] {
+            assert_eq!(next(from, event), to);
+        }
+        for c in Call::ALL {
+            let a = answer(Window::Own, State::Running, c, false);
+            let needs = matches!(c, Call::Run | Call::Files);
+            assert_eq!(a == Answer::NoHelper, needs, "{c:?}");
+            assert_eq!(a.code(), needs.then_some("machine.helper"));
+            if needs {
+                // Sentence 7, and no step offered with it.
+                let n = crate::MachineError::Refused(a).number();
+                assert_eq!(n, 7);
+                assert_eq!(hologram_hv_policy::hv_say::run(n, 0, 0), 7);
+                assert_eq!(hologram_hv_policy::hv_say_step::run(7, 0), 0);
+            }
+        }
+        assert_eq!(next(State::Awake, Event::Halted), State::Asleep);
+        assert_eq!(next(State::Asleep, Event::Halted), State::Asleep);
     }
 }

@@ -253,6 +253,7 @@ name = "hologram-emulator"
 version = "0.14.0"
 dependencies = [
  "blake3",
+ "hologram-hv-policy",
  "hologram-space",
  "libm",
  "rustc_apfloat",
@@ -284,6 +285,10 @@ dependencies = [
  "libm",
  "smallvec",
 ]
+
+[[package]]
+name = "hologram-hv-policy"
+version = "0.14.0"
 
 [[package]]
 name = "hologram-net"

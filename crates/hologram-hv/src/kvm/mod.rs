@@ -13,14 +13,13 @@ pub mod native;
 pub mod seccomp;
 pub mod vcpu;
 
-use std::fs::{File, OpenOptions};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use hologram_space::{KappaLabel71, KappaStore, PieceTree};
+use hologram_space::{KappaLabel71, KappaStore};
 use kvm_bindings::{
     kvm_clock_data, kvm_irqchip, kvm_pit_config, kvm_pit_state2, kvm_userspace_memory_region,
     CpuId, KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE,
@@ -31,13 +30,15 @@ use vmm_sys_util::eventfd::EventFd;
 use zerocopy::{AsBytes, FromBytes};
 
 use crate::agent_proto;
+pub use crate::base::{import, import_own, load_base, workspace_of};
+use crate::base::{open_disk, places, read_record};
 use crate::boot;
-use crate::disk::KappaDisk;
-use crate::kappa::{self, Manifest, Reader};
+use crate::disk::{KappaDisk, Refusal};
+use crate::kappa::{Manifest, Reader};
 use crate::layout::{self, Slot, PAGE};
 use crate::machine::{Base, Config, Lifecycle, MachineError, Output, Snapshot, Stats};
 use crate::pack::PackStore;
-use crate::policy::Event;
+use crate::policy::{self, Event};
 use crate::virtio::blk::Blk;
 use crate::virtio::fs::{Workspace, P9};
 use crate::virtio::gpu::{Display, Frame, Gpu};
@@ -45,13 +46,10 @@ use crate::virtio::input::{Input, InputDevice, InputHost, Kind};
 use crate::virtio::net::{Forwards, Net, PolicyEgress};
 use crate::virtio::serial::Serial;
 use crate::virtio::vsock::{Stream, Vsock, VsockHost};
-use crate::virtio::{GuestMem, Transport};
+use crate::virtio::{Device, GuestMem, Transport};
 use mem::{GuestRam, Pager};
 
 const BACKEND: &[u8] = b"kvm-x86_64";
-
-/// A page looked at by a sleep: its index and, unless it is zero, its digest and pack offset.
-type Looked = (u64, Option<([u8; 32], u64)>);
 
 fn host<E: std::fmt::Display>(what: &'static str) -> impl Fn(E) -> MachineError {
     move |e| MachineError::Host(format!("{what}: {e}"))
@@ -70,6 +68,17 @@ struct Bus {
     kick: EventFd,
     stop: AtomicBool,
     why: Mutex<Option<String>>,
+    /// The sleep types the guest has asked for that the tables don't name, one bit a type: each
+    /// is recorded once.
+    asked: AtomicU8,
+    /// How many processor threads may still run a guest step.
+    running: std::sync::atomic::AtomicU32,
+    /// Whether the screen device's work is done on its own thread, not the processor's that
+    /// rang it (the 3D device: the host may draw for milliseconds, and the guest should not
+    /// stand still for them).
+    gpu_later: bool,
+    /// Set when the guest rang the screen device and its thread has not yet taken the work.
+    gpu_due: (Mutex<bool>, Condvar),
 }
 
 impl Bus {
@@ -113,8 +122,15 @@ impl Bus {
             } else {
                 u16::from(v) << ((port - layout::PM1A_CNT_PORT) * 8)
             };
-            if w & (1 << 13) != 0 {
-                self.halt("poweroff");
+            match crate::boot::pm1_write(w) {
+                crate::boot::Pm1::Off => self.halt("poweroff"),
+                // A sleep the tables don't name is no switch off: recorded, and Linux runs on.
+                crate::boot::Pm1::Unknown(t) => {
+                    if crate::boot::first_ask(&self.asked, t) {
+                        eprintln!("hologram-hv: sleep type {t} asked; the tables don't name it, so Linux runs on");
+                    }
+                }
+                crate::boot::Pm1::Nothing => {}
             }
         } else if port == 0x64 && v == 0xfe {
             self.halt("reset");
@@ -171,6 +187,12 @@ impl Bus {
             // Sockets live on the device thread.
             drop(t);
             let _ = self.kick.write(1);
+        } else if self.gpu_later && matches!(slot, Slot::Gpu) {
+            drop(t);
+            if let Ok(mut due) = self.gpu_due.0.lock() {
+                *due = true;
+            }
+            self.gpu_due.1.notify_one();
         } else if t.notify(q, &*self.ram) {
             drop(t);
             self.raise(i);
@@ -187,7 +209,13 @@ struct Ctl {
 
 #[derive(Default)]
 struct CtlState {
+    /// A pause is asked.
     pause: bool,
+    /// This processor has stopped and said so.
+    stopped: bool,
+    /// What the pause has seen, for `hvPhase`: processors stopped, processors in all, and whether
+    /// the device threads have ended. Set only once all of them hold.
+    counts: (u32, u32, bool),
     saved: Option<Result<Vec<u8>, String>>,
 }
 
@@ -220,25 +248,46 @@ fn run_vcpu(
     seccomp::confine(seccomp::Role::Vcpu);
     ready.wait();
     loop {
-        if bus.stop.load(Ordering::SeqCst) {
-            return;
-        }
-        {
-            let mut s = ctl
-                .state
+        // This processor's step is `hvPhase`'s answer: run; stand still once a pause is asked;
+        // read its state only when every processor has stopped and the devices have ended.
+        // Nothing runs once the first state is read.
+        let lock = || {
+            ctl.state
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if s.pause {
-                s.saved = Some(vcpu::save(&v, &msrs));
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let step = {
+            let mut s = lock();
+            let step = policy::phase(s.pause, s.counts.0, s.counts.1, s.counts.2);
+            // A pause lifted before anything was saved: this processor runs on, no longer stopped.
+            s.stopped &= step != policy::Phase::Run;
+            step
+        };
+        match step {
+            policy::Phase::Run => {}
+            policy::Phase::Stop => {
+                // Finish an access the last exit left half done, without entering the guest,
+                // then stand still and say so.
+                v.set_kvm_immediate_exit(1);
+                let _ = v.run();
+                v.set_kvm_immediate_exit(0);
+                let mut s = lock();
+                s.stopped = true;
                 ctl.cv.notify_all();
-                while s.pause && !bus.stop.load(Ordering::SeqCst) {
-                    s = ctl
-                        .cv
-                        .wait(s)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                }
+                let _ = ctl.cv.wait_timeout(s, Duration::from_millis(10));
                 continue;
             }
+            policy::Phase::Save => {
+                let mut s = lock();
+                s.saved = Some(vcpu::save(&v, &msrs));
+                // Back to standing still until the machine is let go.
+                s.counts = (0, 0, false);
+                ctl.cv.notify_all();
+                continue;
+            }
+        }
+        if bus.stop.load(Ordering::SeqCst) {
+            return;
         }
         match v.run() {
             Ok(VcpuExit::IoOut(port, data)) => bus.pio_out(port, data),
@@ -251,7 +300,11 @@ fn run_vcpu(
                 bus.halt(&format!("entry failed: reason {r:#x} cpu {c}"))
             }
             Ok(VcpuExit::InternalError) => bus.halt("KVM internal error"),
-            Ok(_) => {}
+            // With the kernel's own interrupt chip, no other stop reaches us in a sound run
+            // (hlt and the interrupt window stay in the kernel): any other halts, named.
+            Ok(other) => bus.halt(&format!(
+                "the processor stopped for a reason this backend does not handle: {other:?}"
+            )),
             Err(e) if e.errno() == libc::EINTR || e.errno() == libc::EAGAIN => {}
             Err(e) => bus.halt(&format!("KVM_RUN: {e}")),
         }
@@ -268,6 +321,8 @@ pub struct KvmMachine {
     vcpus: Vec<VcpuThread>,
     cpuids: Vec<CpuId>,
     device: Option<JoinHandle<()>>,
+    /// The thread that does the screen device's work when it is done later ([`Bus::gpu_later`]).
+    gpu_queue: Option<JoinHandle<()>>,
     store: Arc<PackStore>,
     disk: Arc<Mutex<KappaDisk>>,
     workspace: Workspace,
@@ -346,7 +401,7 @@ impl KvmMachine {
                 forwards.clone(),
             )))),
             Mutex::new(Transport::new(Box::new(Vsock::new(vsock.clone())))),
-            Mutex::new(Transport::new(Box::new(Gpu::new(display.clone())))),
+            Mutex::new(Transport::new(Self::screen_device(&cfg, &display))),
             Mutex::new(Transport::new(Box::new(InputDevice::new(
                 Kind::Keyboard,
                 keys.clone(),
@@ -367,6 +422,9 @@ impl KvmMachine {
                 listeners.call(b);
             }));
         }
+        let gpu_later = transports[Slot::Gpu as usize]
+            .lock()
+            .is_ok_and(|t| t.later());
         let bus = Arc::new(Bus {
             ram: p.ram,
             serial: Mutex::new(serial),
@@ -376,6 +434,10 @@ impl KvmMachine {
             kick: EventFd::new(libc::EFD_NONBLOCK).map_err(host("eventfd"))?,
             stop: AtomicBool::new(false),
             why: Mutex::new(None),
+            asked: AtomicU8::new(0),
+            running: std::sync::atomic::AtomicU32::new(0),
+            gpu_later,
+            gpu_due: (Mutex::new(false), Condvar::new()),
         });
         {
             let b = bus.clone();
@@ -394,7 +456,7 @@ impl KvmMachine {
         let msrs = vcpu::msr_list(&kvm, &fds[0]).map_err(MachineError::Host)?;
 
         let m = Self {
-            life: Lifecycle::default(),
+            life: Lifecycle::new(cfg.helper),
             cfg,
             kvm,
             vm,
@@ -402,6 +464,7 @@ impl KvmMachine {
             vcpus: Vec::new(),
             cpuids,
             device: None,
+            gpu_queue: None,
             store,
             disk,
             workspace: p.workspace,
@@ -435,11 +498,20 @@ impl KvmMachine {
                 ready.clone(),
             );
             let c = ctl.clone();
+            // Counted before it can run, and uncounted when it has returned (`hvRelease`).
+            self.bus.running.fetch_add(1, Ordering::SeqCst);
             let handle = std::thread::Builder::new()
                 .name(format!("hv-vcpu{i}"))
                 .stack_size(1 << 20)
-                .spawn(move || run_vcpu(v, bus, c, msrs, ready))
-                .map_err(host("spawn vcpu"))?;
+                .spawn(move || {
+                    let counted = bus.clone();
+                    run_vcpu(v, bus, c, msrs, ready);
+                    counted.running.fetch_sub(1, Ordering::SeqCst);
+                })
+                .map_err(|e| {
+                    self.bus.running.fetch_sub(1, Ordering::SeqCst);
+                    host("spawn vcpu")(e)
+                })?;
             self.vcpus.push(VcpuThread { handle, ctl });
         }
         let bus = self.bus.clone();
@@ -450,27 +522,53 @@ impl KvmMachine {
                 .spawn(move || device_loop(&bus))
                 .map_err(host("spawn device thread"))?,
         );
+        if self.bus.gpu_later {
+            let bus = self.bus.clone();
+            self.gpu_queue = Some(
+                std::thread::Builder::new()
+                    .name("hv-gpu-queue".into())
+                    .stack_size(1 << 20)
+                    .spawn(move || gpu_loop(&bus))
+                    .map_err(host("spawn screen device thread"))?,
+            );
+        }
         ready.wait();
         Ok(())
     }
 
-    fn wait_agent(&mut self, t0: Instant, limit: Duration) -> Result<(), MachineError> {
+    /// Wait until the start is over, as `hvStarted` says: our helper answered, or, without one, the processors run.
+    fn wait_started(&mut self, t0: Instant, limit: Duration) -> Result<(), MachineError> {
         while t0.elapsed() < limit {
             if self.bus.stop.load(Ordering::SeqCst) {
-                return Err(MachineError::Host(self.why()));
+                return Err(self
+                    .refused()
+                    .map_or_else(|| MachineError::Host(self.why()), MachineError::Stopped));
             }
-            if let Some(mut s) = self.vsock.connect(agent_proto::PORT) {
-                if agent_proto::call(&mut s, "", "", Duration::from_millis(500)).is_some() {
-                    self.agent = Some(s);
-                    self.ready_after = t0.elapsed();
-                    self.life.on(Event::Ready);
-                    return Ok(());
-                }
+            if self.cfg.helper {
+                self.agent = self.vsock.connect(agent_proto::PORT).and_then(|mut s| {
+                    agent_proto::call(&mut s, "", "", Duration::from_millis(500)).map(|_| s)
+                });
+            }
+            let event = crate::policy::started(self.cfg.helper, self.agent.is_some(), true);
+            if event != Event::Nothing {
+                self.ready_after = t0.elapsed();
+                self.life.on(event);
+                return Ok(());
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         self.life.on(Event::Failed);
         Err(MachineError::Agent(format!("no answer within {limit:?}")))
+    }
+
+    /// The refusal of the page that stopped this machine, as the pager recorded it.
+    fn refused(&self) -> Option<Refusal> {
+        let pager = self.pager.as_ref()?;
+        match pager.stats.refused.load(Ordering::Relaxed) {
+            13 => Some(Refusal::SleepStopped),
+            15 => Some(Refusal::SleepRead),
+            _ => None,
+        }
     }
 
     fn why(&self) -> String {
@@ -489,14 +587,26 @@ impl KvmMachine {
     /// [`MachineError`].
     pub fn boot(cfg: Config, base: &Base) -> Result<Self, MachineError> {
         let t0 = Instant::now();
+        let cfg = Config {
+            helper: base.helper(),
+            ..cfg
+        };
         mem::tune_allocator();
-        let store = Arc::new(PackStore::open(&cfg.store).map_err(store_err("open store"))?);
+        let store = PackStore::shared(&cfg.store).map_err(store_err("open store"))?;
+        // The store reads by its index, unverified: the kernel and the start files are compared
+        // with their names, as a wake compares its manifest, before any byte is placed.
         let get = |k: &KappaLabel71, what: &'static str| -> Result<Vec<u8>, MachineError> {
-            store
+            let bytes = store
                 .get(k)
                 .map_err(store_err(what))?
                 .map(|b| b.to_vec())
-                .ok_or_else(|| MachineError::Store(format!("{what} not in the store")))
+                .ok_or_else(|| MachineError::Store(format!("{what} not in the store")))?;
+            if hologram_space::kappa::address_bytes(&bytes) != *k {
+                return Err(MachineError::Store(format!(
+                    "the {what} is not what its name names"
+                )));
+            }
+            Ok(bytes)
         };
         let elf = get(&base.kernel, "kernel")?;
         let kernel = boot::Kernel::parse(&elf).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
@@ -507,7 +617,8 @@ impl KvmMachine {
             ram.write(paddr, &elf[off..off + n])
                 .map_err(|_| MachineError::Boot("kernel segment outside RAM".into()))?;
         }
-        let initrd_at = (mem - initrd.len() as u64) & !(PAGE - 1);
+        // Under the device window, where the kernel's early code reaches it.
+        let initrd_at = (mem.min(layout::LOW_RAM) - initrd.len() as u64) & !(PAGE - 1);
         if initrd_at < kernel.end {
             return Err(MachineError::Boot(
                 "the initrd does not fit above the kernel".into(),
@@ -515,7 +626,7 @@ impl KvmMachine {
         }
         ram.write(initrd_at, &initrd)
             .map_err(|_| MachineError::Boot("initrd".into()))?;
-        let writes = boot::start_info(mem, initrd_at, initrd.len() as u64, layout::CMDLINE)
+        let writes = boot::start_info(mem, initrd_at, initrd.len() as u64, base.line())
             .into_iter()
             .chain(boot::acpi_tables(cfg.vcpus))
             .chain(std::iter::once((
@@ -536,6 +647,8 @@ impl KvmMachine {
             &base.disk_path,
             &Vec::new(),
             None,
+            None,
+            hologram_hv_policy::hv_block_new::run(base.form()),
         )?;
         // Everything else this machine reads, it reads by offset: the index can go.
         store.forget_index();
@@ -560,7 +673,7 @@ impl KvmMachine {
         m.life.on(Event::Wake);
         m.start(fds, msrs)?;
         mem::trim();
-        m.wait_agent(t0, Duration::from_secs(60))?;
+        m.wait_started(t0, Duration::from_secs(60))?;
         Ok(m)
     }
 
@@ -573,48 +686,21 @@ impl KvmMachine {
     pub fn wake(cfg: Config, snapshot: &Snapshot, disk_path: &Path) -> Result<Self, MachineError> {
         let t0 = Instant::now();
         mem::tune_allocator();
-        let store = Arc::new(PackStore::open(&cfg.store).map_err(store_err("open store"))?);
+        let store = PackStore::shared(&cfg.store).map_err(store_err("open store"))?;
         // The locator the sleep wrote says where the manifest and every named piece are, and
         // which pages the guest needed first; without it the index answers by name.
         rss_trace("store open");
-        let located = store.read_locator(snapshot);
-        let bytes = match &located {
-            Some((m, _, _)) => m.clone(),
-            None => store
-                .get(snapshot)
-                .map_err(store_err("manifest"))?
-                .ok_or_else(|| MachineError::Store("manifest not in the store".into()))?
-                .to_vec(),
-        };
-        if hologram_space::kappa::address_bytes(&bytes) != *snapshot {
-            return Err(MachineError::Store(
-                "the manifest is not what its name names".into(),
-            ));
-        }
-        let man = Manifest::decode(&bytes).map_err(store_err("manifest"))?;
-        drop(bytes);
+        let (man, located) = read_record(&store, snapshot)?;
         if man.backend != BACKEND {
             return Err(MachineError::Boot(format!(
                 "a {} manifest",
                 String::from_utf8_lossy(&man.backend)
             )));
         }
-        let (offsets, hot) =
-            match located.filter(|(_, o, _)| o.len() == man.ram.len() + man.disk_blocks.len()) {
-                Some((_, o, h)) => (o, h),
-                None => (
-                    man.ram
-                        .iter()
-                        .chain(&man.disk_blocks)
-                        .map(|(_, d)| {
-                            store.locate(d).map(|l| l.0).ok_or_else(|| {
-                                MachineError::Store("a named piece is not in the store".into())
-                            })
-                        })
-                        .collect::<Result<_, _>>()?,
-                    Vec::new(),
-                ),
-            };
+        let (known, hot) = located.unzip();
+        crate::base::same_helper(&cfg, &man)?;
+        let offsets = places(&store, &man, known)?;
+        let hot = hot.unwrap_or_default();
         rss_trace("manifest decoded");
         let (ram_off, disk_off) = offsets.split_at(man.ram.len());
         let names: Vec<(u64, [u8; 32], u64)> = man
@@ -626,13 +712,51 @@ impl KvmMachine {
         let ram = Arc::new(GuestRam::new(man.mem_bytes).map_err(host("map ram"))?);
         let pager = Pager::register(&ram).map_err(host("userfaultfd"))?;
         let names = Arc::new(names);
+        // The pager stops the machine by name when a page cannot be had (`hvPage`, `hvFilled`);
+        // the bus it stops is made below, before any processor runs and so before any fault.
+        let bus_for_pager: Arc<std::sync::OnceLock<Arc<Bus>>> =
+            Arc::new(std::sync::OnceLock::new());
+        // A page that cannot be had before the bus is there (our own reads while the machine is
+        // put together): its reason is kept here, and the wake answers it by name.
+        let early: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let (halt_slot, halt_early) = (bus_for_pager.clone(), early.clone());
+        let (state_slot, state_early) = (bus_for_pager.clone(), early.clone());
         pager
-            .serve(ram.host_addr(), ram.len(), names.clone(), store.clone())
+            .serve(
+                ram.host_addr(),
+                ram.len(),
+                names.clone(),
+                store.clone(),
+                Arc::new(move |why: &str| match halt_slot.get() {
+                    Some(bus) => bus.halt(why),
+                    None => {
+                        if let Ok(mut e) = halt_early.lock() {
+                            e.get_or_insert_with(|| why.to_string());
+                        }
+                    }
+                }),
+                // Whether the machine is stopped, and how many of its processors still run: no
+                // processor runs before the bus is there.
+                Arc::new(move || match state_slot.get() {
+                    Some(bus) => (
+                        bus.why.lock().map_or(true, |w| w.is_some()),
+                        bus.running.load(Ordering::SeqCst),
+                    ),
+                    None => (state_early.lock().map_or(true, |e| e.is_some()), 0),
+                }),
+            )
             .map_err(host("pager"))?;
-        // Measured here without gain (the hot pages are scattered across the pack), so off unless asked.
-        if !hot.is_empty() && std::env::var("HV_PREFETCH").is_ok_and(|v| v == "1") {
+        // `HV_PREFETCH=1`: the pages the last wake touched first; measured here without gain (they
+        // are scattered across the pack). `HV_PREFETCH=all`: every named page, behind the guest, so
+        // that after a moment nothing waits on its first touch; the machine then holds all its memory.
+        let ahead = match std::env::var("HV_PREFETCH").as_deref() {
+            Ok("1") => hot,
+            Ok("all") => names.iter().map(|n| n.0).collect(),
+            _ => Vec::new(),
+        };
+        if !ahead.is_empty() {
             pager
-                .prefetch(ram.host_addr(), names.clone(), hot, store.clone())
+                .prefetch(ram.host_addr(), names.clone(), ahead, store.clone())
                 .map_err(host("prefetch"))?;
         }
         let disk = open_disk(
@@ -643,6 +767,8 @@ impl KvmMachine {
             disk_path,
             &man.disk_blocks,
             Some(disk_off),
+            Some(snapshot),
+            man.block,
         )?;
         store.forget_index();
         rss_trace("disk opened");
@@ -663,9 +789,22 @@ impl KvmMachine {
             man.vcpus,
         )?;
         rss_trace("assembled");
+        let _ = bus_for_pager.set(m.bus.clone());
+        if let Some(why) = early.lock().ok().and_then(|e| e.clone()) {
+            m.bus.halt(&why);
+        }
         m.names = names;
         m.restore_machine(&man.machine, &fds)?;
         m.restore_devices(&man.devices)?;
+        // A page that could not be had while the machine was put together: no processor has
+        // run, and the wake is refused by the name `hvReadCode` gave the read.
+        if let Some(why) = m.bus.why.lock().ok().and_then(|w| w.clone()) {
+            return Err(match m.refused() {
+                Some(Refusal::SleepStopped) => MachineError::Disk(Refusal::SleepPart),
+                Some(r) => MachineError::Disk(r),
+                None => MachineError::Store(why),
+            });
+        }
         rss_trace("restored");
         m.life.on(Event::Wake);
         m.start(fds, msrs)?;
@@ -674,7 +813,7 @@ impl KvmMachine {
         drop(man);
         mem::trim();
         rss_trace("started");
-        m.wait_agent(t0, Duration::from_secs(30))?;
+        m.wait_started(t0, Duration::from_secs(30))?;
         rss_trace("ready");
         // What the guest needed to get here: the next wake brings it in ahead of the guest.
         m.hot = m
@@ -732,45 +871,108 @@ impl KvmMachine {
         Ok(())
     }
 
-    fn pause(&self) -> Result<Vec<Vec<u8>>, MachineError> {
+    /// Pause in two rounds, as `hvPhase` asks: every processor stops and says so; the device
+    /// threads end, so nothing can write memory or raise an interrupt; only then does each
+    /// processor read its own state. A signal can no longer reach a processor already saved.
+    fn pause(&mut self) -> Result<Vec<Vec<u8>>, MachineError> {
+        fn poisoned<T>(_: T) -> MachineError {
+            MachineError::Host("poisoned".into())
+        }
         for t in &self.vcpus {
-            t.ctl
-                .state
-                .lock()
-                .map_err(|_| MachineError::Host("poisoned".into()))?
-                .pause = true;
+            t.ctl.state.lock().map_err(poisoned)?.pause = true;
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let n = self.vcpus.len();
+        let all = u32::try_from(n).unwrap_or(u32::MAX);
+        // Each processor is told the true count as it stands (`hvPhase` answers it Stop until
+        // every one has stopped and the devices have ended); the wait ends when the same rule
+        // would answer Save once the devices end.
+        let mut stopped = 0;
+        while policy::phase(true, stopped, all, true) != policy::Phase::Save {
+            if Instant::now() > deadline {
+                // Nothing was saved and the devices still run: the pause is lifted, and the guest
+                // runs on as it was. The sleep fails.
+                for t in &self.vcpus {
+                    if let Ok(mut s) = t.ctl.state.lock() {
+                        s.pause = false;
+                        s.counts = (0, 0, false);
+                    }
+                    t.ctl.cv.notify_all();
+                }
+                return Err(MachineError::Host(format!(
+                    "{} of {n} processors did not stop",
+                    all - stopped
+                )));
+            }
+            for t in &self.vcpus {
+                kick_thread(&t.handle);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            stopped = u32::try_from(
+                self.vcpus
+                    .iter()
+                    .filter(|t| t.ctl.state.lock().is_ok_and(|s| s.stopped))
+                    .count(),
+            )
+            .unwrap_or(u32::MAX);
+            for t in &self.vcpus {
+                if let Ok(mut s) = t.ctl.state.lock() {
+                    s.counts = (stopped, all, false);
+                }
+            }
+        }
+        // No device may write RAM or raise an interrupt past this point: the device threads end.
+        self.end_devices();
+        // The silent-wake test, the repaired order: the same gap, now after everything stopped.
+        #[cfg(feature = "wide-pause-gap")]
+        std::thread::sleep(Duration::from_millis(50));
+        for t in &self.vcpus {
+            t.ctl.state.lock().map_err(poisoned)?.counts = (all, all, true);
+            t.ctl.cv.notify_all();
         }
         let mut out = Vec::new();
         for t in &self.vcpus {
-            let deadline = Instant::now() + Duration::from_secs(5);
             loop {
-                kick_thread(&t.handle);
-                let s = t
-                    .ctl
-                    .state
-                    .lock()
-                    .map_err(|_| MachineError::Host("poisoned".into()))?;
+                let s = t.ctl.state.lock().map_err(poisoned)?;
                 let (mut s, _) = t
                     .ctl
                     .cv
                     .wait_timeout(s, Duration::from_millis(1))
-                    .map_err(|_| MachineError::Host("poisoned".into()))?;
+                    .map_err(poisoned)?;
                 if let Some(r) = s.saved.take() {
                     out.push(r.map_err(MachineError::Host)?);
                     break;
                 }
                 if Instant::now() > deadline {
-                    return Err(MachineError::Host("a vCPU did not pause".into()));
+                    return Err(MachineError::Host("a processor did not save".into()));
                 }
             }
         }
         Ok(out)
     }
 
+    /// End the device threads: the network and vsock thread, then the 3D queue.
+    fn end_devices(&mut self) {
+        self.bus.stop.store(true, Ordering::SeqCst);
+        let _ = self.bus.kick.write(1);
+        if let Some(d) = self.device.take() {
+            let _ = d.join();
+        }
+        self.bus.gpu_due.1.notify_all();
+        if let Some(d) = self.gpu_queue.take() {
+            let _ = d.join();
+        }
+    }
+
     fn halt_threads(&mut self) {
         self.bus.stop.store(true, Ordering::SeqCst);
         let _ = self.bus.kick.write(1);
         for t in self.vcpus.drain(..) {
+            // A processor standing still in a pause is let go, so it sees the stop and ends.
+            if let Ok(mut s) = t.ctl.state.lock() {
+                s.pause = false;
+                s.counts = (0, 0, false);
+            }
             t.ctl.cv.notify_all();
             while !t.handle.is_finished() {
                 kick_thread(&t.handle);
@@ -780,6 +982,10 @@ impl KvmMachine {
             let _ = t.handle.join();
         }
         if let Some(d) = self.device.take() {
+            let _ = d.join();
+        }
+        self.bus.gpu_due.1.notify_all();
+        if let Some(d) = self.gpu_queue.take() {
             let _ = d.join();
         }
         if let Some(p) = &self.pager {
@@ -866,65 +1072,58 @@ fn rss_trace(at: &str) {
     }
 }
 
-fn open_disk(
-    cfg: &Config,
-    store: &Arc<PackStore>,
-    base: KappaLabel71,
-    tree_k: KappaLabel71,
-    path: &Path,
-    named: &kappa::Names,
-    offsets: Option<&[u64]>,
-) -> Result<KappaDisk, MachineError> {
-    let tree_bytes = store
-        .get(&tree_k)
-        .map_err(store_err("disk tree"))?
-        .ok_or_else(|| MachineError::Store("disk tree not in the store".into()))?;
-    let tree = PieceTree::decode(&tree_bytes).map_err(store_err("disk tree"))?;
-    let file = File::open(path).map_err(host("open base disk"))?;
-    std::fs::create_dir_all(&cfg.scratch).map_err(host("scratch"))?;
-    let ov_path = cfg.scratch.join(format!(
-        "hv-overlay-{}-{}",
-        std::process::id(),
-        Instant::now().elapsed().as_nanos()
-    ));
-    let overlay = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .read(true)
-        .write(true)
-        .open(&ov_path)
-        .map_err(host("overlay"))?;
-    // The overlay is the machine's alone: unlinked now, it disappears with the process.
-    let _ = std::fs::remove_file(&ov_path);
-    KappaDisk::new(
-        file,
-        base,
-        tree,
-        tree_k,
-        overlay,
-        named,
-        offsets,
-        store.clone(),
-    )
-    .map_err(|e| MachineError::Store(format!("disk: {e:?}")))
-}
-
 #[allow(unsafe_code)]
 fn set_memory(vm: &VmFd, ram: &GuestRam, dirty_log: bool) -> Result<(), MachineError> {
-    let region = kvm_userspace_memory_region {
-        slot: 0,
-        flags: if dirty_log {
-            KVM_MEM_LOG_DIRTY_PAGES
-        } else {
-            0
-        },
-        guest_phys_addr: 0,
-        memory_size: ram.len(),
-        userspace_addr: ram.host_addr(),
-    };
-    // SAFETY: the mapping outlives the VM (both are owned by the machine, the mapping dropped
-    // after the VM fd), and it is never unmapped while the slot exists.
-    unsafe { vm.set_user_memory_region(region) }.map_err(host("memory slot"))
+    // One slot for each part of RAM (`layout::ram_parts`), numbered in their order.
+    for (slot, (gpa, place, len)) in layout::ram_parts(ram.len()).into_iter().enumerate() {
+        let region = kvm_userspace_memory_region {
+            slot: slot as u32,
+            flags: if dirty_log {
+                KVM_MEM_LOG_DIRTY_PAGES
+            } else {
+                0
+            },
+            guest_phys_addr: gpa,
+            memory_size: len,
+            userspace_addr: ram.host_addr() + place,
+        };
+        // SAFETY: the mapping outlives the VM (both are owned by the machine, the mapping
+        // dropped after the VM fd), and it is never unmapped while the slot exists.
+        unsafe { vm.set_user_memory_region(region) }.map_err(host("memory slot"))?;
+    }
+    Ok(())
+}
+
+/// The screen device's work, when the guest's processors do not wait for it: each time the
+/// guest rings, both of its queues are served here and the guest is interrupted when answers
+/// are ready. The guest goes on preparing its next commands meanwhile.
+fn gpu_loop(bus: &Bus) {
+    seccomp::confine(seccomp::Role::Device);
+    let i = Slot::Gpu as usize;
+    while !bus.stop.load(Ordering::SeqCst) {
+        let due = {
+            let Ok(due) = bus.gpu_due.0.lock() else {
+                return;
+            };
+            let Ok((mut due, _)) =
+                bus.gpu_due
+                    .1
+                    .wait_timeout_while(due, Duration::from_millis(50), |d| !*d)
+            else {
+                return;
+            };
+            std::mem::take(&mut *due)
+        };
+        if !due {
+            continue;
+        }
+        let raised = bus.transports[i]
+            .lock()
+            .is_ok_and(|mut t| t.notify(0, &*bus.ram) | t.notify(1, &*bus.ram));
+        if raised {
+            bus.raise(i);
+        }
+    }
 }
 
 fn device_loop(bus: &Bus) {
@@ -1026,6 +1225,12 @@ impl KvmMachine {
         self.display.look(&*self.bus.ram, whole)
     }
 
+    /// [`KvmMachine::look`] as tiles in a buffer the caller keeps (see [`Display::look_tiles`]).
+    #[must_use]
+    pub fn look_tiles(&self, whole: bool, out: &mut Vec<u8>) -> Frame {
+        self.display.look_tiles(&*self.bus.ram, whole, out)
+    }
+
     /// Offer the guest a screen of another size, and tell it now.
     pub fn resize(&self, width: u32, height: u32) {
         self.display.resize(width, height);
@@ -1057,12 +1262,48 @@ impl KvmMachine {
     ///
     /// [`MachineError`].
     pub fn sleep_now(&mut self) -> Result<(Snapshot, Stats), MachineError> {
+        // A sleep refused after the devices ended took the list of changed pages with it: a second
+        // one would keep old names for them, so it is refused too.
+        if crate::machine::Engine::ended(self) {
+            return Err(MachineError::Host(
+                "the machine's devices have ended; it can't sleep again".into(),
+            ));
+        }
         self.life.on(Event::Sleep);
         let r = self.sleep_inner();
         if r.is_err() {
             self.life.on(Event::Failed);
         }
         r
+    }
+
+    /// The screen device: the 3D one where `hvGpu` says the guest draws with the GPU (the
+    /// caller's two facts, and the renderer having started), the software one otherwise.
+    #[cfg(feature = "gpu3d")]
+    fn screen_device(cfg: &Config, display: &Display) -> Box<dyn Device> {
+        use crate::policy::{self, Window};
+        use crate::virtio::gpu::gpu3d::{Gpu3d, CAPSET_VIRGL2};
+        // `Config::gpu` is the caller's word for both of its facts.
+        let window = Window::Own;
+        // The renderer is started only where the caller's facts could let it be used.
+        let device = (cfg.gpu && policy::gpu(window, cfg.gpu, true))
+            .then(|| Gpu3d::start(display.clone(), &[CAPSET_VIRGL2]));
+        let started = matches!(device, Some(Ok(_)));
+        match device {
+            Some(Ok(d)) if policy::gpu(window, cfg.gpu, started) => Box::new(d),
+            other => {
+                if let Some(Err(e)) = other {
+                    eprintln!("hv: {e}; the guest draws in software");
+                }
+                Box::new(Gpu::new(display.clone()))
+            }
+        }
+    }
+
+    /// The screen device: the software one.
+    #[cfg(not(feature = "gpu3d"))]
+    fn screen_device(_cfg: &Config, display: &Display) -> Box<dyn Device> {
+        Box::new(Gpu::new(display.clone()))
     }
 
     /// Replace the workspace with one saved in the emulator's encoding (written while asleep).
@@ -1083,16 +1324,17 @@ impl KvmMachine {
 
 impl KvmMachine {
     fn sleep_inner(&mut self) -> Result<(Snapshot, Stats), MachineError> {
+        if self.display.gpu() {
+            // The renderer's state is not saved yet; a sleep would wake to a broken screen.
+            return Err(MachineError::Host(
+                "a machine that draws with the GPU does not sleep yet".into(),
+            ));
+        }
         let written_before = self.store.bytes_written();
         let mut stats = self.read_stats();
         self.agent = None;
+        // The device threads end inside the pause, before any processor's state is read.
         let vcpu_states = self.pause()?;
-        // No device may write RAM past this point: the device thread ends.
-        self.bus.stop.store(true, Ordering::SeqCst);
-        let _ = self.bus.kick.write(1);
-        if let Some(d) = self.device.take() {
-            let _ = d.join();
-        }
         self.vsock.drop_all();
 
         let mut machine = Vec::new();
@@ -1129,10 +1371,17 @@ impl KvmMachine {
         let ram = self.bus.ram.clone();
         let host_dirty = ram.take_host_dirty();
         let dirty = if self.dirty_log {
-            let mut d = self
-                .vm
-                .get_dirty_log(0, ram.len() as usize)
-                .map_err(host("dirty log"))?;
+            // Each slot's log, laid end to end: a part of RAM begins on a whole word of the
+            // bitmap (`LOW_RAM` is a multiple of 64 pages), so page numbers stay places in RAM.
+            let mut d = Vec::with_capacity((ram.len() / PAGE).div_ceil(64) as usize);
+            for (slot, (_, place, len)) in layout::ram_parts(ram.len()).into_iter().enumerate() {
+                d.resize((place / PAGE / 64) as usize, 0);
+                d.extend(
+                    self.vm
+                        .get_dirty_log(slot as u32, len as usize)
+                        .map_err(host("dirty log"))?,
+                );
+            }
             for (w, h) in d.iter_mut().zip(host_dirty) {
                 *w |= h;
             }
@@ -1150,76 +1399,27 @@ impl KvmMachine {
                     .map(move |b| i as u64 * 64 + b)
             })
             .collect();
-        let threads = std::thread::available_parallelism()
-            .map_or(4, |n| n.get())
-            .min(8);
-        let chunk = pages.len().div_ceil(threads).max(1);
         let store = self.store.clone();
-        let old = self.names.clone();
-        let results: Vec<Vec<Looked>> = std::thread::scope(|sc| {
-            let hs: Vec<_> = pages
-                .chunks(chunk)
-                .map(|part| {
-                    let (ram, store, old) = (ram.clone(), store.clone(), old.clone());
-                    sc.spawn(move || {
-                        let mut buf = Box::new([0u8; PAGE as usize]);
-                        part.iter()
-                            .map(|&i| {
-                                if ram.read_page(i, &mut buf).is_err() || kappa::is_zero(&buf[..]) {
-                                    return (i, None);
-                                }
-                                let d = kappa::digest(&buf[..]);
-                                // Unchanged since it was named: nothing to store.
-                                if let Ok(k) = old.binary_search_by_key(&i, |n| n.0) {
-                                    if old[k].1 == d {
-                                        return (i, Some((d, old[k].2)));
-                                    }
-                                }
-                                match store.put_hashed(&d, &buf[..]) {
-                                    Ok((off, _)) => (i, Some((d, off))),
-                                    // Not stored: the page cannot be named, so the sleep fails below.
-                                    Err(_) => (i, Some((d, u64::MAX))),
-                                }
-                            })
-                            .collect()
-                    })
-                })
-                .collect();
-            hs.into_iter()
-                .map(|h| h.join().unwrap_or_default())
-                .collect()
-        });
-        // Merge: the old names of pages not looked at, and the new name (or none) of each page
-        // that was. Both lists ascend.
-        let new: Vec<Looked> = results.into_iter().flatten().collect();
-        let mut merged = Vec::with_capacity(old.len() + new.len() / 2);
-        let (mut i, mut j) = (0, 0);
-        while i < old.len() || j < new.len() {
-            if j < new.len() && (i >= old.len() || new[j].0 <= old[i].0) {
-                if i < old.len() && old[i].0 == new[j].0 {
-                    i += 1;
-                }
-                if let Some((d, o)) = new[j].1 {
-                    merged.push((new[j].0, d, o));
-                }
-                j += 1;
-            } else {
-                merged.push(old[i]);
-                i += 1;
-            }
-        }
-        self.names = Arc::new(merged);
+        crate::machine::name_pages(
+            &mut self.names,
+            &pages,
+            |i, page| ram.read_page(i, page).is_ok(),
+            |d, page| store.put_hashed(d, page).ok().map(|(off, _)| off),
+        )?;
         stats.pages_hashed = pages.len() as u64;
-        if self.names.iter().any(|n| n.2 == u64::MAX) {
-            return Err(MachineError::Store("a page could not be stored".into()));
-        }
 
-        let (blocks, block_offsets, hashed) = self
-            .disk
-            .lock()
-            .map_err(|_| MachineError::Host("disk".into()))?
-            .sleep_names()
-            .map_err(store_err("disk"))?;
+        // The disk is saved first (a save that fails fails the sleep), so the sleep names the
+        // saved blocks, and records the mark it was made over.
+        let (blocks, block_offsets, hashed, mark) = {
+            let mut d = self
+                .disk
+                .lock()
+                .map_err(|_| MachineError::Host("disk".into()))?;
+            d.flush().map_err(MachineError::from)?;
+            let mark = d.mark_kappa().map_err(MachineError::from)?;
+            let (b, o, h) = d.sleep_names().map_err(store_err("disk"))?;
+            (b, o, h, mark)
+        };
         stats.blocks_hashed = hashed;
 
         let mut devices = self
@@ -1236,14 +1436,16 @@ impl KvmMachine {
             );
         }
 
-        let (base, tree, disk_bytes) = {
+        let (base, tree, disk_bytes, block) = {
             let d = self
                 .disk
                 .lock()
                 .map_err(|_| MachineError::Host("disk".into()))?;
-            (d.base_kappa, d.tree_kappa, d.len())
+            (d.base_kappa, d.tree_kappa, d.len(), u64::from(d.block()))
         };
         let man = Manifest {
+            helper: self.cfg.helper,
+            block,
             mem_bytes: ram.len(),
             vcpus: self.cfg.vcpus,
             backend: BACKEND.to_vec(),
@@ -1269,6 +1471,9 @@ impl KvmMachine {
         self.store
             .write_locator(&k, &offsets, &self.hot)
             .map_err(host("locator"))?;
+        if let Some(m) = &mark {
+            self.store.mark_locator(&k, m).map_err(host("locator"))?;
+        }
         self.store.flush().map_err(store_err("flush"))?;
         self.store.forget_index();
         stats.pages_named = man.ram.len() as u64;
@@ -1287,106 +1492,66 @@ impl Drop for KvmMachine {
     }
 }
 
-/// Import the pinned files into `store` and return the base record's κ and the base: the
-/// kernel's ELF (unpacked from `vmlinuz`), an initrd built from `agent` and the modules under
-/// `modules` (the disk's own `/usr/lib/modules/<release>/kernel`), and the disk's piece table.
-///
-/// # Errors
-///
-/// [`MachineError`].
-pub fn import(
-    store_dir: &Path,
-    vmlinuz: &Path,
-    agent: &Path,
-    modules: &Path,
-    disk: &Path,
-) -> Result<(KappaLabel71, Base), MachineError> {
-    let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
-    let bz = std::fs::read(vmlinuz).map_err(host("read vmlinuz"))?;
-    let elf = boot::vmlinux_from_bzimage(&bz).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
-    boot::Kernel::parse(&elf).map_err(|e| MachineError::Boot(format!("{e:?}")))?;
-    let kernel = store.put("blake3", &elf).map_err(store_err("kernel"))?;
-    let agent = std::fs::read(agent).map_err(host("read agent"))?;
-    let mut mods = Vec::new();
-    for m in boot::MODULES {
-        let b = std::fs::read(modules.join(m)).map_err(host("read module"))?;
-        let name = m.rsplit('/').next().unwrap_or(m).to_string();
-        mods.push((name, b));
+impl crate::machine::Engine for KvmMachine {
+    fn boot(cfg: Config, base: &Base) -> Result<Self, MachineError> {
+        KvmMachine::boot(cfg, base)
     }
-    let initrd = store
-        .put("blake3", &boot::initrd(&agent, &mods))
-        .map_err(store_err("initrd"))?;
-    let mut f = File::open(disk).map_err(host("open disk"))?;
-    let mut b = hologram_space::PieceTreeBuilder::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = std::io::Read::read(&mut f, &mut buf).map_err(host("read disk"))?;
-        if n == 0 {
-            break;
-        }
-        b.update(&buf[..n]);
+    fn wake(cfg: Config, snapshot: &Snapshot, disk_path: &Path) -> Result<Self, MachineError> {
+        KvmMachine::wake(cfg, snapshot, disk_path)
     }
-    let tree = b.finish();
-    let disk_k = tree.kappa();
-    let disk_tree = store
-        .put("blake3", &tree.encode())
-        .map_err(store_err("tree"))?;
-    let base = Base {
-        kernel,
-        initrd,
-        disk: disk_k,
-        disk_tree,
-        disk_path: disk.to_path_buf(),
-    };
-    let bk = store
-        .put("blake3", &base.encode())
-        .map_err(store_err("base"))?;
-    store.flush().map_err(store_err("flush"))?;
-    Ok((bk, base))
-}
+    fn run_cmd(&mut self, cmd: &str, cwd: &str, timeout: Duration) -> Result<Output, MachineError> {
+        KvmMachine::run_cmd(self, cmd, cwd, timeout)
+    }
+    fn commands(&self) -> Option<crate::agent_proto::Commands> {
+        Some(crate::agent_proto::Commands::new(self.vsock.clone()))
+    }
+    fn type_bytes(&self, bytes: &[u8]) {
+        KvmMachine::type_bytes(self, bytes);
+    }
+    fn console_tail(&self) -> Vec<u8> {
+        KvmMachine::console_tail(self)
+    }
+    fn workspace(&self) -> Workspace {
+        KvmMachine::workspace(self)
+    }
+    fn adopt_workspace(&self, saved: &[u8]) {
+        KvmMachine::adopt_workspace(self, saved);
+    }
+    fn sleep_now(&mut self) -> Result<(Snapshot, Stats), MachineError> {
+        KvmMachine::sleep_now(self)
+    }
+    fn halted(&self) -> Option<String> {
+        // Stopped by itself: every such stop names its reason (`Bus::halt`); a sleep's own end of
+        // the devices names none.
+        self.bus.why.lock().ok().and_then(|w| w.clone())
+    }
+    fn refused(&self) -> Option<Refusal> {
+        KvmMachine::refused(self)
+    }
 
-/// The workspace a sleeping machine holds, in the emulator's encoding, read from its manifest.
-///
-/// # Errors
-///
-/// [`MachineError::Store`].
-pub fn workspace_of(store_dir: &Path, snapshot: &Snapshot) -> Result<Vec<u8>, MachineError> {
-    let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
-    let bytes = match store.read_locator(snapshot) {
-        Some((m, _, _)) => m,
-        None => store
-            .get(snapshot)
-            .map_err(store_err("manifest"))?
-            .ok_or_else(|| MachineError::Store("manifest not in the store".into()))?
-            .to_vec(),
-    };
-    if hologram_space::kappa::address_bytes(&bytes) != *snapshot {
-        return Err(MachineError::Store(
-            "the manifest is not what its name names".into(),
-        ));
+    fn ended(&self) -> bool {
+        self.bus.stop.load(Ordering::SeqCst) && self.halted().is_none()
     }
-    let man = Manifest::decode(&bytes).map_err(store_err("manifest"))?;
-    let bad = || MachineError::Store("device state".into());
-    let mut r = Reader::new(&man.devices);
-    Serial::new().restore(&mut r).ok_or_else(bad)?;
-    Transport::device_state(&mut r).ok_or_else(bad)?; // virtio-blk
-    let p9 = Transport::device_state(&mut r).ok_or_else(bad)?;
-    let mut r = Reader::new(p9);
-    let n = r.u32().map_err(|_| bad())? as usize;
-    r.take(12 * n).map_err(|_| bad())?;
-    Ok(r.take(p9.len() - 4 - 12 * n).map_err(|_| bad())?.to_vec())
-}
 
-/// The base record named `k`.
-///
-/// # Errors
-///
-/// [`MachineError::Store`].
-pub fn load_base(store_dir: &Path, k: &KappaLabel71) -> Result<Base, MachineError> {
-    let store = PackStore::open(store_dir).map_err(store_err("open store"))?;
-    let b = store
-        .get(k)
-        .map_err(store_err("base"))?
-        .ok_or_else(|| MachineError::Store("base not in the store".into()))?;
-    Base::decode(&b).ok_or_else(|| MachineError::Store("not a base record".into()))
+    fn power_off(&mut self) {
+        KvmMachine::power_off(self);
+    }
+    fn display(&self) -> Display {
+        KvmMachine::display(self)
+    }
+    fn look(&self, whole: bool) -> Frame {
+        KvmMachine::look(self, whole)
+    }
+    fn look_tiles(&self, whole: bool, out: &mut Vec<u8>) -> Frame {
+        KvmMachine::look_tiles(self, whole, out)
+    }
+    fn resize(&self, width: u32, height: u32) {
+        KvmMachine::resize(self, width, height);
+    }
+    fn send_input(&self, input: Input) -> bool {
+        KvmMachine::send_input(self, input)
+    }
+    fn forwards(&self) -> Forwards {
+        KvmMachine::forwards(self)
+    }
 }
