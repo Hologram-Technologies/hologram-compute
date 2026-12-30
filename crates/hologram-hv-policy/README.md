@@ -1,6 +1,6 @@
 # hologram-hv-policy
 
-The decisions of Hologram's native machine (`hologram-hv`), as LexLean projected them. The model is `Policy`, `Fits`, `Mark`, `Start`, `Sync`, `Without`, `Wake`, `Closing` and `Keeping` (`.lex.tex`) in `crates/hologram-hv/model/src` in hologram-compute, and the theorems of each are in the file of the same name with `Proofs` after it; Lean's kernel checks them. `lexlean production build` 0.4.6 projected thirty-six roots into certified Rust packages.
+The decisions of Hologram's native machine (`hologram-hv`), as LexLean projected them. The model is `Policy`, `Fits`, `Mark`, `Start`, `Sync`, `Without`, `Wake`, `Closing` and `Keeping` (`.lex.tex`) in `crates/hologram-hv/model/src` in hologram-compute, and the theorems of each are in the file of the same name with `Proofs` after it; Lean's kernel checks them. `lexlean production build` 0.4.6 projected thirty-seven roots into certified Rust packages.
 
 Each package's `src/lib.rs` is carried here unedited, as one module per root (`src/gen/<root>.rs`), next to its provenance record (`provenance/<root>.json`). A test holds every module to the BLAKE3 digest its provenance records, so a changed byte fails the build's tests.
 
@@ -18,6 +18,7 @@ Each package's `src/lib.rs` is carried here unedited, as one module per root (`s
 | `hv_forward` | whether a guest port may be forwarded to a host port | rust-core |
 | `hv_gpu` | whether a guest draws with the computer's GPU or in software | rust-core |
 | `hv_gpu_admit` | whether the 3D screen device passes a guest's command on, or which refusal it answers | rust-core |
+| `hv_gpu_why` | whether the guest draws with the card, or in software with the named reason | rust-core |
 | `hv_page` | whether a page asked for at a wake is filled from its piece, left as zeros, or stops the machine | rust-core |
 | `hv_filled` | whether a fill call's answer counts as the page filled | rust-core |
 | `hv_again` | whether a fill call is made again | rust-core |
