@@ -1,6 +1,6 @@
 # hologram-hv-policy
 
-The decisions of Hologram's native machine (`hologram-hv`), as LexLean projected them. The model is `Closing`, `Device`, `Fits`, `Keeping`, `Keys`, `Mark`, `MayWake`, `Off`, `Policy`, `Start`, `Stream`, `Sync`, `Time`, `Wake` and `Without` (`.lex.tex`) in `crates/hologram-hv/model/src` in hologram-compute, and the theorems of each are in the file of the same name with `Proofs` after it; Lean's kernel checks them. `lexlean production build` 0.4.6 projected sixty-three roots into certified Rust packages.
+The decisions of Hologram's native machine (`hologram-hv`), as LexLean projected them. The model is `Closing`, `Device`, `Fits`, `Keeping`, `Keys`, `Mark`, `MayWake`, `Off`, `Points`, `Policy`, `Start`, `Stream`, `Sync`, `Time`, `Wake` and `Without` (`.lex.tex`) in `crates/hologram-hv/model/src` in hologram-compute, and the theorems of each are in the file of the same name with `Proofs` after it; Lean's kernel checks them. `lexlean production build` 0.4.6 projected sixty-four roots into certified Rust packages.
 
 Each package's `src/lib.rs` is carried here unedited, as one module per root (`src/gen/<root>.rs`), next to its provenance record (`provenance/<root>.json`). A test holds every module to the BLAKE3 digest its provenance records, so a changed byte fails the build's tests.
 
@@ -14,6 +14,7 @@ Each package's `src/lib.rs` is carried here unedited, as one module per root (`s
 | `hv_egress4`, `hv_egress6` | whether traffic may leave for an address and port | rust-core |
 | `hv_listed` | whether a host name is on the allow list | rust-std |
 | `hv_screen` | whether a screen size is one the machine offers | rust-core |
+| `hv_settled` | the answer that counts at a point: the one given when it is in that point's row, else the row's safe answer | rust-core |
 | `hv_input` | whether a key, pointer or wheel event is one the machine delivers | rust-core |
 | `hv_keys` | whether the next report of a key or the pointer goes now or waits for the reader | rust-core |
 | `hv_time_ask` | whether a packet is a time question that is answered | rust-core |
@@ -62,6 +63,63 @@ Each package's `src/lib.rs` is carried here unedited, as one module per root (`s
 | `hv_stream_window` | how much the guest may send now | rust-core |
 
 Each module's entry point is `run`.
+
+## The rules that answer from a fixed set
+
+`Points.lex.tex` lists every rule here that answers from a fixed set: its number, the answers it may give, and the safe one. The numbers are kept: a new rule gets the next one.
+
+Points 1 to 16 answer yes (1) or no (0), and no is the safe answer: 1 `hv_grant`, 2 `hv_listed`, 3 `hv_screen`, 4 `hv_input`, 5 `hv_filled`, 6 `hv_append`, 7 `hv_again`, 8 `hv_release`, 9 `hv_block_wake`, 10 `hv_byte`, 11 `hv_line`, 12 `hv_sleep_helper`, 13 `hv_stream_takes`, 14 `hv_stream_say_again`, 15 `hv_time_ask`, 16 `hv_card_out`.
+
+| Point | Rule | Answers | Safe |
+|---|---|---|---|
+| 17 | `hv_engine` | 0, 1 | 1 |
+| 18 | `hv_call` | 0, 1, 2, 3, 4, 5 | 2 |
+| 19 | `hv_off` | 0, 1, 2, 3, 4, 5, 6 | 2 |
+| 20 | `hv_next` | 0, 1, 2, 3, 4, 5 | 0 |
+| 21 | `hv_egress4` | 0, 1, 2, 3 | 3 |
+| 22 | `hv_egress6` | 0, 1, 2, 3 | 3 |
+| 23 | `hv_forward` | 0, 1, 2 | 2 |
+| 24 | `hv_gpu` | 0, 1 | 0 |
+| 25 | `hv_gpu_admit` | 0, 1, 2, 3 | 3 |
+| 26 | `hv_page` | 0, 1, 2 | 2 |
+| 27 | `hv_phase` | 0, 1, 2 | 1 |
+| 28 | `hv_record` | 0, 1, 2, 3 | 3 |
+| 29 | `hv_closing` | 0, 1 | 0 |
+| 30 | `hv_device_says` | 0, 1, 2, 3, 4 | 2 |
+| 31 | `hv_device_screen` | 0, 1 | 0 |
+| 32 | `hv_wake_says` | 0, 1, 2, 3, 5 | 5 |
+| 33 | `hv_disk_fits` | 0, 3, 4, 5 | 5 |
+| 34 | `hv_name` | 0, 1, 2 | 2 |
+| 35 | `hv_sleep_kept` | 0, 1 | 1 |
+| 36 | `hv_mark` | 0, 1, 2, 3 | 0 |
+| 37 | `hv_mark_form` | 1, 2 | 2 |
+| 38 | `hv_block` | 0, 512, 4096 | 0 |
+| 39 | `hv_block_new` | 0, 512, 4096 | 0 |
+| 40 | `hv_may_wake` | 1, 2 | 2 |
+| 41 | `hv_form` | 1, 2 | 2 |
+| 42 | `hv_start` | 0, 1 | 0 |
+| 43 | `hv_started` | 1, 6, 7 | 7 |
+| 44 | `hv_sleep_form` | 1, 2, 3 | 2 |
+| 45 | `hv_way_in` | 0, 1 | 0 |
+| 46 | `hv_stream_next` | 0, 1, 2, 3, 4 | 4 |
+| 47 | `hv_sync` | 0, 1, 2, 3 | 3 |
+| 48 | `hv_wake` | 0, 20, 21, 22 | 22 |
+| 49 | `hv_wake_do` | 0, 1, 2 | 2 |
+| 50 | `hv_wake_fresh` | 0, 1, 2 | 2 |
+| 51 | `hv_same_processor` | 0, 23 | 23 |
+| 52 | `hv_read_code` | 0, 8, 12, 13, 15, 100 | 0 |
+| 53 | `hv_start_without` | 0, 1, 2 | 2 |
+| 54 | `hv_image` | 0, 1, 2 | 2 |
+| 55 | `hv_say` | 0 to 24 | 0 |
+| 56 | `hv_say_step` | 0, 1, 2, 3, 4 | 0 |
+
+Seven rules answer an amount, not one of a set, and are not points: `hv_device_memory`, `hv_device_processors`, `hv_keys`, `hv_stream_window`, `hv_sync_time`, `hv_time_says` and `hv_wake_missing`.
+
+Proved for every input: each of the rules 17 to 56 answers inside its row (`hv_off` passes an answer on, so for it this holds when it is given one of the answers 0 to 6); an answer outside a row becomes that row's safe answer; a point that is not listed gets 255. Proved by computing all 56 rows: a safe answer is in its own row, and 255 is in none.
+
+Not proved: that the safe answer is the right one to choose. That is a judgement, written down here. `hologram-hv` does not ask `hv_settled` while it runs; a test holds the state, call and egress answers its `policy.rs` turns into names to this list.
+
+The list's name is the BLAKE3 digest of `src/gen/hv_settled.rs`, kept in `provenance/hv_settled.json`. A changed row changes the name.
 
 ## The mark of a disk
 

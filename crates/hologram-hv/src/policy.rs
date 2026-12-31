@@ -744,6 +744,26 @@ mod tests {
         }
     }
 
+    /// A number no rule gives is named as the safe answer of its point in the model's list, `Points.lex.tex`.
+    #[test]
+    fn a_number_outside_its_row_is_named_as_the_safe_answer() {
+        use hologram_hv_policy::hv_settled::run as settled;
+        for n in 0..1000 {
+            for call in [18, 19] {
+                // `hvOff` alone answers "switched off" (6); both rules are named by the same code.
+                if call == 19 || n != 6 {
+                    let want = Answer::from_word(settled(call, n));
+                    assert_eq!(Answer::from_word(n), want, "point {call}, {n}");
+                }
+            }
+            assert_eq!(State::from_word(n), State::from_word(settled(20, n)), "{n}");
+            for egress in [21, 22] {
+                let want = egress_answer(settled(egress, n));
+                assert_eq!(egress_answer(n), want, "point {egress}, {n}");
+            }
+        }
+    }
+
     #[test]
     fn pages_fills_phases_records_and_a_halted_guest() {
         for named in [false, true] {

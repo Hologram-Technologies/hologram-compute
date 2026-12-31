@@ -1,0 +1,35 @@
+\begin{lexlean}{Points}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\title{Natural number addition}
+\begin{semanticmodule}
+definition{name: noAnswer, parameters: [], result: Nat, body: 255, executable: true}
+
+definition{name: lastPoint, parameters: [], result: Nat, body: 56, executable: true}
+
+definition{
+  name: inRow,
+  parameters: [point : Nat, answer : Nat],
+  result: Bool,
+  body: (if ((0 <? point) && (point <? 17)) then (answer <? 2) else (if ((point =? 17) || ((point =? 24) || ((point =? 29) || ((point =? 31) || ((point =? 35) || ((point =? 42) || (point =? 45))))))) then (answer <? 2) else (if ((point =? 18) || (point =? 20)) then (answer <? 6) else (if (point =? 19) then (answer <? 7) else (if ((point =? 21) || ((point =? 22) || ((point =? 25) || ((point =? 28) || ((point =? 36) || (point =? 47)))))) then (answer <? 4) else (if ((point =? 23) || ((point =? 26) || ((point =? 27) || ((point =? 34) || ((point =? 49) || ((point =? 50) || ((point =? 53) || (point =? 54)))))))) then (answer <? 3) else (if ((point =? 30) || ((point =? 46) || (point =? 56))) then (answer <? 5) else (if (point =? 32) then ((answer <? 4) || (answer =? 5)) else (if (point =? 33) then (((2 <? answer) && (answer <? 6)) || (answer =? 0)) else (if ((point =? 37) || ((point =? 40) || (point =? 41))) then ((0 <? answer) && (answer <? 3)) else (if ((point =? 38) || (point =? 39)) then ((answer =? 0) || ((answer =? 512) || (answer =? 4096))) else (if (point =? 43) then (((5 <? answer) && (answer <? 8)) || (answer =? 1)) else (if (point =? 44) then ((0 <? answer) && (answer <? 4)) else (if (point =? 48) then (((19 <? answer) && (answer <? 23)) || (answer =? 0)) else (if (point =? 51) then ((answer =? 23) || (answer =? 0)) else (if (point =? 52) then (((11 <? answer) && (answer <? 14)) || ((answer =? 0) || ((answer =? 8) || ((answer =? 15) || (answer =? 100))))) else (if (point =? 55) then (answer <? 25) else false))))))))))))))))),
+  executable: true
+}
+
+definition{
+  name: safeAnswer,
+  parameters: [point : Nat],
+  result: Nat,
+  body: (if ((0 <? point) && (point <? 17)) then 0 else (if ((point =? 17) || ((point =? 27) || (point =? 35))) then 1 else (if ((point =? 18) || ((point =? 19) || ((point =? 23) || ((point =? 26) || ((point =? 30) || ((point =? 34) || ((point =? 37) || ((point =? 40) || ((point =? 41) || ((point =? 44) || ((point =? 49) || ((point =? 50) || ((point =? 53) || (point =? 54)))))))))))))) then 2 else (if ((point =? 20) || ((point =? 24) || ((point =? 29) || ((point =? 31) || ((point =? 36) || ((point =? 38) || ((point =? 39) || ((point =? 42) || ((point =? 45) || ((point =? 52) || ((point =? 55) || (point =? 56)))))))))))) then 0 else (if ((point =? 21) || ((point =? 22) || ((point =? 25) || ((point =? 28) || (point =? 47))))) then 3 else (if ((point =? 32) || (point =? 33)) then 5 else (if (point =? 43) then 7 else (if (point =? 46) then 4 else (if (point =? 48) then 22 else (if (point =? 51) then 23 else (noAnswer))))))))))),
+  executable: true
+}
+
+definition{
+  name: hvSettled,
+  parameters: [point : Nat, answer : Nat],
+  result: Nat,
+  body: (if (inRow point answer) then answer else (safeAnswer point)),
+  executable: true,
+  production: {effects: [], targets: [rust-core]}
+}
+\end{semanticmodule}
+\end{lexlean}

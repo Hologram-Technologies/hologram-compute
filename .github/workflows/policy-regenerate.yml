@@ -71,5 +71,6 @@ jobs:
           path: |
             crates/hologram-hv/model/.lexlean/production/*/result.json
             crates/hologram-hv/model/.lexlean/production/*/evidence/
+            crates/hologram-hv/model/.lexlean/production/*/packages/
           include-hidden-files: true
           if-no-files-found: ignore
