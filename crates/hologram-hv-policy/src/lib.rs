@@ -227,6 +227,11 @@ pub mod hv_screen;
 
 #[rustfmt::skip]
 #[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
+#[path = "gen/hv_settled.rs"]
+pub mod hv_settled;
+
+#[rustfmt::skip]
+#[allow(warnings, unused_attributes, clippy::all, clippy::pedantic, missing_docs)]
 #[path = "gen/hv_sleep_form.rs"]
 pub mod hv_sleep_form;
 
@@ -375,6 +380,7 @@ mod tests {
             "hv_say",
             "hv_say_step",
             "hv_screen",
+            "hv_settled",
             "hv_sleep_form",
             "hv_sleep_helper",
             "hv_sleep_kept",
