@@ -1,0 +1,1089 @@
+\begin{lexlean}{PointsProofs}
+\useglossary{lexlean.std.bool@1.2.0}
+\useglossary{lexlean.std.nat@1.2.0}
+\importmodule{Closing}
+\importmodule{Device}
+\importmodule{Fits}
+\importmodule{Keeping}
+\importmodule{Mark}
+\importmodule{MayWake}
+\importmodule{Off}
+\importmodule{Points}
+\importmodule{Policy}
+\importmodule{Start}
+\importmodule{Stream}
+\importmodule{Sync}
+\importmodule{Wake}
+\importmodule{Without}
+\title{Natural number addition}
+\begin{semanticmodule}
+theorem{
+  name: hvEngineRange,
+  parameters: [app : Nat, hypervisor : Nat, permitted : Nat],
+  statement: (((Policy::hvEngine app hypervisor permitted) <? 2) = true),
+  proof: linear_arithmetic{
+    definitions: [Policy::engineEmulator, Policy::engineNative, Policy::hvEngine]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvEngineAnswersInsideItsRow,
+  parameters: [app : Nat, hypervisor : Nat, permitted : Nat],
+  statement: ((Points::inRow 17 (Policy::hvEngine app hypervisor permitted)) = true),
+  proof: apply{arguments: [app, hypervisor, permitted], theorem: hvEngineRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvCallRange,
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  statement: (((Policy::hvCall window state call helper) <? 6) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::answerAllow,
+      Policy::answerBusy,
+      Policy::answerNoGrant,
+      Policy::answerNoHelper,
+      Policy::answerUnknownCall,
+      Policy::answerWakeFirst,
+      Policy::callConsole,
+      Policy::callFiles,
+      Policy::callRun,
+      Policy::callType,
+      Policy::hvCall,
+      Policy::stateAwake,
+      Policy::stateRunning,
+      Policy::stateSleeping,
+      Policy::stateSleepingAlone,
+      Policy::stateWaking,
+      Policy::windowOwn,
+      Policy::withoutHelper
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvCallAnswersInsideItsRow,
+  parameters: [window : Nat, state : Nat, call : Nat, helper : Nat],
+  statement: ((Points::inRow 18 (Policy::hvCall window state call helper)) = true),
+  proof: apply{arguments: [window, state, call, helper], theorem: hvCallRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvOffRange,
+  parameters: [off : Nat, answer : Nat],
+  statement: ((if (answer <? 7) then ((Off::hvOff off answer) <? 7) else true) = true),
+  proof: linear_arithmetic{
+    definitions: [Off::answerSwitchedOff, Off::hvOff, Policy::answerWakeFirst]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvOffAnswersInsideItsRow,
+  parameters: [off : Nat, answer : Nat],
+  statement: ((if (answer <? 7) then (Points::inRow 19 (Off::hvOff off answer)) else true) = true),
+  proof: apply{arguments: [off, answer], theorem: hvOffRange},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvNextRange,
+  parameters: [state : Nat, event : Nat],
+  statement: (((Policy::hvNext state event) <? 6) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::eventFailed,
+      Policy::eventHalted,
+      Policy::eventReady,
+      Policy::eventRunning,
+      Policy::eventSleep,
+      Policy::eventSlept,
+      Policy::eventWake,
+      Policy::hvNext,
+      Policy::stateAsleep,
+      Policy::stateAwake,
+      Policy::stateRunning,
+      Policy::stateSleeping,
+      Policy::stateSleepingAlone,
+      Policy::stateWaking
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvNextAnswersInsideItsRow,
+  parameters: [state : Nat, event : Nat],
+  statement: ((Points::inRow 20 (Policy::hvNext state event)) = true),
+  proof: apply{arguments: [state, event], theorem: hvNextRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvEgress4Range,
+  parameters: [a : Nat, b : Nat, c : Nat, d : Nat, port : Nat, listed : Nat],
+  statement: (((Policy::hvEgress4 a b c d port listed) <? 4) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::egressAllow,
+      Policy::egressNotListed,
+      Policy::egressPort,
+      Policy::egressPrivate,
+      Policy::hvEgress4,
+      Policy::privateV4,
+      Policy::webPort
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvEgress4AnswersInsideItsRow,
+  parameters: [a : Nat, b : Nat, c : Nat, d : Nat, port : Nat, listed : Nat],
+  statement: ((Points::inRow 21 (Policy::hvEgress4 a b c d port listed)) = true),
+  proof: apply{arguments: [a, b, c, d, port, listed], theorem: hvEgress4Range},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvEgress6Range,
+  parameters: [g0 : Nat, g1 : Nat, port : Nat, listed : Nat],
+  statement: (((Policy::hvEgress6 g0 g1 port listed) <? 4) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::egressAllow,
+      Policy::egressNotListed,
+      Policy::egressPort,
+      Policy::egressPrivate,
+      Policy::globalV6,
+      Policy::hvEgress6,
+      Policy::webPort
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvEgress6AnswersInsideItsRow,
+  parameters: [g0 : Nat, g1 : Nat, port : Nat, listed : Nat],
+  statement: ((Points::inRow 22 (Policy::hvEgress6 g0 g1 port listed)) = true),
+  proof: apply{arguments: [g0, g1, port, listed], theorem: hvEgress6Range},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvForwardRange,
+  parameters: [guest : Nat, host : Nat],
+  statement: (((Policy::hvForward guest host) <? 3) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::forwardAllow,
+      Policy::forwardGuestPort,
+      Policy::forwardHostPort,
+      Policy::hvForward
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvForwardAnswersInsideItsRow,
+  parameters: [guest : Nat, host : Nat],
+  statement: ((Points::inRow 23 (Policy::hvForward guest host)) = true),
+  proof: apply{arguments: [guest, host], theorem: hvForwardRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvGpuRange,
+  parameters: [window : Nat, gpu : Nat, renderer : Nat],
+  statement: (((Policy::hvGpu window gpu renderer) <? 2) = true),
+  proof: linear_arithmetic{
+    definitions: [Policy::drawGpu, Policy::drawSoftware, Policy::hvGpu, Policy::windowOwn]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvGpuAnswersInsideItsRow,
+  parameters: [window : Nat, gpu : Nat, renderer : Nat],
+  statement: ((Points::inRow 24 (Policy::hvGpu window gpu renderer)) = true),
+  proof: apply{arguments: [window, gpu, renderer], theorem: hvGpuRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvGpuAdmitRange,
+  parameters: [
+    kind : Nat,
+    context : Nat,
+    contextKnown : Nat,
+    resourceKnown : Nat,
+    contexts : Nat,
+    resources : Nat
+  ],
+  statement: (((Policy::hvGpuAdmit kind context contextKnown resourceKnown contexts resources) <? 4) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::gpuAdmit,
+      Policy::gpuContextMake,
+      Policy::gpuContextResource,
+      Policy::gpuContextUse,
+      Policy::gpuNoCommand,
+      Policy::gpuNoContext,
+      Policy::gpuNoResource,
+      Policy::gpuResourceMake,
+      Policy::gpuResourceUse,
+      Policy::hvGpuAdmit
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvGpuAdmitAnswersInsideItsRow,
+  parameters: [
+    kind : Nat,
+    context : Nat,
+    contextKnown : Nat,
+    resourceKnown : Nat,
+    contexts : Nat,
+    resources : Nat
+  ],
+  statement: ((Points::inRow 25 (Policy::hvGpuAdmit kind context contextKnown resourceKnown contexts resources)) = true),
+  proof: apply{
+    arguments: [kind, context, contextKnown, resourceKnown, contexts, resources],
+    theorem: hvGpuAdmitRange
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvPageRange,
+  parameters: [named : Nat, read : Nat, matches : Nat],
+  statement: (((Policy::hvPage named read matches) <? 3) = true),
+  proof: linear_arithmetic{
+    definitions: [Policy::hvPage, Policy::pageFill, Policy::pageStop, Policy::pageZero]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvPageAnswersInsideItsRow,
+  parameters: [named : Nat, read : Nat, matches : Nat],
+  statement: ((Points::inRow 26 (Policy::hvPage named read matches)) = true),
+  proof: apply{arguments: [named, read, matches], theorem: hvPageRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvPhaseRange,
+  parameters: [asked : Nat, stopped : Nat, vcpus : Nat, ended : Nat],
+  statement: (((Policy::hvPhase asked stopped vcpus ended) <? 3) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::allStopped,
+      Policy::hvPhase,
+      Policy::phaseRun,
+      Policy::phaseSave,
+      Policy::phaseStop
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvPhaseAnswersInsideItsRow,
+  parameters: [asked : Nat, stopped : Nat, vcpus : Nat, ended : Nat],
+  statement: ((Points::inRow 27 (Policy::hvPhase asked stopped vcpus ended)) = true),
+  proof: apply{arguments: [asked, stopped, vcpus, ended], theorem: hvPhaseRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvRecordRange,
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  statement: (((Policy::hvRecord read matches after damaged alone) <? 4) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Policy::afterAtEnd,
+      Policy::afterGood,
+      Policy::hvRecord,
+      Policy::recordGood,
+      Policy::recordSkip,
+      Policy::recordTail,
+      Policy::recordUnreadable
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvRecordAnswersInsideItsRow,
+  parameters: [read : Nat, matches : Nat, after : Nat, damaged : Nat, alone : Nat],
+  statement: ((Points::inRow 28 (Policy::hvRecord read matches after damaged alone)) = true),
+  proof: apply{arguments: [read, matches, after, damaged, alone], theorem: hvRecordRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvClosingRange,
+  parameters: [awake : Nat, late : Nat, again : Nat, early : Nat],
+  statement: (((Closing::hvClosing awake late again early) <? 2) = true),
+  proof: linear_arithmetic{
+    definitions: [Closing::closingEnd, Closing::closingHold, Closing::hvClosing]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvClosingAnswersInsideItsRow,
+  parameters: [awake : Nat, late : Nat, again : Nat, early : Nat],
+  statement: ((Points::inRow 29 (Closing::hvClosing awake late again early)) = true),
+  proof: apply{arguments: [awake, late, again, early], theorem: hvClosingRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvDeviceSaysRange,
+  parameters: [
+    threads : Nat,
+    free : Nat,
+    promise : Nat,
+    total : Nat,
+    least : Nat,
+    testedProcessors : Nat,
+    testedMemory : Nat,
+    disk : Nat,
+    needs : Nat
+  ],
+  statement: (((Device::hvDeviceSays threads free promise total least testedProcessors testedMemory disk needs) <? 5) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Device::engineMemory,
+      Device::hvDeviceSays,
+      Device::kept,
+      Device::lower,
+      Device::memoryLimit,
+      Device::memoryRoom,
+      Device::notRead,
+      Device::orSmall,
+      Device::quarter,
+      Device::threeQuarters
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvDeviceSaysAnswersInsideItsRow,
+  parameters: [
+    threads : Nat,
+    free : Nat,
+    promise : Nat,
+    total : Nat,
+    least : Nat,
+    testedProcessors : Nat,
+    testedMemory : Nat,
+    disk : Nat,
+    needs : Nat
+  ],
+  statement: ((Points::inRow 30 (Device::hvDeviceSays threads free promise total least testedProcessors testedMemory disk needs)) = true),
+  proof: apply{
+    arguments: [threads, free, promise, total, least, testedProcessors, testedMemory, disk, needs],
+    theorem: hvDeviceSaysRange
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvDeviceScreenRange,
+  parameters: [card : Nat, shown : Nat],
+  statement: (((Device::hvDeviceScreen card shown) <? 2) = true),
+  proof: linear_arithmetic{definitions: [Device::hvDeviceScreen]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvDeviceScreenAnswersInsideItsRow,
+  parameters: [card : Nat, shown : Nat],
+  statement: ((Points::inRow 31 (Device::hvDeviceScreen card shown)) = true),
+  proof: apply{arguments: [card, shown], theorem: hvDeviceScreenRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvWakeSaysRange,
+  parameters: [
+    threads : Nat,
+    free : Nat,
+    promise : Nat,
+    total : Nat,
+    processors : Nat,
+    memory : Nat
+  ],
+  statement: ((((Device::hvWakeSays threads free promise total processors memory) <? 4) || ((Device::hvWakeSays threads free promise total processors memory) =? 5)) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Device::engineMemory,
+      Device::engineProcessors,
+      Device::hvWakeSays,
+      Device::kept,
+      Device::lower,
+      Device::memoryRoom,
+      Device::orSmall,
+      Device::quarter,
+      Device::threeQuarters,
+      Device::wakeRoom,
+      Device::wakeTooLarge
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvWakeSaysAnswersInsideItsRow,
+  parameters: [
+    threads : Nat,
+    free : Nat,
+    promise : Nat,
+    total : Nat,
+    processors : Nat,
+    memory : Nat
+  ],
+  statement: ((Points::inRow 32 (Device::hvWakeSays threads free promise total processors memory)) = true),
+  proof: apply{
+    arguments: [threads, free, promise, total, processors, memory],
+    theorem: hvWakeSaysRange
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvDiskFitsRange,
+  parameters: [
+    folder : Nat,
+    hadMark : Nat,
+    otherBase : Nat,
+    inSleep : Nat,
+    inList : Nat,
+    different : Nat
+  ],
+  statement: ((((2 <? (Fits::hvDiskFits folder hadMark otherBase inSleep inList different)) && ((Fits::hvDiskFits folder hadMark otherBase inSleep inList different) <? 6)) || ((Fits::hvDiskFits folder hadMark otherBase inSleep inList different) =? 0)) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Fits::diskChanged,
+      Fits::diskFits,
+      Fits::diskMarkBad,
+      Fits::diskNotKnown,
+      Fits::hvDiskFits
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvDiskFitsAnswersInsideItsRow,
+  parameters: [
+    folder : Nat,
+    hadMark : Nat,
+    otherBase : Nat,
+    inSleep : Nat,
+    inList : Nat,
+    different : Nat
+  ],
+  statement: ((Points::inRow 33 (Fits::hvDiskFits folder hadMark otherBase inSleep inList different)) = true),
+  proof: apply{
+    arguments: [folder, hadMark, otherBase, inSleep, inList, different],
+    theorem: hvDiskFitsRange
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvNameRange,
+  parameters: [hasId : Nat],
+  statement: (((Keeping::hvName hasId) <? 3) = true),
+  proof: linear_arithmetic{
+    definitions: [Keeping::hvName, Keeping::nameMake, Keeping::nameRefuse, Keeping::nameUse]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvNameAnswersInsideItsRow,
+  parameters: [hasId : Nat],
+  statement: ((Points::inRow 34 (Keeping::hvName hasId)) = true),
+  proof: apply{arguments: [hasId], theorem: hvNameRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvSleepKeptRange,
+  parameters: [startedFresh : Nat, sameAsNew : Nat],
+  statement: (((Keeping::hvSleepKept startedFresh sameAsNew) <? 2) = true),
+  proof: linear_arithmetic{
+    definitions: [Keeping::hvSleepKept, Keeping::sleepKept, Keeping::sleepNotKept]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvSleepKeptAnswersInsideItsRow,
+  parameters: [startedFresh : Nat, sameAsNew : Nat],
+  statement: ((Points::inRow 35 (Keeping::hvSleepKept startedFresh sameAsNew)) = true),
+  proof: apply{arguments: [startedFresh, sameAsNew], theorem: hvSleepKeptRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvMarkRange,
+  parameters: [whole : Nat, version : Nat],
+  statement: (((Mark::hvMark whole version) <? 4) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Mark::hvMark,
+      Mark::markDamaged,
+      Mark::markFirst,
+      Mark::markNewer,
+      Mark::markSecond
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvMarkAnswersInsideItsRow,
+  parameters: [whole : Nat, version : Nat],
+  statement: ((Points::inRow 36 (Mark::hvMark whole version)) = true),
+  proof: apply{arguments: [whole, version], theorem: hvMarkRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvMarkFormRange,
+  parameters: [version : Nat, slept : Nat, without : Nat],
+  statement: (((0 <? (Mark::hvMarkForm version slept without)) && ((Mark::hvMarkForm version slept without) <? 3)) = true),
+  proof: linear_arithmetic{definitions: [Mark::hvMarkForm, Mark::markFirst, Mark::markSecond]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvMarkFormAnswersInsideItsRow,
+  parameters: [version : Nat, slept : Nat, without : Nat],
+  statement: ((Points::inRow 37 (Mark::hvMarkForm version slept without)) = true),
+  proof: apply{arguments: [version, slept, without], theorem: hvMarkFormRange},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvBlockRange,
+  parameters: [version : Nat, recorded : Nat],
+  statement: ((((Mark::hvBlock version recorded) =? 0) || (((Mark::hvBlock version recorded) =? 512) || ((Mark::hvBlock version recorded) =? 4096))) = true),
+  proof: linear_arithmetic{
+    definitions: [Mark::blockPiece, Mark::blockRefused, Mark::blockSmall, Mark::hvBlock]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvBlockAnswersInsideItsRow,
+  parameters: [version : Nat, recorded : Nat],
+  statement: ((Points::inRow 38 (Mark::hvBlock version recorded)) = true),
+  proof: apply{arguments: [version, recorded], theorem: hvBlockRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvBlockNewRange,
+  parameters: [form : Nat],
+  statement: ((((Mark::hvBlockNew form) =? 0) || (((Mark::hvBlockNew form) =? 512) || ((Mark::hvBlockNew form) =? 4096))) = true),
+  proof: linear_arithmetic{
+    definitions: [Mark::blockPiece, Mark::blockRefused, Mark::blockSmall, Mark::hvBlockNew]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvBlockNewAnswersInsideItsRow,
+  parameters: [form : Nat],
+  statement: ((Points::inRow 39 (Mark::hvBlockNew form)) = true),
+  proof: apply{arguments: [form], theorem: hvBlockNewRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvMayWakeRange,
+  parameters: [onlyOne : Nat, sleeps : Nat, others : Nat],
+  statement: (((0 <? (MayWake::hvMayWake onlyOne sleeps others)) && ((MayWake::hvMayWake onlyOne sleeps others) <? 3)) = true),
+  proof: linear_arithmetic{definitions: [MayWake::hvMayWake]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvMayWakeAnswersInsideItsRow,
+  parameters: [onlyOne : Nat, sleeps : Nat, others : Nat],
+  statement: ((Points::inRow 40 (MayWake::hvMayWake onlyOne sleeps others)) = true),
+  proof: apply{arguments: [onlyOne, sleeps, others], theorem: hvMayWakeRange},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvFormRange,
+  parameters: [ownLine : Nat, helper : Nat],
+  statement: (((0 <? (Start::hvForm ownLine helper)) && ((Start::hvForm ownLine helper) <? 3)) = true),
+  proof: linear_arithmetic{definitions: [Start::formFirst, Start::formSecond, Start::hvForm]},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvFormAnswersInsideItsRow,
+  parameters: [ownLine : Nat, helper : Nat],
+  statement: ((Points::inRow 41 (Start::hvForm ownLine helper)) = true),
+  proof: apply{arguments: [ownLine, helper], theorem: hvFormRange},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvStartRange,
+  parameters: [form : Nat, word : Nat],
+  statement: (((Start::hvStart form word) <? 2) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Start::formFirst,
+      Start::formSecond,
+      Start::hvStart,
+      Start::startDirect,
+      Start::startRefused,
+      Start::wordDirect,
+      Start::wordNone
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvStartAnswersInsideItsRow,
+  parameters: [form : Nat, word : Nat],
+  statement: ((Points::inRow 42 (Start::hvStart form word)) = true),
+  proof: apply{arguments: [form, word], theorem: hvStartRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvStartedRange,
+  parameters: [helper : Nat, ready : Nat, running : Nat],
+  statement: ((((5 <? (Start::hvStarted helper ready running)) && ((Start::hvStarted helper ready running) <? 8)) || ((Start::hvStarted helper ready running) =? 1)) = true),
+  proof: linear_arithmetic{
+    definitions: [Policy::eventNone, Policy::eventReady, Policy::eventRunning, Start::hvStarted]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvStartedAnswersInsideItsRow,
+  parameters: [helper : Nat, ready : Nat, running : Nat],
+  statement: ((Points::inRow 43 (Start::hvStarted helper ready running)) = true),
+  proof: apply{arguments: [helper, ready, running], theorem: hvStartedRange},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvSleepFormRange,
+  parameters: [listed : Nat, helper : Nat, block : Nat],
+  statement: (((0 <? (Start::hvSleepForm listed helper block)) && ((Start::hvSleepForm listed helper block) <? 4)) = true),
+  proof: linear_arithmetic{
+    definitions: [Start::formFirst, Start::formSecond, Start::formThird, Start::hvSleepForm]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvSleepFormAnswersInsideItsRow,
+  parameters: [listed : Nat, helper : Nat, block : Nat],
+  statement: ((Points::inRow 44 (Start::hvSleepForm listed helper block)) = true),
+  proof: apply{arguments: [listed, helper, block], theorem: hvSleepFormRange},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvWayInRange,
+  parameters: [without : Nat, saved : Nat, slept : Nat],
+  statement: (((Start::hvWayIn without saved slept) <? 2) = true),
+  proof: linear_arithmetic{definitions: [Start::hvWayIn, Start::wayDisk, Start::wayLastSleep]},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvWayInAnswersInsideItsRow,
+  parameters: [without : Nat, saved : Nat, slept : Nat],
+  statement: ((Points::inRow 45 (Start::hvWayIn without saved slept)) = true),
+  proof: apply{arguments: [without, saved, slept], theorem: hvWayInRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvStreamNextRange,
+  parameters: [
+    linuxBroke : Nat,
+    outsideBroke : Nat,
+    linuxDone : Nat,
+    outsideTold : Nat,
+    waiting : Nat,
+    outsideDone : Nat,
+    linuxTold : Nat,
+    left : Nat,
+    quietMs : Nat
+  ],
+  statement: (((Stream::hvStreamNext linuxBroke outsideBroke linuxDone outsideTold waiting outsideDone linuxTold left quietMs) <? 5) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Stream::hvStreamNext,
+      Stream::streamBreakOff,
+      Stream::streamGoOn,
+      Stream::streamLetGo,
+      Stream::streamQuietMs,
+      Stream::streamTellLinux,
+      Stream::streamTellOutside
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvStreamNextAnswersInsideItsRow,
+  parameters: [
+    linuxBroke : Nat,
+    outsideBroke : Nat,
+    linuxDone : Nat,
+    outsideTold : Nat,
+    waiting : Nat,
+    outsideDone : Nat,
+    linuxTold : Nat,
+    left : Nat,
+    quietMs : Nat
+  ],
+  statement: ((Points::inRow 46 (Stream::hvStreamNext linuxBroke outsideBroke linuxDone outsideTold waiting outsideDone linuxTold left quietMs)) = true),
+  proof: apply{
+    arguments: [
+      linuxBroke,
+      outsideBroke,
+      linuxDone,
+      outsideTold,
+      waiting,
+      outsideDone,
+      linuxTold,
+      left,
+      quietMs
+    ],
+    theorem: hvStreamNextRange
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvSyncRange,
+  parameters: [helper : Nat, asked : Nat, answer : Nat, quietMs : Nat, waitedMs : Nat],
+  statement: (((Sync::hvSync helper asked answer quietMs waitedMs) <? 4) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Sync::hvSync,
+      Sync::syncAsk,
+      Sync::syncByHelper,
+      Sync::syncByKey,
+      Sync::syncKeyLimitMs,
+      Sync::syncLimitMs,
+      Sync::syncNoSignMs,
+      Sync::syncRestMs,
+      Sync::syncSleepUnsure,
+      Sync::syncSleepWritten,
+      Sync::syncWait
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvSyncAnswersInsideItsRow,
+  parameters: [helper : Nat, asked : Nat, answer : Nat, quietMs : Nat, waitedMs : Nat],
+  statement: ((Points::inRow 47 (Sync::hvSync helper asked answer quietMs waitedMs)) = true),
+  proof: apply{arguments: [helper, asked, answer, quietMs, waitedMs], theorem: hvSyncRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvWakeRange,
+  parameters: [sameEngine : Nat, restarted : Nat],
+  statement: ((((19 <? (Wake::hvWake sameEngine restarted)) && ((Wake::hvWake sameEngine restarted) <? 23)) || ((Wake::hvWake sameEngine restarted) =? 0)) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Wake::hvWake,
+      Wake::wakeAnotherEngine,
+      Wake::wakeIt,
+      Wake::wakeRestartNotKnown,
+      Wake::wakeRestarted
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvWakeAnswersInsideItsRow,
+  parameters: [sameEngine : Nat, restarted : Nat],
+  statement: ((Points::inRow 48 (Wake::hvWake sameEngine restarted)) = true),
+  proof: apply{arguments: [sameEngine, restarted], theorem: hvWakeRange},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvWakeDoRange,
+  parameters: [named : Nat, answer : Nat],
+  statement: (((Wake::hvWakeDo named answer) <? 3) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Wake::doRefuse,
+      Wake::doStartCold,
+      Wake::doWake,
+      Wake::hvWakeDo,
+      Wake::wakeAnotherEngine,
+      Wake::wakeIt,
+      Wake::wakeRestartNotKnown,
+      Wake::wakeRestarted
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvWakeDoAnswersInsideItsRow,
+  parameters: [named : Nat, answer : Nat],
+  statement: ((Points::inRow 49 (Wake::hvWakeDo named answer)) = true),
+  proof: apply{arguments: [named, answer], theorem: hvWakeDoRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvWakeFreshRange,
+  parameters: [device : Nat, drawn : Nat, asBefore : Nat, written : Nat],
+  statement: (((Wake::hvWakeFresh device drawn asBefore written) <? 3) = true),
+  proof: linear_arithmetic{
+    definitions: [Wake::freshRefuse, Wake::freshRun, Wake::freshWrite, Wake::hvWakeFresh]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvWakeFreshAnswersInsideItsRow,
+  parameters: [device : Nat, drawn : Nat, asBefore : Nat, written : Nat],
+  statement: ((Points::inRow 50 (Wake::hvWakeFresh device drawn asBefore written)) = true),
+  proof: apply{arguments: [device, drawn, asBefore, written], theorem: hvWakeFreshRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvSameProcessorRange,
+  parameters: [recorded : Nat, sameKind : Nat, sameFeatures : Nat],
+  statement: ((((Wake::hvSameProcessor recorded sameKind sameFeatures) =? 23) || ((Wake::hvSameProcessor recorded sameKind sameFeatures) =? 0)) = true),
+  proof: linear_arithmetic{
+    definitions: [Wake::hvSameProcessor, Wake::processorOther, Wake::processorSame]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvSameProcessorAnswersInsideItsRow,
+  parameters: [recorded : Nat, sameKind : Nat, sameFeatures : Nat],
+  statement: ((Points::inRow 51 (Wake::hvSameProcessor recorded sameKind sameFeatures)) = true),
+  proof: apply{arguments: [recorded, sameKind, sameFeatures], theorem: hvSameProcessorRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvReadCodeRange,
+  parameters: [what : Nat, read : Nat],
+  statement: ((((11 <? (Without::hvReadCode what read)) && ((Without::hvReadCode what read) <? 14)) || (((Without::hvReadCode what read) =? 0) || (((Without::hvReadCode what read) =? 8) || (((Without::hvReadCode what read) =? 15) || ((Without::hvReadCode what read) =? 100))))) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Without::codeDiskMissing,
+      Without::codeSleepLost,
+      Without::codeSleepPart,
+      Without::codeSleepRead,
+      Without::hvReadCode,
+      Without::readNotNow,
+      Without::readPage,
+      Without::readRecord,
+      Without::readWhole
+    ]
+  },
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvReadCodeAnswersInsideItsRow,
+  parameters: [what : Nat, read : Nat],
+  statement: ((Points::inRow 52 (Without::hvReadCode what read)) = true),
+  proof: apply{arguments: [what, read], theorem: hvReadCodeRange},
+  axioms: [Classical.choice, Quot.sound, propext]
+}
+
+theorem{
+  name: hvStartWithoutRange,
+  parameters: [code : Nat, tries : Nat, image : Nat],
+  statement: (((Without::hvStartWithout code tries image) <? 3) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Without::codeDiskBlock,
+      Without::codeSleepLost,
+      Without::codeSleepNewer,
+      Without::codeSleepPart,
+      Without::codeSleepProcessor,
+      Without::codeSleepRead,
+      Without::hvStartWithout,
+      Without::imageSame,
+      Without::withoutNotOffered,
+      Without::withoutOffered,
+      Without::withoutOtherImage,
+      Without::withoutStart
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvStartWithoutAnswersInsideItsRow,
+  parameters: [code : Nat, tries : Nat, image : Nat],
+  statement: ((Points::inRow 53 (Without::hvStartWithout code tries image)) = true),
+  proof: apply{arguments: [code, tries, image], theorem: hvStartWithoutRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvImageRange,
+  parameters: [marked : Nat, markSame : Nat, listed : Nat, listSame : Nat],
+  statement: (((Without::hvImage marked markSame listed listSame) <? 3) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Without::hvImage,
+      Without::imageAnother,
+      Without::imageNotKnown,
+      Without::imageSame
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvImageAnswersInsideItsRow,
+  parameters: [marked : Nat, markSame : Nat, listed : Nat, listSame : Nat],
+  statement: ((Points::inRow 54 (Without::hvImage marked markSame listed listSame)) = true),
+  proof: apply{arguments: [marked, markSame, listed, listSame], theorem: hvImageRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvSayRange,
+  parameters: [code : Nat, ran : Nat, tries : Nat],
+  statement: (((Without::hvSay code ran tries) <? 25) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Without::codeLast,
+      Without::codeSleepPart,
+      Without::codeSleepRead,
+      Without::hvSay,
+      Without::sayAnythingElse,
+      Without::sayPartWhileRunning,
+      Without::sayReadAgain
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvSayAnswersInsideItsRow,
+  parameters: [code : Nat, ran : Nat, tries : Nat],
+  statement: ((Points::inRow 55 (Without::hvSay code ran tries)) = true),
+  proof: apply{arguments: [code, ran, tries], theorem: hvSayRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvSayStepRange,
+  parameters: [sentence : Nat, image : Nat],
+  statement: (((Without::hvSayStep sentence image) <? 5) = true),
+  proof: linear_arithmetic{
+    definitions: [
+      Without::codeLastWithStep,
+      Without::codeSleepNewer,
+      Without::codeSleepProcessor,
+      Without::hvSayStep,
+      Without::imageAnother,
+      Without::imageSame,
+      Without::stepAgain,
+      Without::stepAgainOrWithout,
+      Without::stepAnother,
+      Without::stepNone,
+      Without::stepWithout
+    ]
+  },
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: hvSayStepAnswersInsideItsRow,
+  parameters: [sentence : Nat, image : Nat],
+  statement: ((Points::inRow 56 (Without::hvSayStep sentence image)) = true),
+  proof: apply{arguments: [sentence, image], theorem: hvSayStepRange},
+  axioms: [Quot.sound, propext]
+}
+
+theorem{
+  name: anAnswerCountsOnlyInsideItsRow,
+  parameters: [point : Nat, answer : Nat],
+  statement: ((Points::hvSettled point answer) = (if (Points::inRow point answer) then answer else (Points::safeAnswer point))),
+  proof: reflexivity{}
+}
+
+theorem{
+  name: pointZeroHasNoAnswer,
+  parameters: [answer : Nat],
+  statement: ((Points::hvSettled 0 answer) = (Points::noAnswer)),
+  proof: reflexivity{}
+}
+
+theorem{
+  name: aPointPastTheLastHasNoAnswer,
+  parameters: [more : Nat, answer : Nat],
+  statement: ((Points::hvSettled (more + 57) answer) = (Points::noAnswer)),
+  proof: reflexivity{}
+}
+
+theorem{
+  name: theLastPointIs56,
+  parameters: [],
+  statement: ((Points::lastPoint) = 56),
+  proof: reflexivity{}
+}
+
+definition{
+  name: safeUpTo,
+  parameters: [points : Nat],
+  result: Bool,
+  body: (match points
+    | Nat.zero => true
+    | Nat.succ fewer => (if ((Points::inRow (fewer + 1) (Points::safeAnswer (fewer + 1))) && (not (Points::inRow (fewer + 1) (Points::noAnswer)))) then (safeUpTo fewer) else false)),
+  executable: true,
+  recursive_argument: points
+}
+
+theorem{
+  name: everySafeAnswerIsInItsRowAndNoAnswerIsInNone,
+  parameters: [],
+  statement: ((safeUpTo (Points::lastPoint)) = true),
+  proof: reflexivity{}
+}
+\end{semanticmodule}
+\end{lexlean}
